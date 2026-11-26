@@ -103,7 +103,14 @@ test("TimeEngine handles 3 semantic slots, gentle friction, carryover tray (>=3 
   assert.equal(replaced.displacedItemId, placed1.item.id);
   const snapAfterReplace = engine.buildSnapshot(TODAY_MS, [
     makeHardEvent(TODAY, "14:00", "15:30", 90, "团队周会"),
+    makeHardEvent(TOMORROW, "09:30", "10:30", 60, "明日例会"),
   ]);
+  assert.equal(snapAfterReplace.tomorrowDate, TOMORROW);
+  const tmrMorning = snapAfterReplace.tomorrowSlots.find((s) => s.spec.id === "morning")!;
+  assert.equal(tmrMorning.items.length, 1);
+  assert.equal(tmrMorning.items[0]!.title, "补齐边界回归用例");
+  assert.equal(tmrMorning.hardEvents.length, 1);
+  assert.equal(tmrMorning.hardEvents[0]!.title, "明日例会");
   const morningSlot = snapAfterReplace.todaySlots.find((s) => s.spec.id === "morning")!;
   assert.equal(morningSlot.items.length, 1);
   assert.equal(morningSlot.items[0]!.title, "先收窄 Top 3 噪声规则");

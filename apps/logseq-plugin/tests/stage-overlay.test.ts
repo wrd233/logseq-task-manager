@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { workKey, type CatalogSnapshot } from "@task-copilot/contracts";
-import { StageEngine, TimeEngine, parseTimeRegistry, type StageSnapshot } from "@task-copilot/stage-runtime";
+import { StageEngine, TimeEngine, parseTimeRegistry, stageRenderSignature, type StageSnapshot } from "@task-copilot/stage-runtime";
 import { GlobalStageOverlay } from "../src/features/stage/overlay.ts";
 import { QuietFocusCapsule, formatFocusStatusLine } from "../src/features/stage/focus-capsule.ts";
 
@@ -575,6 +575,97 @@ test("Restart Flip-Card Deck supports 2-slide/3-slide compression, Space/Arrow/E
 
     overlay.dispose();
   } finally {
+    restore();
+  }
+});
+
+test("Slice 1 paper schedule syncs host dark theme, stabilizes render signature, and supports Tomorrow planning", async () => {
+  const restore = installDom();
+  const catalog = makeCatalog();
+  const engine = new StageEngine();
+  const timeEngine = new TimeEngine();
+  document.documentElement.dataset.wbTheme = "dark";
+
+  const buildSnap = (checkedAt = 1000): StageSnapshot =>
+    engine.buildSnapshot(
+      [catalog],
+      [],
+      checkedAt + 500,
+      undefined,
+      undefined,
+      timeEngine.buildSnapshot(Date.now(), [], {
+        status: "ok",
+        eventCount: 0,
+        footprintCalendarName: "Task Copilot 足迹",
+        footprintCalendarEnabled: false,
+        checkedAt,
+      }),
+    );
+
+  try {
+    // 1. stageRenderSignature ignores volatile generatedAt / checkedAt timestamps
+    const s1 = buildSnap(1000);
+    const s2 = buildSnap(9000);
+    assert.equal(stageRenderSignature(s1), stageRenderSignature(s2));
+
+    const overlay = new GlobalStageOverlay({
+      remote: {
+        stageState: async () => buildSnap(),
+        stageAction: async (action) => {
+          if (action.type === "time") timeEngine.applyAction(action.action, Date.now());
+          else engine.applyUserAction(action, { catalog: [catalog], inbox: [], now: Date.now() });
+          return { snapshot: buildSnap(), archivedInboxIds: [] };
+        },
+        stageAnchor: async () => buildSnap(),
+      },
+      readLocalCatalog: async () => catalog,
+      openProject: async () => undefined,
+      promoteTodo: async () => undefined,
+      openExternalUrl: async () => undefined,
+      notify: () => undefined,
+    });
+
+    await overlay.open();
+    const rootEl = document.querySelector<HTMLElement>(".tcs-root")!;
+    assert.equal(rootEl.dataset.theme, "dark", "Stage root should honor host data-wb-theme=dark");
+
+    // Toggle surface manually to light paper
+    document.querySelector<HTMLButtonElement>("[data-tcs-surface-toggle]")!.click();
+    assert.equal(rootEl.dataset.theme, "light");
+
+    // Switch to Week -> add week move -> switch to Today -> switch to Tomorrow planning
+    document.querySelector<HTMLButtonElement>('[data-tcs-tab="week"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(rootEl.dataset.activeTab, "week");
+    assert.ok(document.querySelector(".tcs-week-strip"), "Week view renders 7-day hairline strip");
+    assert.ok(document.querySelector(".tcs-cap-dots"), "Week view renders capacity dots");
+
+    timeEngine.addWeekMove({ title: "准备周五联调压测" });
+    document.querySelector<HTMLButtonElement>('[data-tcs-tab="today"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Switch to 明日 · 前晚构思
+    document.querySelector<HTMLButtonElement>('[data-day-mode="tomorrow"]')!.click();
+    assert.match(document.body.textContent ?? "", /本周推进块 · 可排入明日/);
+    assert.doesNotMatch(document.body.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
+
+    // Place week move into tomorrow morning slot
+    const placeTmrBtn = document.querySelector<HTMLButtonElement>('[data-week-to-tomorrow$="|morning"]')!;
+    assert.ok(placeTmrBtn);
+    placeTmrBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(timeEngine.buildSnapshot().tomorrowSlots[0]!.items[0]?.title, "准备周五联调压测");
+
+    // Move tomorrow item to today
+    const moveTodayBtn = document.querySelector<HTMLButtonElement>("[data-day-move-today]")!;
+    assert.ok(moveTodayBtn);
+    moveTodayBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(timeEngine.buildSnapshot().todaySlots[0]!.items[0]?.title, "准备周五联调压测");
+
+    overlay.dispose();
+  } finally {
+    delete document.documentElement.dataset.wbTheme;
     restore();
   }
 });

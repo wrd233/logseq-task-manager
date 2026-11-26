@@ -196,10 +196,12 @@ export interface WeekCapacitySummary {
 
 export interface TimeSnapshot {
   today: string;
+  tomorrowDate: string;
   weekKey: string;
   weekCapacity: WeekCapacitySummary;
   weekMoves: WeekMoveItem[];
   todaySlots: SlotSnapshot[];
+  tomorrowSlots: SlotSnapshot[];
   carryoverItems: DaySlotItem[];
   repeatCarryoverItems: DaySlotItem[]; // carryoverCount >= 3
   activeFocus: ActiveFocusSession | null;

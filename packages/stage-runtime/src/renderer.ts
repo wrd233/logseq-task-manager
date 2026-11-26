@@ -64,22 +64,25 @@ export interface MountedStageView {
 
 export const STAGE_VIEW_CSS = `
 .tcs-root {
-  --tcs-bg: #f7f6f2;
-  --tcs-sidebar: #f2f0ea;
+  --tcs-bg: #faf9f5;
+  --tcs-sidebar: #f5f3ec;
   --tcs-card: #ffffff;
-  --tcs-subtle: #ece9e1;
-  --tcs-fg: #1f2328;
-  --tcs-muted: #666c75;
-  --tcs-border: #dcd8ce;
-  --tcs-card-border: #e6e2d8;
-  --tcs-primary: #3b6ea5;
+  --tcs-subtle: #f2f0e9;
+  --tcs-fg: #1e2124;
+  --tcs-muted: #6c7179;
+  --tcs-faint: #9fa4ab;
+  --tcs-hair: #e8e5dc;
+  --tcs-border: #dad6cb;
+  --tcs-card-border: #e8e5dc;
+  --tcs-primary: #316292;
+  --tcs-primary-soft: rgba(49, 98, 146, 0.08);
   --tcs-primary-fg: #ffffff;
-  --tcs-success: #2f8564;
-  --tcs-warning: #c27824;
-  --tcs-error: #c44747;
-  --tcs-shadow-sm: 0 1px 2px rgba(20, 24, 31, 0.05);
-  --tcs-shadow-md: 0 10px 24px -10px rgba(20, 24, 31, 0.16);
-  --tcs-shadow-lg: 0 16px 38px -12px rgba(20, 24, 31, 0.22);
+  --tcs-success: #2e7358;
+  --tcs-warning: #a86c25;
+  --tcs-error: #b84a42;
+  --tcs-shadow-sm: 0 1px 2px rgba(30, 33, 36, 0.05);
+  --tcs-shadow-md: 0 12px 28px -14px rgba(30, 33, 36, 0.14);
+  --tcs-shadow-lg: 0 18px 42px -18px rgba(30, 33, 36, 0.18);
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -87,79 +90,90 @@ export const STAGE_VIEW_CSS = `
   min-height: 0;
   background: var(--tcs-bg);
   color: var(--tcs-fg);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
-  font-size: 13px;
-  line-height: 1.5;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  font-size: 13.5px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
   overflow: hidden;
   user-select: none;
   position: relative;
+  transition: background-color 200ms ease, color 200ms ease;
 }
 .tcs-root[data-theme="dark"] {
-  --tcs-bg: #15171a;
+  --tcs-bg: #16181a;
   --tcs-sidebar: #1a1d21;
-  --tcs-card: #20242a;
-  --tcs-subtle: #292e36;
-  --tcs-fg: #e6e8ec;
-  --tcs-muted: #969da8;
-  --tcs-border: #313741;
-  --tcs-card-border: #2a2f38;
-  --tcs-primary: #6aa2e0;
-  --tcs-primary-fg: #0f1419;
-  --tcs-success: #4eb68d;
-  --tcs-warning: #e09a43;
-  --tcs-error: #e06c6c;
-  --tcs-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --tcs-shadow-md: 0 10px 26px -10px rgba(0, 0, 0, 0.45);
-  --tcs-shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, 0.6);
+  --tcs-card: #1e2126;
+  --tcs-subtle: #202429;
+  --tcs-fg: #e5e3dc;
+  --tcs-muted: #8b919a;
+  --tcs-faint: #5b616a;
+  --tcs-hair: #25292f;
+  --tcs-border: #323740;
+  --tcs-card-border: #282d34;
+  --tcs-primary: #6c99c7;
+  --tcs-primary-soft: rgba(108, 153, 199, 0.13);
+  --tcs-primary-fg: #ffffff;
+  --tcs-success: #5da688;
+  --tcs-warning: #cf964e;
+  --tcs-error: #d8746c;
+  --tcs-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --tcs-shadow-md: 0 12px 28px -12px rgba(0, 0, 0, 0.48);
+  --tcs-shadow-lg: 0 18px 44px -14px rgba(0, 0, 0, 0.58);
 }
 .tcs-root *, .tcs-root *::before, .tcs-root *::after { box-sizing: border-box; }
-.tcs-root button { font-family: inherit; font-size: inherit; color: inherit; }
+.tcs-root :where(button, input, textarea) { font-family: inherit; color: inherit; }
+.tcs-root :where(button) { font-size: inherit; }
 
 .tcs-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 8px 14px; border-bottom: 1px solid var(--tcs-border);
-  background: var(--tcs-card); flex-shrink: 0; z-index: 4;
+  height: 44px; padding: 0 20px; border-bottom: 1px solid var(--tcs-hair);
+  background: var(--tcs-bg); flex-shrink: 0; z-index: 4;
 }
-.tcs-bar-left, .tcs-bar-right { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.tcs-bar-left, .tcs-bar-right { display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%; }
 .tcs-bc { display: flex; align-items: center; gap: 4px; font-size: 12px; overflow: hidden; }
 .tcs-bc-btn {
-  border: none; background: transparent; padding: 3px 7px; border-radius: 6px;
+  border: none; background: transparent; padding: 3px 7px; border-radius: 5px;
   cursor: pointer; color: var(--tcs-muted); white-space: nowrap;
 }
 .tcs-bc-btn:hover { background: var(--tcs-subtle); color: var(--tcs-fg); }
-.tcs-bc-btn.is-current { color: var(--tcs-fg); font-weight: 600; }
+.tcs-bc-btn.is-current { color: var(--tcs-fg); font-weight: 500; }
 
 .tcs-btn {
   display: inline-flex; align-items: center; gap: 5px;
-  padding: 4px 10px; border-radius: 7px; border: 1px solid var(--tcs-card-border);
-  background: var(--tcs-bg); color: var(--tcs-fg); font-size: 12px; font-weight: 500;
-  cursor: pointer; white-space: nowrap; transition: border-color 150ms, background 150ms, opacity 150ms;
+  padding: 4px 10px; border-radius: 6px; border: 1px solid var(--tcs-border);
+  background: transparent; color: var(--tcs-fg); font-size: 12px; font-weight: 500;
+  cursor: pointer; white-space: nowrap; transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
-.tcs-btn:hover:not(:disabled) { border-color: var(--tcs-primary); }
-.tcs-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.tcs-btn-ghost { background: transparent; border-color: transparent; color: var(--tcs-muted); }
+.tcs-btn:hover:not(:disabled) { border-color: var(--tcs-fg); background: var(--tcs-subtle); }
+.tcs-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+.tcs-btn-ghost { background: transparent; border-color: transparent; color: var(--tcs-muted); font-weight: 400; }
 .tcs-btn-ghost:hover:not(:disabled) { background: var(--tcs-subtle); color: var(--tcs-fg); border-color: transparent; }
+.tcs-btn-accent { background: transparent; border-color: transparent; color: var(--tcs-primary); font-weight: 500; }
+.tcs-btn-accent:hover:not(:disabled) { background: var(--tcs-primary-soft); color: var(--tcs-primary); border-color: transparent; }
 .tcs-btn-primary { background: var(--tcs-primary); color: var(--tcs-primary-fg); border-color: var(--tcs-primary); }
-.tcs-btn-primary:hover:not(:disabled) { opacity: 0.9; }
-.tcs-btn-sm { padding: 3px 8px; border-radius: 6px; font-size: 11.5px; }
+.tcs-btn-primary:hover:not(:disabled) { opacity: 0.9; background: var(--tcs-primary); border-color: var(--tcs-primary); }
+.tcs-btn-sm { padding: 3px 8px; border-radius: 5px; font-size: 12px; }
 .tcs-btn-pill { border-radius: 999px; }
 
 .tcs-body { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidden; }
 .tcs-stage-wrap {
   flex: 1; position: relative; min-width: 0; display: flex; flex-direction: column; overflow: hidden;
-  background-image: radial-gradient(color-mix(in srgb, var(--tcs-fg) 11%, transparent) 1px, transparent 1px);
+  background: var(--tcs-bg);
+}
+.tcs-root[data-active-tab="season"] .tcs-stage-wrap {
+  background-image: radial-gradient(color-mix(in srgb, var(--tcs-fg) 9%, transparent) 1px, transparent 1px);
   background-size: 22px 22px;
 }
 .tcs-legend {
-  padding: 6px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 11.5px; border-bottom: 1px solid var(--tcs-card-border);
-  background: color-mix(in srgb, var(--tcs-card) 82%, transparent); backdrop-filter: blur(4px);
+  padding: 6px 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 11.5px; border-bottom: 1px solid var(--tcs-hair);
+  background: color-mix(in srgb, var(--tcs-bg) 88%, transparent); backdrop-filter: blur(4px);
   flex-shrink: 0; z-index: 3; color: var(--tcs-muted);
 }
-.tcs-legend-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.tcs-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.tcs-legend-group { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; flex-shrink: 0; }
+.tcs-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .tcs-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-.tcs-stage { flex: 1; position: relative; overflow: auto; padding: 18px 20px; }
+.tcs-stage { flex: 1; position: relative; overflow: auto; padding: 20px 24px; container-type: inline-size; }
 
 .tcs-inbox-pane {
   width: 292px; flex-shrink: 0; border-left: 1px solid var(--tcs-border);
@@ -347,20 +361,209 @@ export const STAGE_VIEW_CSS = `
   color: var(--tcs-primary);
 }
 .tcs-tabs {
-  display: inline-flex; align-items: center; padding: 2px; border-radius: 8px;
-  background: var(--tcs-bg); border: 1px solid var(--tcs-card-border); gap: 2px;
+  display: inline-flex; align-items: center; gap: 4px; height: 100%;
 }
 .tcs-tab {
-  border: none; background: transparent; padding: 3px 10px; border-radius: 6px;
-  font-size: 12px; font-weight: 500; color: var(--tcs-muted); cursor: pointer; white-space: nowrap;
-  transition: background 140ms, color 140ms;
+  position: relative; height: 100%; border: none; background: transparent; padding: 0 11px;
+  font-size: 13px; font-weight: 400; color: var(--tcs-muted); cursor: pointer; white-space: nowrap;
+  transition: color 150ms ease;
 }
 .tcs-tab:hover { color: var(--tcs-fg); }
 .tcs-tab.is-active {
-  background: var(--tcs-card); color: var(--tcs-fg); font-weight: 600;
-  box-shadow: var(--tcs-shadow-sm);
+  color: var(--tcs-fg); font-weight: 500;
+}
+.tcs-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  bottom: -1px;
+  height: 1.5px;
+  background: var(--tcs-fg);
 }
 .tcs-inbox-pane.is-collapsed { display: none; }
+
+/* Zero-Box Paper Schedule (Week / Today / Tomorrow) */
+.tcs-paper-wrap {
+  max-width: 960px; width: 100%; margin: 0 auto; padding: 10px 8px 72px;
+  display: flex; flex-direction: column;
+}
+.tcs-paper-wrap.is-single { max-width: 740px; }
+.tcs-paper-top {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+  margin-bottom: 26px; padding-bottom: 14px; border-bottom: 1px solid var(--tcs-hair);
+}
+.tcs-paper-date-group { display: flex; align-items: baseline; gap: 22px; flex-wrap: wrap; }
+.tcs-paper-date { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; color: var(--tcs-fg); line-height: 1.3; }
+.tcs-paper-submeta { font-size: 12px; color: var(--tcs-faint); }
+.tcs-seg-text { display: inline-flex; gap: 18px; font-size: 13px; }
+.tcs-seg-text button {
+  border: 0; background: transparent; color: var(--tcs-faint); padding: 0 0 3px;
+  cursor: pointer; border-bottom: 1.5px solid transparent; font-size: 13px;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+.tcs-seg-text button:hover { color: var(--tcs-muted); }
+.tcs-seg-text button.is-active { color: var(--tcs-fg); font-weight: 500; border-bottom-color: var(--tcs-primary); }
+
+.tcs-week-strip {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px;
+  margin-bottom: 26px; padding-bottom: 16px; border-bottom: 1px solid var(--tcs-hair);
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.tcs-week-day { display: flex; flex-direction: column; gap: 3px; color: var(--tcs-faint); min-width: 0; }
+.tcs-week-day.is-today { color: var(--tcs-fg); font-weight: 500; }
+.tcs-week-day.is-tomorrow { color: var(--tcs-primary); }
+.tcs-week-day-sub { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tcs-week-bar { height: 2px; background: var(--tcs-hair); border-radius: 2px; overflow: hidden; margin-top: 3px; }
+.tcs-week-bar-fill { height: 100%; background: var(--tcs-muted); transition: width 220ms ease; }
+.tcs-week-day.is-today .tcs-week-bar-fill,
+.tcs-week-day.is-tomorrow .tcs-week-bar-fill { background: var(--tcs-primary); }
+
+.tcs-paper-cols {
+  display: grid; grid-template-columns: 1fr; gap: 32px; align-items: start;
+}
+.tcs-paper-right {
+  padding-top: 22px; border-top: 1px solid var(--tcs-hair);
+  opacity: 0.8; transition: opacity 220ms ease;
+}
+.tcs-paper-right:hover, .tcs-paper-right:focus-within { opacity: 1; }
+@container (min-width: 620px) {
+  .tcs-paper-cols {
+    grid-template-columns: minmax(0, 1.32fr) minmax(220px, 0.92fr);
+    gap: 40px;
+  }
+  .tcs-paper-right {
+    padding-top: 0; border-top: 0;
+    padding-left: 30px; border-left: 1px solid var(--tcs-hair);
+  }
+}
+
+.tcs-paper-slot {
+  margin-bottom: 28px;
+  padding: 6px 10px 8px 12px;
+  margin-left: -12px;
+  border-left: 2px solid transparent;
+  border-radius: 0 6px 6px 0;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+.tcs-paper-slot:last-child { margin-bottom: 0; }
+.tcs-paper-slot.is-slot-target-hint {
+  border-left-color: var(--tcs-primary);
+  background: var(--tcs-primary-soft);
+}
+.tcs-slot-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;
+}
+.tcs-slot-name { font-size: 12.5px; font-weight: 600; color: var(--tcs-muted); letter-spacing: 0.03em; }
+.tcs-slot-right { display: inline-flex; align-items: center; gap: 10px; }
+.tcs-slot-space { font-size: 11.5px; color: var(--tcs-faint); font-variant-numeric: tabular-nums; }
+
+.tcs-cap-dots { display: inline-flex; align-items: center; gap: 5px; }
+.tcs-cap-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  border: 1.25px solid var(--tcs-border); display: inline-block;
+}
+.tcs-cap-dot.filled { background: var(--tcs-primary); border-color: var(--tcs-primary); }
+.tcs-cap-dot.filled.soft { background: var(--tcs-muted); border-color: var(--tcs-muted); }
+.tcs-cap-dot.over { background: var(--tcs-warning); border-color: var(--tcs-warning); }
+
+.tcs-paper-cal {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  font-size: 12.5px; color: var(--tcs-faint); font-variant-numeric: tabular-nums;
+  padding: 3px 0 3px 10px; margin-bottom: 6px;
+  border-left: 2px solid var(--tcs-hair);
+}
+.tcs-paper-cal.is-shield {
+  color: var(--tcs-primary); border-left-color: var(--tcs-primary);
+}
+.tcs-paper-cal-time { margin-right: 10px; }
+
+.tcs-paper-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 7px 10px 7px 12px; margin-left: -12px;
+  border-left: 2px solid transparent; border-radius: 0 6px 6px 0;
+  transition: background-color 140ms ease;
+}
+.tcs-paper-row:hover { background: var(--tcs-subtle); }
+.tcs-paper-row.is-main { border-left-color: var(--tcs-primary); }
+.tcs-paper-row.is-done { opacity: 0.56; }
+.tcs-paper-row-title { font-size: 14.5px; color: var(--tcs-fg); line-height: 1.5; }
+.tcs-paper-row.is-main .tcs-paper-row-title { font-weight: 500; }
+.tcs-paper-row.is-done .tcs-paper-row-title { text-decoration: line-through; }
+.tcs-paper-row-meta { font-size: 12px; color: var(--tcs-muted); margin-top: 2px; line-height: 1.5; }
+.tcs-paper-row-area { color: var(--tcs-primary); opacity: 0.88; margin-right: 7px; }
+.tcs-paper-row-stop {
+  font-size: 12px; color: var(--tcs-muted); margin-top: 4px; padding-left: 9px;
+  border-left: 2px solid var(--tcs-fg);
+}
+.tcs-hover-acts {
+  display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  opacity: 0; transition: opacity 140ms ease;
+}
+.tcs-paper-row:hover .tcs-hover-acts,
+.tcs-paper-row:focus-within .tcs-hover-acts,
+.tcs-hover-acts.is-pinned { opacity: 1; }
+@media (hover: none) { .tcs-hover-acts { opacity: 1; } }
+
+.tcs-paper-carry {
+  padding: 0 0 16px 12px; margin-bottom: 24px;
+  border-left: 2px solid var(--tcs-warning); border-bottom: 1px solid var(--tcs-hair);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.tcs-paper-carry-head {
+  font-size: 12px; font-weight: 600; color: var(--tcs-warning); letter-spacing: 0.02em;
+}
+.tcs-paper-carry-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.tcs-paper-friction {
+  margin-bottom: 20px; padding: 8px 0 8px 12px;
+  border-left: 2px solid var(--tcs-warning);
+  font-size: 13px; color: var(--tcs-fg);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.tcs-paper-focus {
+  margin-bottom: 22px; padding: 8px 0 10px 12px;
+  border-left: 2px solid var(--tcs-primary); border-bottom: 1px solid var(--tcs-hair);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.tcs-paper-ghost {
+  margin-bottom: 16px; padding: 9px 12px;
+  border-left: 1.5px dashed var(--tcs-primary); background: var(--tcs-primary-soft);
+  border-radius: 0 6px 6px 0;
+}
+.tcs-paper-sweep {
+  margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--tcs-hair);
+}
+.tcs-paper-sweep.is-ready {
+  padding-left: 12px; border-left: 2px solid var(--tcs-warning);
+}
+.tcs-paper-sweep > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: baseline;
+  justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.tcs-paper-sweep > summary::-webkit-details-marker { display: none; }
+.tcs-paper-sweep-body {
+  margin-top: 10px; display: flex; flex-direction: column; gap: 4px;
+}
+.tcs-paper-foot-link {
+  margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--tcs-hair);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.tcs-line-form {
+  display: flex; align-items: center; gap: 8px; margin-top: 6px;
+}
+.tcs-line-input {
+  flex: 1; min-width: 140px; border: 0; border-bottom: 1px solid var(--tcs-hair);
+  background: transparent; color: var(--tcs-fg); padding: 6px 0; font-size: 13px;
+  outline: none; user-select: text; transition: border-color 150ms ease;
+}
+.tcs-line-input:focus { border-bottom-color: var(--tcs-primary); }
+.tcs-line-input::placeholder { color: var(--tcs-faint); }
+.tcs-paper-empty { padding: 4px 0; color: var(--tcs-faint); font-size: 12.5px; }
+.tcs-r-label { font-size: 12px; font-weight: 600; color: var(--tcs-muted); letter-spacing: 0.03em; margin-bottom: 10px; }
+
+/* Backwards-compatible classes kept for standalone /stage/app */
 .tcs-time-wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 64px; }
 .tcs-cal-strip {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -420,7 +623,7 @@ export const STAGE_VIEW_CSS = `
 .tcs-inline-input {
   flex: 1; min-width: 140px; border: 1px solid var(--tcs-card-border); border-radius: 7px;
   background: var(--tcs-bg); color: var(--tcs-fg); padding: 5px 9px; font-size: 12px; font-family: inherit;
-  outline: none;
+  outline: none; user-select: text;
 }
 .tcs-inline-input:focus { border-color: var(--tcs-primary); }
 .tcs-inline-form { display: flex; align-items: center; gap: 6px; }
@@ -546,10 +749,10 @@ export const STAGE_VIEW_CSS = `
   font-size: 12px; white-space: nowrap;
 }
 .tcs-toast {
-  position: absolute; bottom: 14px; right: 14px; z-index: 14;
-  display: flex; align-items: center; gap: 9px; padding: 7px 13px; border-radius: 10px;
+  position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 14;
+  display: flex; align-items: center; gap: 9px; padding: 6px 15px; border-radius: 999px;
   background: var(--tcs-card); border: 1px solid var(--tcs-border); box-shadow: var(--tcs-shadow-lg);
-  font-size: 12px;
+  font-size: 12px; white-space: nowrap;
 }
 .tcs-l3-overlay {
   position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center;
@@ -622,6 +825,12 @@ export const STAGE_VIEW_CSS = `
 }
 @keyframes tcsPulse { 0%, 100% { opacity: 0.45; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.2); } }
 @keyframes tcsDash { to { stroke-dashoffset: -18; } }
+@keyframes tcsBeacon {
+  0% { background-color: var(--tcs-primary-soft); }
+  65% { background-color: var(--tcs-primary-soft); }
+  100% { background-color: transparent; }
+}
+.tcs-beacon-flash { animation: tcsBeacon 1500ms ease-out; border-radius: 0 6px 6px 0; }
 .tcs-anim-in { animation: tcsZoomIn 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .tcs-anim-out { animation: tcsZoomOut 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .tcs-anim-sprout { opacity: 0; animation: tcsSprout 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
@@ -645,11 +854,28 @@ function esc(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function detectDarkTheme(): boolean {
-  if (typeof document !== "undefined") {
-    const html = document.documentElement;
-    if (html.classList.contains("dark") || html.dataset.theme === "dark") return true;
-    if (html.classList.contains("light") || html.dataset.theme === "light") return false;
+export function stageRenderSignature(snapshot: StageSnapshot): string {
+  return JSON.stringify(snapshot, (key, value) => (key === "generatedAt" || key === "checkedAt" ? undefined : value));
+}
+
+function topHostDocument(doc?: Document | null): Document | null {
+  try {
+    return doc?.defaultView?.top?.document ?? (typeof window !== "undefined" ? window.top?.document ?? null : null);
+  } catch {
+    return null;
+  }
+}
+
+function detectDarkTheme(doc?: Document | null): boolean {
+  const candidates = [doc, topHostDocument(doc), typeof document !== "undefined" ? document : null];
+  for (const candidate of candidates) {
+    const html = candidate?.documentElement;
+    if (!html) continue;
+    const wbTheme = html.dataset.wbTheme;
+    if (wbTheme === "dark") return true;
+    if (wbTheme === "light") return false;
+    if (html.classList.contains("dark") || html.classList.contains("dark-theme") || html.dataset.theme === "dark") return true;
+    if (html.classList.contains("light") || html.classList.contains("white-theme") || html.dataset.theme === "light") return false;
   }
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -657,17 +883,66 @@ function detectDarkTheme(): boolean {
   return false;
 }
 
+function renderCapDots(count: number, limit: number, accent = false): string {
+  const safeLimit = Math.max(1, limit);
+  const total = Math.max(count, safeLimit);
+  let html = "";
+  for (let i = 0; i < total; i++) {
+    const cls =
+      i < count
+        ? i >= safeLimit
+          ? "tcs-cap-dot over"
+          : accent
+            ? "tcs-cap-dot filled"
+            : "tcs-cap-dot filled soft"
+        : "tcs-cap-dot";
+    html += `<span class="${cls}"></span>`;
+  }
+  return `<span class="tcs-cap-dots" title="${count} / ${safeLimit}" aria-label="容量 ${count} / ${safeLimit}">${html}</span>`;
+}
+
 export function mountSharedStageView(container: HTMLElement, port: StageViewPort): MountedStageView {
+  const ownerDoc = container.ownerDocument ?? (typeof document !== "undefined" ? document : null);
   const root = document.createElement("div");
   root.className = "tcs-root";
-  root.dataset.theme = detectDarkTheme() ? "dark" : "light";
+  root.dataset.activeTab = "season";
+  let surfaceOverride: "auto" | "light" | "dark" = "auto";
+  const applySurfaceTheme = () => {
+    const theme = surfaceOverride === "auto" ? (detectDarkTheme(ownerDoc) ? "dark" : "light") : surfaceOverride;
+    root.dataset.theme = theme;
+    const surfaceBtn = root.querySelector<HTMLButtonElement>("[data-tcs-surface-toggle]");
+    if (surfaceBtn) {
+      surfaceBtn.textContent = theme === "dark" ? "暗纸" : "宣纸";
+      surfaceBtn.title = theme === "dark" ? "当前暗纸深色，点击切至暖白宣纸" : "当前暖白宣纸，点击切至暗纸深色";
+    }
+  };
+  applySurfaceTheme();
 
   let styleEl: HTMLStyleElement | null = null;
-  if (typeof document !== "undefined" && !document.getElementById("tcs-shared-stage-style")) {
-    styleEl = document.createElement("style");
-    styleEl.id = "tcs-shared-stage-style";
-    styleEl.textContent = STAGE_VIEW_CSS;
-    document.head.appendChild(styleEl);
+  if (typeof document !== "undefined") {
+    const existingStyle = document.getElementById("tcs-shared-stage-style");
+    if (existingStyle) {
+      if (existingStyle.textContent !== STAGE_VIEW_CSS) existingStyle.textContent = STAGE_VIEW_CSS;
+    } else {
+      styleEl = document.createElement("style");
+      styleEl.id = "tcs-shared-stage-style";
+      styleEl.textContent = STAGE_VIEW_CSS;
+      document.head.appendChild(styleEl);
+    }
+  }
+
+  let themeObserver: MutationObserver | null = null;
+  if (typeof MutationObserver === "function") {
+    themeObserver = new MutationObserver(() => {
+      if (surfaceOverride === "auto") applySurfaceTheme();
+    });
+    if (ownerDoc?.documentElement) {
+      themeObserver.observe(ownerDoc.documentElement, { attributes: true, attributeFilter: ["data-wb-theme", "data-theme", "class"] });
+    }
+    const topDoc = topHostDocument(ownerDoc);
+    if (topDoc?.documentElement && topDoc !== ownerDoc) {
+      themeObserver.observe(topDoc.documentElement, { attributes: true, attributeFilter: ["data-wb-theme", "data-theme", "class"] });
+    }
   }
 
   root.innerHTML = `
@@ -686,6 +961,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <button type="button" class="tcs-btn" data-tcs-coldstart>生成初始星图</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-undo style="display:none">撤销</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox>小尾巴 0 · 别忘 0 · 想法 0</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-surface-toggle>${root.dataset.theme === "dark" ? "暗纸" : "宣纸"}</button>
         ${port.showStandaloneButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-popout title="在独立浏览器窗口打开">独立窗</button>` : ""}
         ${port.showCloseButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-close title="关闭 / Esc">✕</button>` : ""}
       </div>
@@ -760,8 +1036,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let userPickedInboxTab = false;
   let refiningAi = false;
   let finishingFocusInline = false;
+  let dayViewMode: "today" | "tomorrow" = "today";
   let pendingFriction: {
     slotId: TimeSlotId;
+    date?: string;
     title: string;
     message: string;
     weekMoveId?: string | null;
@@ -770,6 +1048,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     inboxId?: string;
   } | null = null;
   let recentlySolidifiedIds = new Set<string>();
+  let recentlyPlacedIds = new Set<string>();
+  let beaconTimer: ReturnType<typeof setTimeout> | null = null;
   let activeRestartDeck: RestartDeck | null = null;
   let restartSlideIndex = 0;
   const dismissedRestartIds = new Set<string>();
@@ -1924,122 +2204,129 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const calDiag = time.calendarDiagnostics;
     const calNotice =
       calDiag && calDiag.status === "permission-denied"
-        ? `<div class="tcs-diag-notice" style="margin:0;"><strong>Apple 日历暂未授权</strong><div style="color:var(--tcs-muted);margin-top:2px;">${esc(calDiag.guidance ?? calDiag.message ?? "")}</div></div>`
+        ? `<div class="tcs-diag-notice" style="margin:0 0 18px;"><strong>Apple 日历暂未授权</strong><div style="color:var(--tcs-muted);margin-top:2px;">${esc(calDiag.guidance ?? calDiag.message ?? "")}</div></div>`
         : "";
 
     stageEl.innerHTML = `
-      <div class="tcs-time-wrap ${animCls}" data-drop-week="true">
-        <div class="tcs-cal-strip">
-          <div class="tcs-cal-days">
-            ${cap.dailyOverview
-              .map(
-                (d) =>
-                  `<span class="tcs-cal-day ${d.isToday ? "is-today" : ""} ${d.busyMinutes > 0 ? "is-busy" : ""}">${esc(d.summary)}</span>`,
-              )
-              .join("")}
+      <div class="tcs-paper-wrap ${animCls}" data-drop-week="true">
+        <div class="tcs-paper-top">
+          <div class="tcs-paper-date-group">
+            <span class="tcs-paper-date">本周 · ${esc(dateLabel(cap.weekKey))} 起</span>
           </div>
-          <span>${esc(cap.summary)}</span>
+          <span class="tcs-paper-submeta">${esc(cap.summary)}</span>
         </div>
+
+        <div class="tcs-week-strip">
+          ${cap.dailyOverview
+            .map((d) => {
+              const isTomorrow = d.date === time.tomorrowDate;
+              const pct = d.busyMinutes > 0 ? Math.min(100, Math.max(12, Math.round((d.busyMinutes / 240) * 100))) : 0;
+              const dayNum = Number(d.date.slice(8, 10));
+              const dayHead = `${d.weekdayLabel} ${dayNum}${d.isToday ? " · 今" : isTomorrow ? " · 明" : ""}`;
+              const daySub = d.busyMinutes > 0 ? `${compactHours(d.busyMinutes)} 日程` : "留白";
+              return `
+                <div class="tcs-week-day ${d.isToday ? "is-today" : ""} ${isTomorrow ? "is-tomorrow" : ""}" title="${esc(d.summary)}">
+                  <span>${esc(dayHead)}</span>
+                  <span class="tcs-week-day-sub">${esc(daySub)}</span>
+                  <div class="tcs-week-bar"><div class="tcs-week-bar-fill" style="width:${pct}%"></div></div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+
         ${calNotice}
         ${
           cap.overCapacity
-            ? `<div class="tcs-friction-bar">
-                <span>本周已装入 ${cap.openMoveCount} 块，超出建议上限（${cap.recommendedMax} 块）。建议先收窄范围或退回 1 项，保住主线完成度。</span>
+            ? `<div class="tcs-paper-friction">
+                <span>本周已装入 ${cap.openMoveCount} 块（建议上限 ${cap.recommendedMax} 块），可退回或收窄 1 项。</span>
               </div>`
             : ""
         }
-        <div class="tcs-week-grid">
-          <div class="tcs-panel">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div>
-                <strong style="font-size:14px;">本周推进块</strong>
-                <span style="font-size:11.5px;color:var(--tcs-muted);margin-left:6px;">${cap.openMoveCount} / ${cap.recommendedMax} 建议上限</span>
-              </div>
-              <span class="tcs-badge ${cap.overCapacity ? "tcs-badge-amber" : "tcs-badge-mist"}">周起始 ${esc(cap.weekKey)}</span>
+
+        <div class="tcs-paper-cols">
+          <div>
+            <div class="tcs-slot-head" style="margin-bottom:14px;">
+              <span class="tcs-slot-name">本周推进块</span>
+              ${renderCapDots(cap.openMoveCount, cap.recommendedMax, true)}
             </div>
-            <form class="tcs-inline-form" data-week-add-form>
-              <input class="tcs-inline-input" type="text" name="title" placeholder="输入本周真正承诺的推进块，回车装盒…" maxlength="200" />
-              <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-primary">装入本周</button>
-            </form>
+
             ${
               weekGhosts.length > 0
                 ? weekGhosts
                     .map(
                       (g) => `
-                  <div class="tcs-tone-ghost" style="border-radius:10px;padding:9px 11px;">
-                    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
-                      <strong style="font-size:12.5px;">${esc(g.title)}</strong>
-                      <span class="tcs-badge tcs-badge-ghost">${esc(g.agent)} 虚态装盒</span>
+                  <div class="tcs-paper-ghost">
+                    <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
+                      <strong style="font-size:13.5px;">${esc(g.title)}</strong>
+                      <span style="font-size:11.5px;color:var(--tcs-primary);">${esc(g.agent)} 虚态装盒</span>
                     </div>
-                    <div style="font-size:11.5px;color:var(--tcs-muted);margin-top:3px;">${esc(g.reason)}</div>
-                    ${g.frictionWarning ? `<div style="font-size:11.5px;color:var(--tcs-warning);margin-top:3px;">${esc(g.frictionWarning)}</div>` : ""}
-                    <div style="display:flex;justify-content:flex-end;gap:5px;margin-top:7px;">
-                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-time-dismiss="${esc(g.id)}">× 散去</button>
-                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-time-accept="${esc(g.id)}">✓ 装入本周</button>
+                    <div style="font-size:12px;color:var(--tcs-muted);margin-top:3px;">${esc(g.reason)}</div>
+                    ${g.frictionWarning ? `<div style="font-size:12px;color:var(--tcs-warning);margin-top:3px;">${esc(g.frictionWarning)}</div>` : ""}
+                    <div style="display:flex;justify-content:flex-end;gap:4px;margin-top:8px;">
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-time-dismiss="${esc(g.id)}">散去</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-time-accept="${esc(g.id)}">装入本周</button>
                     </div>
                   </div>`,
                     )
                     .join("")
                 : ""
             }
+
             ${
               time.weekMoves.length === 0
-                ? `<div class="tcs-blank-hint">本周尚未装入推进块。可从右侧本季主线/支线一键拉入，或直接输入 1–3 件最重要的推进项。</div>`
+                ? `<div class="tcs-paper-empty">尚未装入推进块，可从右侧拉入或在下方输入。</div>`
                 : time.weekMoves
-                    .map((m) => {
+                    .map((m, idx) => {
                       const areaName = m.areaId ? areaNameById.get(m.areaId) : undefined;
+                      const isMain = idx === 0 && m.state === "open";
                       return `
-                        <div class="tcs-move-row ${m.state === "done" ? "is-done" : ""}">
-                          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-                            <div style="min-width:0;">
-                              <div style="font-size:13px;font-weight:500;${m.state === "done" ? "text-decoration:line-through;" : ""}">${esc(m.title)}</div>
-                              <div style="font-size:11px;color:var(--tcs-muted);margin-top:2px;">
-                                ${areaName ? `${esc(areaName)} · ` : ""}已投入 ${compactMinutes(m.actualMinutes)}
-                              </div>
+                        <div class="tcs-paper-row ${isMain ? "is-main" : ""} ${m.state === "done" ? "is-done" : ""}" data-week-move-id="${esc(m.id)}">
+                          <div style="min-width:0;">
+                            <div class="tcs-paper-row-title">${esc(m.title)}</div>
+                            <div class="tcs-paper-row-meta">
+                              ${areaName ? `<span class="tcs-paper-row-area">${esc(areaName)}</span>` : ""}已投入 ${compactMinutes(m.actualMinutes)}
                             </div>
-                            <span class="tcs-badge ${m.state === "done" ? "tcs-badge-mist" : "tcs-badge-teal"}">${m.state === "done" ? "已完成" : "推进中"}</span>
+                            ${m.lastStopNote ? `<div class="tcs-paper-row-stop">${esc(m.lastStopNote)}</div>` : ""}
                           </div>
-                          ${m.lastStopNote ? `<div style="font-size:11.5px;color:var(--tcs-muted);">停点：${esc(m.lastStopNote)}</div>` : ""}
-                          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-                            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                              ${
-                                m.state === "open"
-                                  ? `<button type="button" class="tcs-btn tcs-btn-sm" data-week-to-day="${esc(m.id)}|morning">排今日上午</button>
-                                     <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-day="${esc(m.id)}|afternoon">排今日下午</button>`
-                                  : ""
-                              }
-                            </div>
-                            <div style="display:flex;gap:5px;">
-                              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-toggle="${esc(m.id)}">${m.state === "done" ? "重开" : "完成"}</button>
-                              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-remove="${esc(m.id)}">移除</button>
-                            </div>
-                          </div>
+                          <span class="tcs-hover-acts">
+                            ${
+                              m.state === "open"
+                                ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-week-to-day="${esc(m.id)}|morning">今上</button>
+                                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-day="${esc(m.id)}|afternoon">今下</button>
+                                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-tomorrow="${esc(m.id)}|morning">排明日</button>`
+                                : ""
+                            }
+                            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-toggle="${esc(m.id)}">${m.state === "done" ? "重开" : "完成"}</button>
+                            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-remove="${esc(m.id)}">移除</button>
+                          </span>
                         </div>`;
                     })
                     .join("")
             }
+
+            <form class="tcs-line-form" data-week-add-form style="margin-top:14px;">
+              <input class="tcs-line-input" type="text" name="title" placeholder="写一条本周推进块，回车装入..." maxlength="200" />
+              <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-accent">装入</button>
+            </form>
           </div>
 
-          <div class="tcs-panel">
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              <strong style="font-size:13px;">本季主线 / 支线待选</strong>
-              <span style="font-size:11px;color:var(--tcs-muted)">${candidates.length} 项</span>
-            </div>
+          <div class="tcs-paper-right">
+            <div class="tcs-r-label">本季主线 / 支线待选（${candidates.length}）</div>
             ${
               candidates.length === 0
-                ? `<div class="tcs-blank-hint">暂无未装入本周的主线/支线待选项。</div>`
+                ? `<div class="tcs-paper-empty">—</div>`
                 : candidates
                     .slice(0, 14)
                     .map(
                       (c, idx) => `
-                  <div class="tcs-move-row" style="padding:7px 9px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                      <div style="min-width:0;">
-                        <div style="font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.title)}</div>
-                        <div style="font-size:11px;color:var(--tcs-muted);">${esc(c.roleLabel)} · ${esc(c.areaName)}</div>
-                      </div>
-                      <button type="button" class="tcs-btn tcs-btn-sm" data-candidate-to-week="${idx}">装入</button>
+                  <div class="tcs-paper-row">
+                    <div style="min-width:0;">
+                      <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(c.title)}</div>
+                      <div class="tcs-paper-row-meta"><span class="tcs-paper-row-area">${esc(c.areaName)}</span>${esc(c.roleLabel)}</div>
                     </div>
+                    <span class="tcs-hover-acts">
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-candidate-to-week="${idx}">装入</button>
+                    </span>
                   </div>`,
                     )
                     .join("")
@@ -2059,6 +2346,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       return;
     }
 
+    const isTomorrow = dayViewMode === "tomorrow";
+    const activeDate = isTomorrow ? time.tomorrowDate : time.today;
+    const activeSlots = isTomorrow ? time.tomorrowSlots : time.todaySlots;
+    const areaNameById = new Map(snap.areas.map((a) => [a.id, a.name]));
+
     const activeFocus = time.activeFocus;
     const focusElapsedMin = activeFocus
       ? Math.floor(
@@ -2068,46 +2360,46 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         )
       : 0;
 
-    const focusHtml = activeFocus
-      ? `
-      <div class="tcs-focus-strip">
-        <div style="font-size:12.5px;">
-          <strong>${esc(slotShortLabel(activeFocus.slotId))} · ${esc(activeFocus.roleLabel)}：${esc(activeFocus.title)}</strong>
-          <span style="color:var(--tcs-muted);margin-left:8px;">已进行 ${focusElapsedMin}m${activeFocus.status === "paused" ? "（已暂停）" : ""}</span>
+    const focusHtml =
+      !isTomorrow && activeFocus
+        ? `
+      <div class="tcs-paper-focus">
+        <div style="font-size:13px;">
+          <span style="font-weight:500;">${esc(slotShortLabel(activeFocus.slotId))} · ${esc(activeFocus.roleLabel)}：${esc(activeFocus.title)}</span>
+          <span style="color:var(--tcs-muted);margin-left:8px;font-size:12px;">已进行 ${focusElapsedMin}m${activeFocus.status === "paused" ? "（已暂停）" : ""}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
           ${
             finishingFocusInline
-              ? `<form class="tcs-inline-form" data-focus-finish-form>
-                  <input class="tcs-inline-input" type="text" name="stopNote" placeholder="可选：留一句停点便条，回车结束" maxlength="240" />
+              ? `<form class="tcs-line-form" data-focus-finish-form style="margin-top:0;">
+                  <input class="tcs-line-input" type="text" name="stopNote" placeholder="留一句停点便条，回车结束..." maxlength="240" style="min-width:200px;" />
                   <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-primary">确认结束</button>
                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-focus-finish-cancel>取消</button>
                 </form>`
-              : `<button type="button" class="tcs-btn tcs-btn-sm" data-focus-toggle-pause>${activeFocus.status === "paused" ? "继续" : "暂停"}</button>
-                 <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-focus-finish-open>结束</button>`
+              : `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-focus-toggle-pause>${activeFocus.status === "paused" ? "继续" : "暂停"}</button>
+                 <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-focus-finish-open>结束</button>`
           }
         </div>
       </div>`
-      : "";
+        : "";
 
     const carryoverHtml =
-      time.carryoverItems.length > 0
+      !isTomorrow && time.carryoverItems.length > 0
         ? `
-      <div class="tcs-carryover-tray">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
-          <strong>昨日遗留托盘（${time.carryoverItems.length}）</strong>
-          <span style="color:var(--tcs-muted);font-size:11px;">未完成项不自动滚雪球挤爆今天</span>
-        </div>
+      <div class="tcs-paper-carry">
+        <div class="tcs-paper-carry-head">昨日遗留（${time.carryoverItems.length}）</div>
         ${time.carryoverItems
           .map(
             (c) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:5px 8px;border-radius:8px;background:var(--tcs-card);border:1px solid var(--tcs-card-border);">
-            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-              <span style="font-size:12.5px;font-weight:500;">${esc(c.title)}</span>
-              ${c.carryoverCount >= 3 ? `<span class="tcs-badge tcs-badge-mismatch">连续 ${c.carryoverCount} 次遗留</span>` : `<span class="tcs-badge tcs-badge-mist">${esc(c.date)}</span>`}
+          <div class="tcs-paper-carry-row">
+            <div style="min-width:0;">
+              <span style="font-size:13.5px;color:var(--tcs-fg);">${esc(c.title)}</span>
+              <span style="font-size:11.5px;color:${c.carryoverCount >= 3 ? "var(--tcs-warning)" : "var(--tcs-faint)"};margin-left:8px;">
+                ${c.carryoverCount >= 3 ? `连续 ${c.carryoverCount} 次遗留` : esc(c.date)}
+              </span>
             </div>
-            <div style="display:flex;gap:5px;">
-              <button type="button" class="tcs-btn tcs-btn-sm" data-carryover="${esc(c.id)}|to-today">放入今日</button>
+            <div style="display:flex;gap:2px;flex-shrink:0;">
+              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-carryover="${esc(c.id)}|to-today">放入今日</button>
               <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|to-week">退回本周</button>
               <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|drop">撤掉</button>
             </div>
@@ -2119,11 +2411,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
     const frictionHtml = pendingFriction
       ? `
-      <div class="tcs-friction-bar">
+      <div class="tcs-paper-friction">
         <span>${esc(pendingFriction.message)}</span>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;">
-          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-friction-resolve="replace">替换当前</button>
-          <button type="button" class="tcs-btn tcs-btn-sm" data-friction-resolve="defer-tomorrow">顺延至明天</button>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-friction-resolve="replace">替换当前</button>
+          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延至明天</button>
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="stack">仍然叠加</button>
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="cancel">取消</button>
         </div>
@@ -2136,16 +2428,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ? dayGhosts
             .map(
               (g) => `
-          <div class="tcs-tone-ghost" style="border-radius:11px;padding:10px 12px;">
-            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
-              <strong style="font-size:12.5px;">${esc(g.title)}</strong>
-              <span class="tcs-badge tcs-badge-ghost">${esc(g.agent)} 虚态排期${g.slotId ? ` · ${esc(slotDisplayLabel(g.slotId))}` : ""}</span>
+          <div class="tcs-paper-ghost">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
+              <strong style="font-size:13.5px;">${esc(g.title)}</strong>
+              <span style="font-size:11.5px;color:var(--tcs-primary);">${esc(g.agent)} 虚态排期${g.slotId ? ` · ${esc(slotDisplayLabel(g.slotId))}` : ""}</span>
             </div>
-            <div style="font-size:11.5px;color:var(--tcs-muted);margin-top:3px;">${esc(g.reason)}</div>
-            ${g.frictionWarning ? `<div style="font-size:11.5px;color:var(--tcs-warning);margin-top:3px;">${esc(g.frictionWarning)}</div>` : ""}
-            <div style="display:flex;justify-content:flex-end;gap:5px;margin-top:7px;">
-              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-time-dismiss="${esc(g.id)}">× 散去</button>
-              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-time-accept="${esc(g.id)}">✓ 确认落盘</button>
+            <div style="font-size:12px;color:var(--tcs-muted);margin-top:3px;">${esc(g.reason)}</div>
+            ${g.frictionWarning ? `<div style="font-size:12px;color:var(--tcs-warning);margin-top:3px;">${esc(g.frictionWarning)}</div>` : ""}
+            <div style="display:flex;justify-content:flex-end;gap:4px;margin-top:8px;">
+              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-time-dismiss="${esc(g.id)}">散去</button>
+              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-time-accept="${esc(g.id)}">确认落盘</button>
             </div>
           </div>`,
             )
@@ -2155,147 +2447,207 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const calDiag = time.calendarDiagnostics;
     const calNotice =
       calDiag && calDiag.status === "permission-denied"
-        ? `<div class="tcs-diag-notice" style="margin:0;"><strong>Apple 日历暂未授权</strong><div style="color:var(--tcs-muted);margin-top:2px;">${esc(calDiag.guidance ?? calDiag.message ?? "")}</div></div>`
+        ? `<div class="tcs-diag-notice" style="margin:0 0 18px;"><strong>Apple 日历暂未授权</strong><div style="color:var(--tcs-muted);margin-top:2px;">${esc(calDiag.guidance ?? calDiag.message ?? "")}</div></div>`
         : "";
 
-    const slotsHtml = time.todaySlots
+    const slotsHtml = activeSlots
       .map((slot) => {
         const openCount = slot.items.filter((i) => i.state === "open").length;
+        const isMorning = slot.spec.id === "morning";
         const spaceText =
           slot.busyMinutes > 0
-            ? `硬日程 ${compactHours(slot.busyMinutes)} · 剩余约 ${compactHours(slot.remainingMinutes)}`
-            : `无硬日程 · 约 ${slot.spec.nominalHours}h 可用`;
+            ? `硬日程 ${compactHours(slot.busyMinutes)} · 剩 ${compactHours(slot.remainingMinutes)}`
+            : `约 ${slot.spec.nominalHours}h 可用`;
         return `
-          <div class="tcs-slot-card ${slot.spec.id === "morning" ? "is-morning" : ""}" data-drop-slot="${slot.spec.id}">
-            <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <div>
-                <strong style="font-size:14px;">${esc(slot.spec.name)}</strong>
-                <span style="font-size:11.5px;color:var(--tcs-muted);margin-left:8px;">${esc(slot.spec.subtitle)}</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span style="font-size:11.5px;color:var(--tcs-muted);">${esc(spaceText)}</span>
-                <span class="tcs-badge ${slot.overSoftCap ? "tcs-badge-amber" : "tcs-badge-mist"}">${openCount}/${slot.spec.softCap}</span>
-              </div>
+          <div class="tcs-paper-slot" data-drop-slot="${slot.spec.id}">
+            <div class="tcs-slot-head">
+              <span class="tcs-slot-name">${esc(slot.spec.name)}</span>
+              <span class="tcs-slot-right">
+                <span class="tcs-slot-space">${esc(spaceText)}</span>
+                ${renderCapDots(openCount, slot.spec.softCap, isMorning)}
+              </span>
             </div>
-            ${slot.frictionMessage ? `<div style="font-size:11.5px;color:var(--tcs-warning);">${esc(slot.frictionMessage)}</div>` : ""}
+            ${slot.frictionMessage ? `<div style="font-size:12px;color:var(--tcs-warning);margin-bottom:6px;">${esc(slot.frictionMessage)}</div>` : ""}
             ${slot.hardEvents
               .map(
                 (ev) => `
-              <div class="tcs-hard-event ${ev.isShield ? "is-shield" : ""}">
-                <div>
-                  <span style="font-weight:600;margin-right:8px;">${esc(ev.startTime)}–${esc(ev.endTime)}</span>
-                  <span>${esc(ev.title)}</span>
-                </div>
-                <span style="font-size:11px;color:var(--tcs-muted);">${esc(ev.calendarName)}</span>
+              <div class="tcs-paper-cal ${ev.isShield ? "is-shield" : ""}">
+                <span><span class="tcs-paper-cal-time">${esc(ev.startTime)}–${esc(ev.endTime)}</span>${esc(ev.title)}</span>
+                <span style="font-size:11px;color:var(--tcs-faint);">${esc(ev.calendarName)}</span>
               </div>`,
               )
               .join("")}
             ${
-              slot.items.length === 0 && slot.hardEvents.length === 0 && slot.spec.allowEmptyHint
-                ? `<div class="tcs-blank-hint">${esc(slot.spec.allowEmptyHint)}</div>`
+              slot.items.length === 0 && slot.hardEvents.length === 0
+                ? `<div class="tcs-paper-empty">${slot.spec.id === "evening" ? "允许留白" : "—"}</div>`
                 : ""
             }
             ${slot.items
-              .map(
-                (item) => `
-              <div class="tcs-move-row ${item.state === "done" ? "is-done" : ""}">
-                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-                  <div style="min-width:0;">
-                    <div style="font-size:13px;font-weight:500;${item.state === "done" ? "text-decoration:line-through;" : ""}">${esc(item.title)}</div>
-                    <div style="font-size:11px;color:var(--tcs-muted);margin-top:2px;">
-                      已投入 ${compactMinutes(item.actualMinutes)}
-                      ${item.calendarShield ? ` · 已设日历护盾 ${esc(item.calendarShield.startTime)}–${esc(item.calendarShield.endTime)}` : ""}
+              .map((item, idx) => {
+                const areaName = item.areaId ? areaNameById.get(item.areaId) : undefined;
+                const isMainRow = isMorning && idx === 0 && item.state === "open";
+                const flashCls = recentlyPlacedIds.has(item.id) ? "tcs-beacon-flash" : "";
+                const metaParts: string[] = [];
+                if (item.actualMinutes > 0) metaParts.push(`已投入 ${compactMinutes(item.actualMinutes)}`);
+                if (item.calendarShield) {
+                  metaParts.push(`日历护盾 ${item.calendarShield.startTime}–${item.calendarShield.endTime}`);
+                }
+                return `
+                  <div class="tcs-paper-row ${isMainRow ? "is-main" : ""} ${item.state === "done" ? "is-done" : ""} ${flashCls}">
+                    <div style="min-width:0;">
+                      <div class="tcs-paper-row-title">${esc(item.title)}</div>
+                      ${
+                        areaName || metaParts.length > 0
+                          ? `<div class="tcs-paper-row-meta">${areaName ? `<span class="tcs-paper-row-area">${esc(areaName)}</span>` : ""}${esc(metaParts.join(" · "))}</div>`
+                          : ""
+                      }
+                      ${item.lastStopNote ? `<div class="tcs-paper-row-stop">${esc(item.lastStopNote)}</div>` : ""}
                     </div>
-                  </div>
-                  <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
-                    ${
-                      item.state === "open"
-                        ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-day-focus="${esc(item.id)}">开始专注</button>`
-                        : ""
-                    }
-                    ${
-                      slot.spec.id === "morning" && item.state === "open" && !item.calendarShield
-                        ? `<button type="button" class="tcs-btn tcs-btn-sm" data-day-shield="${esc(item.id)}">写入日历护盾</button>`
-                        : ""
-                    }
-                    <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-toggle="${esc(item.id)}">${item.state === "done" ? "重开" : "完成"}</button>
-                    <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-remove="${esc(item.id)}">移除</button>
-                  </div>
-                </div>
-                ${item.lastStopNote ? `<div style="font-size:11.5px;color:var(--tcs-muted);">上次停点：${esc(item.lastStopNote)}</div>` : ""}
-              </div>`,
-              )
+                    <span class="tcs-hover-acts">
+                      ${
+                        !isTomorrow && item.state === "open"
+                          ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-focus="${esc(item.id)}">开始专注</button>`
+                          : ""
+                      }
+                      ${
+                        !isTomorrow && isMorning && item.state === "open" && !item.calendarShield
+                          ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-shield="${esc(item.id)}">日历护盾</button>`
+                          : ""
+                      }
+                      ${
+                        isTomorrow && item.state === "open"
+                          ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-move-today="${esc(item.id)}|${slot.spec.id}">移到今天</button>`
+                          : ""
+                      }
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-toggle="${esc(item.id)}">${item.state === "done" ? "重开" : "完成"}</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-remove="${esc(item.id)}">移除</button>
+                    </span>
+                  </div>`;
+              })
               .join("")}
-            <form class="tcs-inline-form" data-slot-add-form="${slot.spec.id}">
-              <input class="tcs-inline-input" type="text" name="title" placeholder="放入「${esc(slot.spec.name)}」，回车确认…" maxlength="200" />
-              <button type="submit" class="tcs-btn tcs-btn-sm">放入</button>
+            <form class="tcs-line-form" data-slot-add-form="${slot.spec.id}">
+              <input class="tcs-line-input" type="text" name="title" placeholder="放入「${esc(slot.spec.name)}」，回车确认..." maxlength="200" />
+              <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-ghost">放入</button>
             </form>
           </div>`;
       })
       .join("");
 
     const sweepItems = snap.inbox.filter((i) => !i.cooled && i.pocket === "sweep");
+    const commitCount = snap.inbox.filter((i) => !i.cooled && i.pocket === "commit").length;
     const sweepWindowTime = snap.inboxPockets?.sweepWindowTime ?? DEFAULT_SWEEP_WINDOW_TIME;
     const sweepReady = isSweepWindowActive(sweepWindowTime) && sweepItems.length > 0;
-    const sweepStripHtml = `
-      <details class="tcs-sweep-strip ${sweepReady ? "is-ready" : ""}" ${sweepReady ? "open" : ""}>
+    const sweepStripHtml = !isTomorrow
+      ? `
+      <details class="tcs-paper-sweep ${sweepReady ? "is-ready" : ""}" ${sweepReady ? "open" : ""}>
         <summary>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <strong style="font-size:13px;">下午清扫时刻（${esc(sweepWindowTime)}）</strong>
-            <span class="tcs-badge ${sweepReady ? "tcs-badge-amber" : "tcs-badge-mist"}">今日小尾巴 ${sweepItems.length} 条</span>
-          </div>
-          <span style="font-size:11.5px;color:var(--tcs-muted);">${
-            sweepReady
-              ? "已到清扫窗口，一次收尾清空大脑工作记忆"
-              : "平时静默不打扰 · 间隙可随时展开顺手拉出 1 条"
-          }</span>
+          <span style="font-size:12.5px;font-weight:600;color:${sweepReady ? "var(--tcs-warning)" : "var(--tcs-muted)"};">
+            下午清扫时刻（${esc(sweepWindowTime)}） · 小尾巴 ${sweepItems.length}
+          </span>
+          <span style="font-size:11.5px;color:var(--tcs-faint);">${sweepReady ? "清扫窗口已到" : "展开查看"}</span>
         </summary>
-        <div class="tcs-sweep-body">
+        <div class="tcs-paper-sweep-body">
           ${
             sweepItems.length === 0
-              ? `<div class="tcs-blank-hint">当前没有挂起的今日小尾巴。</div>`
+              ? `<div class="tcs-paper-empty">当前没有挂起的今日小尾巴。</div>`
               : sweepItems
                   .map(
                     (item) => `
-                  <div class="tcs-move-row">
-                    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                      <div style="min-width:0;flex:1;">
-                        <div style="font-size:12.5px;font-weight:500;">${esc(item.text)}</div>
-                        <div style="font-size:11px;color:var(--tcs-muted);margin-top:2px;">
-                          ${esc(item.sourceLabel)}${(item.carryoverDays ?? 0) >= 2 ? ` · 已顺延 ${item.carryoverDays} 天（建议超过 15 分钟转别忘）` : item.failSafe ? " · 兜底防漏" : ""}
-                        </div>
-                      </div>
-                      <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-sweep-done="${esc(item.id)}">办完划掉</button>
-                        <button type="button" class="tcs-btn tcs-btn-sm" data-sweep-tomorrow="${esc(item.id)}">锁进明日</button>
-                        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
-                        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
+                  <div class="tcs-paper-row">
+                    <div style="min-width:0;flex:1;">
+                      <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(item.text)}</div>
+                      <div class="tcs-paper-row-meta">
+                        ${esc(item.sourceLabel)}${(item.carryoverDays ?? 0) >= 2 ? ` · 已顺延 ${item.carryoverDays} 天` : item.failSafe ? " · 兜底防漏" : ""}
                       </div>
                     </div>
+                    <span class="tcs-hover-acts">
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-sweep-done="${esc(item.id)}">办完划掉</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sweep-tomorrow="${esc(item.id)}">锁进明日</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
+                    </span>
                   </div>`,
                   )
                   .join("")
           }
         </div>
-      </details>
-    `;
+      </details>`
+      : "";
+
+    const morningOpenItem = time.todaySlots.find((s) => s.spec.id === "morning")?.items.find((i) => i.state === "open");
+    const openWeekMoves = time.weekMoves.filter((m) => m.state === "open");
+    const tomorrowRightHtml = isTomorrow
+      ? `
+        <div class="tcs-paper-right">
+          <div class="tcs-r-label">本周推进块 · 可排入明日（${openWeekMoves.length}）</div>
+          ${
+            openWeekMoves.length === 0
+              ? `<div class="tcs-paper-empty">本周暂无待排推进块，可在「本周容器」装入。</div>`
+              : openWeekMoves
+                  .map((m) => {
+                    const areaName = m.areaId ? areaNameById.get(m.areaId) : undefined;
+                    return `
+                      <div class="tcs-paper-row">
+                        <div style="min-width:0;">
+                          <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(m.title)}</div>
+                          ${areaName ? `<div class="tcs-paper-row-meta"><span class="tcs-paper-row-area">${esc(areaName)}</span></div>` : ""}
+                        </div>
+                        <span class="tcs-hover-acts">
+                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="morning" data-week-to-tomorrow="${esc(m.id)}|morning">上</button>
+                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="afternoon" data-week-to-tomorrow="${esc(m.id)}|afternoon">下</button>
+                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="evening" data-week-to-tomorrow="${esc(m.id)}|evening">晚</button>
+                        </span>
+                      </div>`;
+                  })
+                  .join("")
+          }
+          <div class="tcs-paper-foot-link" style="margin-top:20px;">
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" style="padding-left:0;" data-open-commit-pocket>
+              查看右侧「别忘」承诺（${commitCount}） ->
+            </button>
+          </div>
+        </div>`
+      : "";
+
+    const todayFooterHtml = !isTomorrow
+      ? `
+        <div class="tcs-paper-foot-link">
+          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" style="padding-left:0;" data-day-mode="tomorrow">
+            去「明日 · 前晚构思」预排明天${commitCount > 0 ? `（别忘 ${commitCount}）` : ""} ->
+          </button>
+          <label style="font-size:11.5px;color:var(--tcs-faint);display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" data-toggle-footprint ${time.footprintCalendarEnabled ? "checked" : ""} />
+            <span>专注结束写入「${esc(time.footprintCalendarName)}」</span>
+          </label>
+        </div>`
+      : "";
 
     stageEl.innerHTML = `
-      <div class="tcs-time-wrap ${animCls}">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:14.5px;">${esc(dateLabel(time.today))} · 今日语义容器</strong>
-          <label style="font-size:11.5px;color:var(--tcs-muted);display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" data-toggle-footprint ${time.footprintCalendarEnabled ? "checked" : ""} />
-            <span>专注结束后静默写入「${esc(time.footprintCalendarName)}」</span>
-          </label>
+      <div class="tcs-paper-wrap ${isTomorrow ? "" : "is-single"} ${animCls}">
+        <div class="tcs-paper-top">
+          <div class="tcs-paper-date-group">
+            <span class="tcs-paper-date">${esc(dateLabel(activeDate))}</span>
+            <div class="tcs-seg-text" role="tablist" aria-label="今日与明日视角">
+              <button type="button" class="${!isTomorrow ? "is-active" : ""}" data-day-mode="today">今日 · 早间拍板</button>
+              <button type="button" class="${isTomorrow ? "is-active" : ""}" data-day-mode="tomorrow">明日 · 前晚构思</button>
+            </div>
+          </div>
+          ${
+            !isTomorrow && morningOpenItem && !activeFocus
+              ? `<button type="button" class="tcs-btn tcs-btn-primary" data-day-focus="${esc(morningOpenItem.id)}">进入上午主线</button>`
+              : ""
+          }
         </div>
         ${focusHtml}
         ${calNotice}
         ${carryoverHtml}
         ${frictionHtml}
         ${ghostHtml}
-        ${slotsHtml}
-        ${sweepStripHtml}
+        ${
+          isTomorrow
+            ? `<div class="tcs-paper-cols"><div>${slotsHtml}</div>${tomorrowRightHtml}</div>`
+            : `<div>${slotsHtml}${sweepStripHtml}${todayFooterHtml}</div>`
+        }
       </div>
     `;
   };
@@ -2343,12 +2695,32 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const update = (next: StageSnapshot) => {
-    const sig = JSON.stringify({ ...next, generatedAt: 0 });
+    const sig = stageRenderSignature(next);
     if (sig === lastRenderSignature) {
       snapshot = next;
       return;
     }
     lastRenderSignature = sig;
+
+    if (snapshot?.time && next.time) {
+      const prevMap = new Map<string, string>();
+      for (const s of [...snapshot.time.todaySlots, ...(snapshot.time.tomorrowSlots ?? [])]) {
+        for (const it of s.items) prevMap.set(it.id, `${it.date}|${it.slotId}`);
+      }
+      const newlyPlaced: string[] = [];
+      for (const s of [...next.time.todaySlots, ...(next.time.tomorrowSlots ?? [])]) {
+        for (const it of s.items) {
+          if (prevMap.get(it.id) !== `${it.date}|${it.slotId}`) newlyPlaced.push(it.id);
+        }
+      }
+      if (newlyPlaced.length > 0) {
+        recentlyPlacedIds = new Set(newlyPlaced);
+        if (beaconTimer) clearTimeout(beaconTimer);
+        beaconTimer = setTimeout(() => {
+          recentlyPlacedIds.clear();
+        }, 1550);
+      }
+    }
 
     const prevAdvIds = new Set(
       (snapshot?.areas ?? []).flatMap((a) => [
@@ -2371,6 +2743,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
 
     const activeTab: StageViewTab = next.viewport.activeTab ?? "season";
+    root.dataset.activeTab = activeTab;
     const coldProposal = next.ghostProposals.find((g) => g.kind === "propose-areas");
     const nextViewKey = `${activeTab}|${next.viewport.zoomLevel}|${next.viewport.areaId ?? ""}|${next.viewport.projectWorkKey ?? ""}|${coldProposal?.id ?? ""}`;
     const viewChanged = nextViewKey !== prevViewKey;
@@ -2498,6 +2871,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   const requestPlaceIntoSlot = (input: {
     slotId: TimeSlotId;
+    date?: string;
     title: string;
     weekMoveId?: string | null;
     areaId?: string | null;
@@ -2505,12 +2879,15 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     inboxId?: string;
   }) => {
     if (!snapshot) return;
-    const slotSnap = snapshot.time?.todaySlots.find((s) => s.spec.id === input.slotId);
+    const isTomorrowTarget = Boolean(input.date && snapshot.time?.tomorrowDate && input.date === snapshot.time.tomorrowDate);
+    const targetSlots = isTomorrowTarget ? snapshot.time?.tomorrowSlots : snapshot.time?.todaySlots;
+    const slotSnap = targetSlots?.find((s) => s.spec.id === input.slotId);
     const openTitles = (slotSnap?.items ?? []).filter((i) => i.state === "open").map((i) => i.title);
     const friction = buildSlotFrictionPrompt(input.slotId, openTitles);
     if (friction) {
       pendingFriction = {
         slotId: input.slotId,
+        ...(input.date ? { date: input.date } : {}),
         title: input.title,
         message: friction.message,
         ...(input.weekMoveId !== undefined ? { weekMoveId: input.weekMoveId } : {}),
@@ -2518,6 +2895,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
         ...(input.inboxId ? { inboxId: input.inboxId } : {}),
       };
+      if (isTomorrowTarget) dayViewMode = "tomorrow";
       if ((snapshot.viewport.activeTab ?? "season") !== "today") {
         void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: "today" } });
       } else {
@@ -2525,19 +2903,21 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
       return;
     }
+    const dayPrefix = isTomorrowTarget ? "明日 · " : "";
     void runAction(
       {
         type: "time",
         action: {
           type: "place-day-item",
           title: input.title,
+          ...(input.date ? { date: input.date } : {}),
           slotId: input.slotId,
           ...(input.weekMoveId !== undefined ? { weekMoveId: input.weekMoveId } : {}),
           ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
           ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
         },
       },
-      `已放入「${slotDisplayLabel(input.slotId)}」`,
+      `已放入「${dayPrefix}${slotDisplayLabel(input.slotId)}」`,
     ).then(() => {
       if (input.inboxId) {
         void runAction({ type: "archive-inbox-items", inboxIds: [input.inboxId] });
@@ -2579,6 +2959,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     inboxPaneEl.classList.toggle("is-collapsed", inboxCollapsed);
     drawTethers();
   });
+  root.querySelector<HTMLButtonElement>("[data-tcs-surface-toggle]")?.addEventListener("click", () => {
+    const currentTheme = root.dataset.theme === "dark" ? "dark" : "light";
+    surfaceOverride = currentTheme === "dark" ? "light" : "dark";
+    applySurfaceTheme();
+  });
   popoutBtn?.addEventListener("click", () => {
     if (snapshot?.appUrl) port.onOpenStandalone?.(snapshot.appUrl);
   });
@@ -2603,7 +2988,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const title = input?.value.trim() ?? "";
       if (!title) return;
       if (input) input.value = "";
-      requestPlaceIntoSlot({ slotId, title });
+      const targetDate = dayViewMode === "tomorrow" ? snapshot.time?.tomorrowDate : snapshot.time?.today;
+      requestPlaceIntoSlot({ slotId, ...(targetDate ? { date: targetDate } : {}), title });
       return;
     }
     if (form.hasAttribute("data-focus-finish-form")) {
@@ -2744,6 +3130,22 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: nextTab } });
       return;
     }
+    const dayModeBtn = target.closest<HTMLElement>("[data-day-mode]");
+    if (dayModeBtn?.dataset.dayMode === "today" || dayModeBtn?.dataset.dayMode === "tomorrow") {
+      dayViewMode = dayModeBtn.dataset.dayMode;
+      pendingFriction = null;
+      renderTodayView(snapshot, "");
+      return;
+    }
+    if (target.closest("[data-open-commit-pocket]")) {
+      inboxCollapsed = false;
+      inboxPaneEl.classList.remove("is-collapsed");
+      activeInboxTab = "commit";
+      userPickedInboxTab = true;
+      renderInbox(snapshot);
+      drawTethers();
+      return;
+    }
     if (target.closest("[data-bc-l0]")) {
       setZoom(0);
       return;
@@ -2769,6 +3171,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           action: {
             type: "place-day-item",
             title: req.title,
+            ...(req.date ? { date: req.date } : {}),
             slotId: req.slotId,
             overflowMode: mode,
             ...(req.weekMoveId !== undefined ? { weekMoveId: req.weekMoveId } : {}),
@@ -2815,13 +3218,43 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const [moveId, slotId] = weekToDay.split("|");
       const move = snapshot.time.weekMoves.find((m) => m.id === moveId);
       if (move && (slotId === "morning" || slotId === "afternoon" || slotId === "evening")) {
+        dayViewMode = "today";
         requestPlaceIntoSlot({
           slotId,
+          date: snapshot.time.today,
           title: move.title,
           weekMoveId: move.id,
           areaId: move.areaId ?? null,
           projectWorkKey: move.projectWorkKey ?? null,
         });
+      }
+      return;
+    }
+    const weekToTomorrow = target.closest<HTMLElement>("[data-week-to-tomorrow]")?.dataset.weekToTomorrow;
+    if (weekToTomorrow && snapshot.time) {
+      const [moveId, slotId] = weekToTomorrow.split("|");
+      const move = snapshot.time.weekMoves.find((m) => m.id === moveId);
+      if (move && (slotId === "morning" || slotId === "afternoon" || slotId === "evening")) {
+        dayViewMode = "tomorrow";
+        requestPlaceIntoSlot({
+          slotId,
+          date: snapshot.time.tomorrowDate,
+          title: move.title,
+          weekMoveId: move.id,
+          areaId: move.areaId ?? null,
+          projectWorkKey: move.projectWorkKey ?? null,
+        });
+      }
+      return;
+    }
+    const moveToday = target.closest<HTMLElement>("[data-day-move-today]")?.dataset.dayMoveToday;
+    if (moveToday && snapshot.time) {
+      const [itemId, slotId] = moveToday.split("|");
+      if (itemId && (slotId === "morning" || slotId === "afternoon" || slotId === "evening")) {
+        void runAction(
+          { type: "time", action: { type: "move-day-item", itemId, date: snapshot.time.today, slotId } },
+          `已移入今日「${slotDisplayLabel(slotId)}」`,
+        );
       }
       return;
     }
@@ -3401,8 +3834,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (slotTarget?.dataset.dropSlot && snapshot) {
       const inboxItem = snapshot.inbox.find((i) => i.id === id);
       if (inboxItem) {
+        const targetDate = dayViewMode === "tomorrow" ? snapshot.time?.tomorrowDate : snapshot.time?.today;
         requestPlaceIntoSlot({
           slotId: slotTarget.dataset.dropSlot as TimeSlotId,
+          ...(targetDate ? { date: targetDate } : {}),
           title: inboxItem.text.slice(0, 120),
           areaId: inboxItem.matchAreaIds[0] ?? null,
           projectWorkKey: inboxItem.matchProjectWorkKeys[0] ?? null,
@@ -3501,6 +3936,23 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
     }
   };
+  // Hover resonance for right-column quick-place buttons -> target semantic slot
+  const syncSlotTargetHint = (slotId: string | null) => {
+    stageEl.querySelectorAll<HTMLElement>("[data-drop-slot]").forEach((el) => {
+      el.classList.toggle("is-slot-target-hint", Boolean(slotId && el.dataset.dropSlot === slotId));
+    });
+  };
+  stageEl.addEventListener("mouseover", (event) => {
+    const placeBtn = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-place-slot]");
+    syncSlotTargetHint(placeBtn?.dataset.placeSlot ?? null);
+  });
+  stageEl.addEventListener("mouseout", (event) => {
+    const related = event.relatedTarget as HTMLElement | null;
+    if (!related || !related.closest("[data-place-slot]")) {
+      syncSlotTargetHint(null);
+    }
+  });
+
   stageEl.addEventListener("scroll", drawTethers);
   inboxListEl.addEventListener("scroll", drawTethers);
   if (typeof window !== "undefined") {
@@ -3515,7 +3967,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     focusZoomOut: zoomOut,
     dispose() {
       disposed = true;
+      themeObserver?.disconnect();
+      themeObserver = null;
       if (toastTimer) clearTimeout(toastTimer);
+      if (beaconTimer) clearTimeout(beaconTimer);
       if (typeof window !== "undefined") {
         window.removeEventListener("mousemove", onMouseMove);
         window.removeEventListener("mouseup", onMouseUp);

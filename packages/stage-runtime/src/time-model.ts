@@ -87,6 +87,16 @@ export function weekKeyFor(date: string): string {
   return weekDatesFor(date)[0]!;
 }
 
+/** Calendar query window covering the current Mon-Sun week plus tomorrow (handles Sunday -> next Monday). */
+export function scheduleCalendarRange(today: string): { startDate: string; endDate: string } {
+  const dates = weekDatesFor(today);
+  const tomorrow = offsetDate(today, 1);
+  return {
+    startDate: dates[0]!,
+    endDate: tomorrow > dates[6]! ? tomorrow : dates[6]!,
+  };
+}
+
 const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 
 export function weekdayShortLabel(key: string): string {

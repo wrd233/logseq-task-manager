@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dateKeyFromMs } from "@task-copilot/stage-runtime";
 import { AppleCalendarBridge, MACOS_CALENDAR_TCC_GUIDANCE } from "../src/apple-calendar.ts";
+import { TimeHub } from "../src/time-hub.ts";
 import { startWorkspaceServer } from "../src/workspace-server.ts";
 
 test("AppleCalendarBridge reads timed events, creates single shield, writes opt-in footprint, and fails open on TCC denial", async () => {
@@ -280,4 +281,102 @@ test("Companion TimeHub serves time_* MCP tools, Apple Calendar 3-layer synergy,
     await restarted.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("TimeHub asks Apple Calendar for next Monday on Sunday without changing the seven-day week", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tc-time-sunday-"));
+  try {
+    const sunday = new Date(2026, 10, 29, 17);
+    const hub = new TimeHub({
+      stateDirectory: root,
+      appleCalendar: {
+        platform: "darwin",
+        disabled: false,
+        runOsascript: async (_script, args) => {
+          assert.deepEqual(args.slice(0, 2), ["2026-11-23", "2026-11-30"]);
+          return JSON.stringify([
+            { id: "monday", title: "周一评审", calendarName: "工作", date: "2026-11-30", startTime: "09:00", endTime: "10:00", durationMinutes: 60 },
+          ]);
+        },
+      },
+    });
+    const snapshot = await hub.snapshot(sunday.getTime());
+    assert.equal(snapshot.weekCapacity.dailyOverview.length, 7);
+    assert.equal(snapshot.weekCapacity.totalHardEventMinutes, 0);
+    assert.equal(snapshot.tomorrowDate, "2026-11-30");
+    assert.equal(snapshot.tomorrowSlots[0]?.hardEvents[0]?.title, "周一评审");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("AppleCalendarBridge never blocks interactive clicks on slow cold reads and uses stale-while-revalidate", async () => {
+  const today = dateKeyFromMs(Date.now());
+  let calls = 0;
+  let resolveSlow!: (v: string) => void;
+  const bridge = new AppleCalendarBridge({
+    platform: "darwin",
+    disabled: false,
+    cacheTtlMs: 50,
+    coldBudgetMs: 40,
+    runOsascript: () => {
+      calls++;
+      return new Promise<string>((resolve) => {
+        resolveSlow = resolve;
+      });
+    },
+  });
+
+  const t0 = Date.now();
+  const cold = await bridge.readHardEvents({
+    startDate: today,
+    endDate: today,
+    footprintCalendarName: "Task Copilot 足迹",
+    footprintCalendarEnabled: false,
+  });
+  assert.ok(Date.now() - t0 < 250, "Cold interactive read must return within budget");
+  assert.equal(cold.diagnostics.status, "ok");
+  assert.equal(cold.events.length, 0);
+  assert.equal(calls, 1);
+
+  const t1 = Date.now();
+  const second = await bridge.readHardEvents({
+    startDate: today,
+    endDate: today,
+    footprintCalendarName: "Task Copilot 足迹",
+    footprintCalendarEnabled: false,
+  });
+  assert.ok(Date.now() - t1 < 50);
+  assert.equal(second.events.length, 0);
+  assert.equal(calls, 1);
+
+  resolveSlow(
+    JSON.stringify([
+      { id: "ev-slow", title: "慢日历会议", calendarName: "工作", date: today, startTime: "10:00", endTime: "11:00", durationMinutes: 60 },
+    ]),
+  );
+  await new Promise((r) => setTimeout(r, 15));
+
+  const warm = await bridge.readHardEvents({
+    startDate: today,
+    endDate: today,
+    footprintCalendarName: "Task Copilot 足迹",
+    footprintCalendarEnabled: false,
+  });
+  assert.equal(warm.events.length, 1);
+  assert.equal(warm.events[0]?.title, "慢日历会议");
+  assert.equal(calls, 1);
+
+  const stale = await bridge.readHardEvents({
+    startDate: today,
+    endDate: today,
+    footprintCalendarName: "Task Copilot 足迹",
+    footprintCalendarEnabled: false,
+    now: Date.now() + 1_000,
+  });
+  assert.equal(stale.events.length, 1);
+  assert.equal(stale.events[0]?.title, "慢日历会议");
+  assert.equal(calls, 2);
+  resolveSlow("[]");
+  await new Promise((r) => setTimeout(r, 10));
 });

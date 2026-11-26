@@ -1053,6 +1053,7 @@ export class TimeEngine {
   ): TimeSnapshot {
     this.syncCarryover(now);
     const today = dateKeyFromMs(now);
+    const tomorrowDate = offsetDate(today, 1);
     const wk = weekKeyFor(today);
 
     const weekMoves = this.registry.weekMoves
@@ -1067,30 +1068,35 @@ export class TimeEngine {
       openMoveCount,
     });
 
-    const todayHardEvents = hardEvents.filter((e) => e.date === today);
-    const todaySlots: SlotSnapshot[] = DEFAULT_SEMANTIC_SLOTS.map((spec) => {
-      const items = this.registry.dayItems
-        .filter((i) => i.date === today && i.slotId === spec.id && i.state !== "dropped")
-        .map((i) => structuredClone(i));
-      const openItems = items.filter((i) => i.state === "open");
-      const slotEvents = todayHardEvents
-        .filter((e) => e.slotId === spec.id)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime));
-      const { busyMinutes, remainingMinutes } = computeSlotRemainingMinutes(spec, slotEvents);
-      const overSoftCap = openItems.length > spec.softCap;
-      const frictionMessage = overSoftCap
-        ? `${slotDisplayLabel(spec.id)}当前放入 ${openItems.length} 项（建议上限 ${spec.softCap} 项），可顺延 1 项至明天或退回本周`
-        : undefined;
-      return {
-        spec,
-        items,
-        hardEvents: slotEvents,
-        busyMinutes,
-        remainingMinutes,
-        overSoftCap,
-        ...(frictionMessage ? { frictionMessage } : {}),
-      };
-    });
+    const buildSlotsForDate = (targetDate: string): SlotSnapshot[] => {
+      const dateHardEvents = hardEvents.filter((e) => e.date === targetDate);
+      return DEFAULT_SEMANTIC_SLOTS.map((spec) => {
+        const items = this.registry.dayItems
+          .filter((i) => i.date === targetDate && i.slotId === spec.id && i.state !== "dropped")
+          .map((i) => structuredClone(i));
+        const openItems = items.filter((i) => i.state === "open");
+        const slotEvents = dateHardEvents
+          .filter((e) => e.slotId === spec.id)
+          .sort((a, b) => a.startTime.localeCompare(b.startTime));
+        const { busyMinutes, remainingMinutes } = computeSlotRemainingMinutes(spec, slotEvents);
+        const overSoftCap = openItems.length > spec.softCap;
+        const frictionMessage = overSoftCap
+          ? `${slotDisplayLabel(spec.id)}当前放入 ${openItems.length} 项（建议上限 ${spec.softCap} 项），可顺延 1 项或退回本周`
+          : undefined;
+        return {
+          spec,
+          items,
+          hardEvents: slotEvents,
+          busyMinutes,
+          remainingMinutes,
+          overSoftCap,
+          ...(frictionMessage ? { frictionMessage } : {}),
+        };
+      });
+    };
+
+    const todaySlots = buildSlotsForDate(today);
+    const tomorrowSlots = buildSlotsForDate(tomorrowDate);
 
     const carryoverItems = this.registry.dayItems
       .filter((i) => i.state === "open" && i.date < today)
@@ -1121,10 +1127,12 @@ export class TimeEngine {
 
     return {
       today,
+      tomorrowDate,
       weekKey: wk,
       weekCapacity,
       weekMoves,
       todaySlots,
+      tomorrowSlots,
       carryoverItems,
       repeatCarryoverItems,
       activeFocus: this.registry.activeFocus ? structuredClone(this.registry.activeFocus) : null,

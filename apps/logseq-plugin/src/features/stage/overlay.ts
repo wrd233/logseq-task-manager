@@ -3,6 +3,7 @@ import {
   StageEngine,
   TimeEngine,
   mountSharedStageView,
+  stageRenderSignature,
   type ActiveFocusSession,
   type MountedStageView,
   type StageAdvancementItem,
@@ -49,11 +50,11 @@ const OVERLAY_CSS = `
 .tcs-lsq-dialog {
   width: min(1160px, calc(100vw - 48px));
   height: min(740px, calc(100vh - 48px));
-  border-radius: 16px;
+  border-radius: 14px;
   overflow: hidden;
-  border: 1px solid rgba(128, 128, 128, 0.28);
+  border: 1px solid rgba(128, 128, 128, 0.22);
   box-shadow: 0 24px 60px -16px rgba(15, 20, 28, 0.42);
-  background: #f7f6f2;
+  background: transparent;
   display: flex;
   flex-direction: column;
 }
@@ -67,6 +68,8 @@ export class GlobalStageOverlay {
   private usingLocal = false;
   private pollTimer: number | null = null;
   private lastPollSignature = "";
+  private lastAppliedVersion = -1;
+  private inFlightDispatches = 0;
   private previousFocus: HTMLElement | null = null;
   private disposed = false;
 
@@ -107,31 +110,40 @@ export class GlobalStageOverlay {
   }
 
   private async dispatchAction(action: StageUserAction): Promise<StageSnapshot> {
-    if (!this.usingLocal && this.port.remote) {
-      try {
-        const out = await this.port.remote.stageAction(action);
-        if (out.warning) this.port.notify(out.warning, "warning");
-        this.port.onSnapshot?.(out.snapshot);
-        return out.snapshot;
-      } catch {
-        this.usingLocal = true;
+    this.inFlightDispatches += 1;
+    try {
+      if (!this.usingLocal && this.port.remote) {
+        try {
+          const out = await this.port.remote.stageAction(action);
+          if (out.warning) this.port.notify(out.warning, "warning");
+          this.lastAppliedVersion = Math.max(this.lastAppliedVersion, out.snapshot.version);
+          this.lastPollSignature = stageRenderSignature(out.snapshot);
+          this.port.onSnapshot?.(out.snapshot);
+          return out.snapshot;
+        } catch {
+          this.usingLocal = true;
+        }
       }
+      const now = Date.now();
+      const catalog = await this.port.readLocalCatalog();
+      if (action.type === "time") {
+        this.localTimeEngine.applyAction(action.action, now);
+        this.localEngine.touchVersion();
+      } else {
+        this.localEngine.applyUserAction(action, { catalog: [catalog], inbox: [], now });
+      }
+      const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, this.localTimeEngine.buildSnapshot(now));
+      this.lastAppliedVersion = Math.max(this.lastAppliedVersion, snap.version);
+      this.lastPollSignature = stageRenderSignature(snap);
+      this.port.onSnapshot?.(snap);
+      return snap;
+    } finally {
+      this.inFlightDispatches = Math.max(0, this.inFlightDispatches - 1);
     }
-    const now = Date.now();
-    const catalog = await this.port.readLocalCatalog();
-    if (action.type === "time") {
-      this.localTimeEngine.applyAction(action.action, now);
-      this.localEngine.touchVersion();
-    } else {
-      this.localEngine.applyUserAction(action, { catalog: [catalog], inbox: [], now });
-    }
-    const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, this.localTimeEngine.buildSnapshot(now));
-    this.port.onSnapshot?.(snap);
-    return snap;
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this.backdrop) {
+    if (event.key === "Escape" && !event.isComposing && this.backdrop) {
       event.preventDefault();
       event.stopPropagation();
       this.mounted?.focusZoomOut();
@@ -212,24 +224,30 @@ export class GlobalStageOverlay {
 
     const snap = await this.fetchSnapshot(anchorWorkKey);
     if (this.disposed || !this.backdrop) return;
-    this.lastPollSignature = JSON.stringify({ ...snap, generatedAt: 0 });
+    this.lastAppliedVersion = Math.max(this.lastAppliedVersion, snap.version);
+    this.lastPollSignature = stageRenderSignature(snap);
     this.mounted?.update(snap);
 
-    if (this.pollTimer === null && !this.usingLocal && this.port.remote) {
-      this.pollTimer = window.setInterval(() => {
-        if (!this.backdrop || this.disposed || this.usingLocal || !this.port.remote) return;
-        void this.port.remote
-          .stageState()
-          .then((latest) => {
-            if (this.disposed || !this.backdrop) return;
-            const sig = JSON.stringify({ ...latest, generatedAt: 0 });
-            if (sig === this.lastPollSignature) return;
-            this.lastPollSignature = sig;
-            this.mounted?.update(latest);
-          })
-          .catch(() => undefined);
-      }, 2400);
-    }
+    this.ensurePolling();
+  }
+
+  private ensurePolling(): void {
+    if (this.pollTimer !== null || this.usingLocal || !this.port.remote || !this.backdrop) return;
+    this.pollTimer = window.setInterval(() => {
+      if (!this.backdrop || this.disposed || this.usingLocal || !this.port.remote || this.inFlightDispatches > 0) return;
+      void this.port.remote
+        .stageState()
+        .then((latest) => {
+          if (this.disposed || !this.backdrop || this.inFlightDispatches > 0) return;
+          if (latest.version < this.lastAppliedVersion) return;
+          const sig = stageRenderSignature(latest);
+          if (sig === this.lastPollSignature) return;
+          this.lastAppliedVersion = Math.max(this.lastAppliedVersion, latest.version);
+          this.lastPollSignature = sig;
+          this.mounted?.update(latest);
+        })
+        .catch(() => undefined);
+    }, 2400);
   }
 
   close(): void {
@@ -238,6 +256,9 @@ export class GlobalStageOverlay {
       window.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.lastAppliedVersion = -1;
+    this.lastPollSignature = "";
+    this.inFlightDispatches = 0;
     window.removeEventListener("keydown", this.onKeyDown, true);
     this.mounted?.dispose();
     this.mounted = null;
