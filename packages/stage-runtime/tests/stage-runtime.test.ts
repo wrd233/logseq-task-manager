@@ -10,6 +10,7 @@ import {
   flattenCatalog,
   formatWorkSubtitle,
   parseStageRegistry,
+  stageRenderSignature,
   type StageInboxRawItem,
 } from "../src/index.ts";
 
@@ -686,4 +687,34 @@ test("D-63 empirical three-pocket classifier: content overrides [注], commitmen
   assert.equal(snap.inboxPockets?.sparkCount, 5);
   assert.equal(snap.inboxPockets?.sproutingCount, 1);
   assert.equal(snap.inboxPockets?.cooledCount, 1);
+});
+
+test("stageRenderSignature ignores volatile polling checkedAt/generatedAt timestamps and midday mood voice notes stay out of daytime sweep", () => {
+  const engine = new StageEngine(undefined, NOW);
+  const moodInbox: StageInboxRawItem[] = [
+    {
+      id: "mood-1",
+      text: "中午临时加会打断思路，有点烦但先忍住没发火",
+      status: "open",
+      createdAt: NOW - 60_000,
+      updatedAt: NOW - 60_000,
+      sourceType: "ios-shortcut",
+      sourceLabel: "iPhone 随口记",
+    },
+  ];
+  const snap1 = engine.buildSnapshot([], moodInbox, NOW, undefined, {
+    icloud: { source: "icloud", directory: "/tmp/i", status: "ok", itemCount: 1, checkedAt: NOW },
+    personalInbox: { source: "personal-inbox", directory: "/tmp/p", status: "ok", itemCount: 0, checkedAt: NOW },
+  });
+  const snap2 = engine.buildSnapshot([], moodInbox, NOW + 2400, undefined, {
+    icloud: { source: "icloud", directory: "/tmp/i", status: "ok", itemCount: 1, checkedAt: NOW + 2400 },
+    personalInbox: { source: "personal-inbox", directory: "/tmp/p", status: "ok", itemCount: 0, checkedAt: NOW + 2400 },
+  });
+  assert.equal(snap1.inbox[0]?.pocket, "spark", "Midday mood reflection should route to spark, not daytime sweep");
+  assert.equal(snap1.inboxPockets?.sweepCount, 0);
+  assert.equal(
+    stageRenderSignature(snap1),
+    stageRenderSignature(snap2),
+    "Unchanged snapshots with newer generatedAt / checkedAt must share identical render signature",
+  );
 });

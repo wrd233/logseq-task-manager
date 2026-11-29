@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { workKey, type CatalogSnapshot } from "@task-copilot/contracts";
-import { StageEngine, TimeEngine, parseTimeRegistry, stageRenderSignature, type StageSnapshot } from "@task-copilot/stage-runtime";
+import { StageEngine, TimeEngine, mountSharedStageView, parseTimeRegistry, stageRenderSignature, type StageSnapshot } from "@task-copilot/stage-runtime";
 import { GlobalStageOverlay } from "../src/features/stage/overlay.ts";
 import { QuietFocusCapsule, formatFocusStatusLine } from "../src/features/stage/focus-capsule.ts";
 
@@ -403,7 +403,7 @@ test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Neste
 
     // Top bar discuss button dispatches directly to DSH without clipboard copy
     const discussBtn = document.querySelector<HTMLButtonElement>("[data-tcs-discuss]")!;
-    assert.match(discussBtn.textContent ?? "", /在 DSH 讨论当前画面/);
+    assert.match(discussBtn.textContent ?? "", /在 DSH 讨论/);
     discussBtn.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(discussed.length, 1);
@@ -663,7 +663,41 @@ test("Slice 1 paper schedule syncs host dark theme, stabilizes render signature,
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(timeEngine.buildSnapshot().todaySlots[0]!.items[0]?.title, "准备周五联调压测");
 
+    // Background polling must defer repaint while user is focused in an inline input and flush on blur
     overlay.dispose();
+    const mountHost = document.createElement("div");
+    document.body.appendChild(mountHost);
+    const mounted = mountSharedStageView(mountHost, {
+      source: "logseq",
+      dispatch: async () => buildSnap(),
+      onOpenWork: async () => undefined,
+      onPromoteTodo: async () => undefined,
+      onOpenStandalone: () => undefined,
+    });
+    engine.applyUserAction({ type: "set-viewport", source: "logseq", viewport: { activeTab: "today" } }, { catalog: [catalog], inbox: [], now: Date.now() });
+    mounted.update(buildSnap(11000));
+    const morningInput = mountHost.querySelector<HTMLInputElement>('[data-slot-add-form="morning"] input[name="title"]')!;
+    assert.ok(morningInput);
+    morningInput.focus();
+    morningInput.value = "正在输入未提交草稿";
+
+    // Mutate snapshot in background and deliver via update() (same path as 2.4s poll)
+    timeEngine.placeDayItem({ slotId: "afternoon", title: "后台轮询新增日程" });
+    engine.touchVersion();
+    mounted.update(buildSnap(14000));
+    assert.equal(document.activeElement, morningInput, "Focus must stay on inline input during background poll");
+    assert.equal(morningInput.value, "正在输入未提交草稿");
+    assert.ok(mountHost.contains(morningInput), "Inline input DOM node must not be replaced while focused");
+    assert.doesNotMatch(mountHost.textContent ?? "", /后台轮询新增日程/, "Background snapshot must be deferred until focusout");
+
+    // Leaving input flushes the queued snapshot immediately
+    morningInput.blur();
+    morningInput.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(mountHost.textContent ?? "", /后台轮询新增日程/, "Deferred background snapshot must flush on focusout");
+
+    mounted.dispose();
+    mountHost.remove();
   } finally {
     delete document.documentElement.dataset.wbTheme;
     restore();

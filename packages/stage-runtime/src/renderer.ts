@@ -94,10 +94,10 @@ export const STAGE_VIEW_CSS = `
   font-size: 13.5px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  color-scheme: light;
   overflow: hidden;
   user-select: none;
   position: relative;
-  transition: background-color 200ms ease, color 200ms ease;
 }
 .tcs-root[data-theme="dark"] {
   --tcs-bg: #16181a;
@@ -119,24 +119,29 @@ export const STAGE_VIEW_CSS = `
   --tcs-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
   --tcs-shadow-md: 0 12px 28px -12px rgba(0, 0, 0, 0.48);
   --tcs-shadow-lg: 0 18px 44px -14px rgba(0, 0, 0, 0.58);
+  color-scheme: dark;
 }
 .tcs-root *, .tcs-root *::before, .tcs-root *::after { box-sizing: border-box; }
 .tcs-root :where(button, input, textarea) { font-family: inherit; color: inherit; }
 .tcs-root :where(button) { font-size: inherit; }
 
 .tcs-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  height: 44px; padding: 0 20px; border-bottom: 1px solid var(--tcs-hair);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 44px; padding: 0 14px; border-bottom: 1px solid var(--tcs-hair);
   background: var(--tcs-bg); flex-shrink: 0; z-index: 4;
 }
-.tcs-bar-left, .tcs-bar-right { display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%; }
-.tcs-bc { display: flex; align-items: center; gap: 4px; font-size: 12px; overflow: hidden; }
+.tcs-bar-left { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; height: 100%; overflow: hidden; }
+.tcs-bar-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; height: 100%; }
+.tcs-bar-right .tcs-btn { padding: 4px 8px; }
+.tcs-bc { display: flex; align-items: center; gap: 3px; font-size: 12px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tcs-bc-btn {
-  border: none; background: transparent; padding: 3px 7px; border-radius: 5px;
+  border: none; background: transparent; padding: 3px 6px; border-radius: 5px;
   cursor: pointer; color: var(--tcs-muted); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 140px; flex-shrink: 1;
 }
 .tcs-bc-btn:hover { background: var(--tcs-subtle); color: var(--tcs-fg); }
 .tcs-bc-btn.is-current { color: var(--tcs-fg); font-weight: 500; }
+.tcs-bar-right [data-tcs-close] { flex-shrink: 0; padding-inline: 7px; }
 
 .tcs-btn {
   display: inline-flex; align-items: center; gap: 5px;
@@ -174,6 +179,23 @@ export const STAGE_VIEW_CSS = `
 .tcs-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .tcs-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .tcs-stage { flex: 1; position: relative; overflow: auto; padding: 20px 24px; container-type: inline-size; }
+.tcs-stage, .tcs-inbox-list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--tcs-border) transparent;
+}
+.tcs-stage::-webkit-scrollbar, .tcs-inbox-list::-webkit-scrollbar { width: 7px; height: 7px; }
+.tcs-stage::-webkit-scrollbar-track, .tcs-inbox-list::-webkit-scrollbar-track { background: transparent; }
+.tcs-stage::-webkit-scrollbar-thumb, .tcs-inbox-list::-webkit-scrollbar-thumb {
+  background: var(--tcs-hair);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.tcs-stage:hover::-webkit-scrollbar-thumb, .tcs-inbox-list:hover::-webkit-scrollbar-thumb {
+  background: var(--tcs-border);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
 
 .tcs-inbox-pane {
   width: 292px; flex-shrink: 0; border-left: 1px solid var(--tcs-border);
@@ -361,7 +383,7 @@ export const STAGE_VIEW_CSS = `
   color: var(--tcs-primary);
 }
 .tcs-tabs {
-  display: inline-flex; align-items: center; gap: 4px; height: 100%;
+  display: inline-flex; align-items: center; gap: 4px; height: 100%; flex-shrink: 0;
 }
 .tcs-tab {
   position: relative; height: 100%; border: none; background: transparent; padding: 0 11px;
@@ -427,14 +449,23 @@ export const STAGE_VIEW_CSS = `
   opacity: 0.8; transition: opacity 220ms ease;
 }
 .tcs-paper-right:hover, .tcs-paper-right:focus-within { opacity: 1; }
-@container (min-width: 620px) {
+@container (min-width: 540px) {
+  .tcs-paper-cols {
+    grid-template-columns: minmax(0, 1.25fr) minmax(185px, 0.88fr);
+    gap: 24px;
+  }
+  .tcs-paper-right {
+    padding-top: 0; border-top: 0;
+    padding-left: 22px; border-left: 1px solid var(--tcs-hair);
+  }
+}
+@container (min-width: 720px) {
   .tcs-paper-cols {
     grid-template-columns: minmax(0, 1.32fr) minmax(220px, 0.92fr);
     gap: 40px;
   }
   .tcs-paper-right {
-    padding-top: 0; border-top: 0;
-    padding-left: 30px; border-left: 1px solid var(--tcs-hair);
+    padding-left: 30px;
   }
 }
 
@@ -479,6 +510,7 @@ export const STAGE_VIEW_CSS = `
 .tcs-paper-cal-time { margin-right: 10px; }
 
 .tcs-paper-row {
+  position: relative;
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
   padding: 7px 10px 7px 12px; margin-left: -12px;
   border-left: 2px solid transparent; border-radius: 0 6px 6px 0;
@@ -497,13 +529,22 @@ export const STAGE_VIEW_CSS = `
   border-left: 2px solid var(--tcs-fg);
 }
 .tcs-hover-acts {
+  position: absolute; right: 6px; top: 5px;
   display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
-  opacity: 0; transition: opacity 140ms ease;
+  padding: 1px 2px 1px 18px;
+  background: linear-gradient(90deg, transparent 0%, var(--tcs-subtle) 18px, var(--tcs-subtle) 100%);
+  border-radius: 5px;
+  opacity: 0; pointer-events: none; transition: opacity 140ms ease;
 }
 .tcs-paper-row:hover .tcs-hover-acts,
-.tcs-paper-row:focus-within .tcs-hover-acts,
-.tcs-hover-acts.is-pinned { opacity: 1; }
-@media (hover: none) { .tcs-hover-acts { opacity: 1; } }
+.tcs-paper-row:focus-within .tcs-hover-acts { opacity: 1; pointer-events: auto; }
+.tcs-hover-acts.is-pinned {
+  position: static; padding: 0; background: transparent;
+  opacity: 1; pointer-events: auto;
+}
+@media (hover: none) {
+  .tcs-hover-acts { position: static; padding: 0; background: transparent; opacity: 1; pointer-events: auto; }
+}
 
 .tcs-paper-carry {
   padding: 0 0 16px 12px; margin-bottom: 24px;
@@ -957,10 +998,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-bc" data-tcs-bc></div>
       </div>
       <div class="tcs-bar-right">
-        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-discuss>${port.onDiscussInDsh ? "在 DSH 讨论当前画面" : "向 Agent 讨论当前画面"}</button>
-        <button type="button" class="tcs-btn" data-tcs-coldstart>生成初始星图</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-discuss title="${port.onDiscussInDsh ? "在 DSH 讨论当前画面" : "向 Agent 讨论当前画面"}">${port.onDiscussInDsh ? "在 DSH 讨论" : "向 Agent 讨论"}</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-coldstart title="生成初始领域星图">初始星图</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-undo style="display:none">撤销</button>
-        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox>小尾巴 0 · 别忘 0 · 想法 0</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox title="小尾巴 0 · 别忘 0 · 想法 0">三口袋 0·0·0</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-surface-toggle>${root.dataset.theme === "dark" ? "暗纸" : "宣纸"}</button>
         ${port.showStandaloneButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-popout title="在独立浏览器窗口打开">独立窗</button>` : ""}
         ${port.showCloseButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-close title="关闭 / Esc">✕</button>` : ""}
@@ -1026,6 +1067,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const bodyEl = root.querySelector<HTMLElement>(".tcs-body")!;
 
   let snapshot: StageSnapshot | null = null;
+  let pendingSnapshot: StageSnapshot | null = null;
+  let userDispatchDepth = 0;
   let lastRenderSignature = "";
   let prevViewKey = "";
   let prevZoomLevel: StageZoomLevel = 0;
@@ -1066,13 +1109,31 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }, 3600);
   };
 
+  const isEditingInsideStage = (): boolean => {
+    const active = ownerDoc?.activeElement ?? (typeof document !== "undefined" ? document.activeElement : null);
+    if (!active || !root.contains(active)) return false;
+    const tag = active.tagName;
+    if (tag === "TEXTAREA") return true;
+    if (tag === "INPUT") {
+      const type = ((active as HTMLInputElement).type || "text").toLowerCase();
+      return !["checkbox", "radio", "button", "submit", "reset", "file"].includes(type);
+    }
+    return (active as HTMLElement).isContentEditable === true;
+  };
+
   const runAction = async (action: StageUserAction, toast?: string) => {
+    userDispatchDepth += 1;
     try {
       const res = await port.dispatch(action);
-      if (res && !disposed) update(res);
+      if (res && !disposed) {
+        pendingSnapshot = null;
+        update(res);
+      }
       if (toast) showToast(toast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "操作失败，请稍后重试");
+    } finally {
+      userDispatchDepth = Math.max(0, userDispatchDepth - 1);
     }
   };
 
@@ -2700,6 +2761,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       snapshot = next;
       return;
     }
+    if (userDispatchDepth === 0 && isEditingInsideStage()) {
+      pendingSnapshot = next;
+      return;
+    }
+    pendingSnapshot = null;
     lastRenderSignature = sig;
 
     if (snapshot?.time && next.time) {
@@ -2763,7 +2829,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const sweepCnt = pockets?.sweepCount ?? next.inbox.filter((i) => !i.cooled && i.pocket === "sweep").length;
     const commitCnt = pockets?.commitCount ?? next.inbox.filter((i) => !i.cooled && i.pocket === "commit").length;
     const sparkCnt = pockets?.sparkCount ?? next.inbox.filter((i) => !i.cooled && i.pocket === "spark").length;
-    inboxToggleBtn.textContent = `小尾巴 ${sweepCnt} · 别忘 ${commitCnt} · 想法 ${sparkCnt}`;
+    inboxToggleBtn.textContent = `三口袋 ${sweepCnt}·${commitCnt}·${sparkCnt}`;
+    inboxToggleBtn.title = `小尾巴 ${sweepCnt} · 别忘 ${commitCnt} · 想法 ${sparkCnt}`;
     inboxToggleBtn.classList.toggle(
       "is-sweep-ready",
       isSweepWindowActive(pockets?.sweepWindowTime ?? DEFAULT_SWEEP_WINDOW_TIME) && sweepCnt > 0,
@@ -3951,6 +4018,15 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (!related || !related.closest("[data-place-slot]")) {
       syncSlotTargetHint(null);
     }
+  });
+
+  root.addEventListener("focusout", () => {
+    setTimeout(() => {
+      if (disposed || !pendingSnapshot || isEditingInsideStage()) return;
+      const queued = pendingSnapshot;
+      pendingSnapshot = null;
+      update(queued);
+    }, 0);
   });
 
   stageEl.addEventListener("scroll", drawTethers);
