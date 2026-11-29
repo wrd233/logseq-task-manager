@@ -1,0 +1,87 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { Window } from "happy-dom";
+import { FlowMode } from "../src/features/stage/flow-mode.ts";
+
+test("FlowMode activates only during focus, uses host doc.defaultView timers, respects IME, and restores on top-edge mouse or Esc", async () => {
+  const host = new Window();
+  const doc = host.document as unknown as Document;
+  doc.body.innerHTML = `
+    <main id="main-content-container">
+      <div class="ls-block" blockid="parent-1">
+        <div class="block-main-container">父级大纲</div>
+        <div class="block-children-container">
+          <div class="ls-block" blockid="child-active">
+            <div class="block-main-container"><div class="editor-wrapper"><textarea></textarea></div></div>
+          </div>
+          <div class="ls-block" blockid="child-sibling">
+            <div class="block-main-container">无关同级块</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  `;
+
+  let hostTimerCalls = 0;
+  const origSetTimeout = host.setTimeout.bind(host);
+  (host as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void, ms?: number) => {
+    hostTimerCalls += 1;
+    return origSetTimeout(fn, ms);
+  }) as unknown as typeof setTimeout;
+
+  const flow = new FlowMode(doc, 20);
+  try {
+    const editor = doc.querySelector<HTMLTextAreaElement>("textarea")!;
+    editor.focus();
+
+    // 1. Not in focus -> typing NEVER triggers tc-in-flow
+    editor.dispatchEvent(new host.Event("input", { bubbles: true }) as unknown as Event);
+    await delay(35);
+    assert.equal(flow.isInFlow, false);
+    assert.equal(hostTimerCalls, 0);
+
+    // 2. Focus active -> typing enters tc-in-flow & tc-para-focus via host window timer
+    flow.setActive(true);
+    assert.equal(doc.body.classList.contains("tc-flow-active"), true);
+    editor.dispatchEvent(new host.Event("input", { bubbles: true }) as unknown as Event);
+    assert.equal(hostTimerCalls, 1, "Debounce timer must bind to visible host doc.defaultView");
+    assert.equal(flow.isInFlow, false);
+    await delay(35);
+    assert.equal(flow.isInFlow, true);
+    assert.equal(doc.body.classList.contains("tc-para-focus"), true);
+
+    // 3. Toggle 逐段聚焦 off and back on
+    assert.equal(flow.toggleParagraphFocus(), false);
+    assert.equal(doc.body.classList.contains("tc-para-focus"), false);
+    assert.equal(flow.toggleParagraphFocus(), true);
+    assert.equal(doc.body.classList.contains("tc-para-focus"), true);
+
+    // 4. IME composition guards Esc from prematurely cancelling flow
+    editor.dispatchEvent(new host.CompositionEvent("compositionstart", { bubbles: true }) as unknown as Event);
+    editor.dispatchEvent(new host.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event);
+    assert.equal(flow.isInFlow, true);
+    editor.dispatchEvent(new host.CompositionEvent("compositionend", { bubbles: true }) as unknown as Event);
+
+    // 5. Mouse moving to top edge (<= 44px) restores chrome immediately
+    doc.dispatchEvent(new host.MouseEvent("mousemove", { clientY: 32 }) as unknown as Event);
+    assert.equal(flow.isInFlow, false);
+
+    // 6. Leaving focus cancels pending debounce timer and strips all classes
+    editor.dispatchEvent(new host.Event("input", { bubbles: true }) as unknown as Event);
+    flow.setActive(false);
+    await delay(35);
+    assert.equal(flow.isInFlow, false);
+    assert.equal(doc.body.classList.contains("tc-flow-active"), false);
+    assert.equal(doc.body.classList.contains("tc-para-focus"), false);
+
+    // 7. Nested paragraph spotlight CSS strictly excludes ancestor blocks containing active editor
+    const css = doc.getElementById("tc-paper-flow-style")?.textContent ?? "";
+    assert.match(css, /:has\(> \.ls-block \.editor-wrapper textarea\)/u);
+    assert.match(css, /> \.ls-block:not\(:has\(\.editor-wrapper textarea\)\) > :is\(\.block-main-container, \.block-children-container\)/u);
+    assert.match(css, /opacity:\s*0\.32/u);
+  } finally {
+    flow.dispose();
+    await host.close();
+  }
+});

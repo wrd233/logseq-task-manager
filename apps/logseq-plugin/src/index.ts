@@ -7,6 +7,8 @@ import type { ActiveFocusSession, StageWorkTarget } from "@task-copilot/stage-ru
 import { GlobalStageOverlay } from "./features/stage/overlay.ts";
 import { QuietFocusCapsule } from "./features/stage/focus-capsule.ts";
 import { FocusAnchorController } from "./features/stage/focus-anchor.ts";
+import { FlowMode } from "./features/stage/flow-mode.ts";
+import { FreeNotesController } from "./features/stage/free-notes.ts";
 import { LogseqContentAdapter } from "./features/content-writeback/logseq-adapter.ts";
 import { pluginRuntime } from "./plugin-runtime.ts";
 import { startTaskCenter, openTaskCenter } from "./features/task-center/controller.ts";
@@ -44,6 +46,7 @@ logseq.useSettingsSchema([
   { key: "materialsAutoCapture", type: "boolean", default: false, title: "粘贴长文本时询问收纳", description: "达到阈值时填写文件名并选择收纳，或保留原文。已有开启状态继续有效，默认关闭。" },
   { key: "materialsMinChars", type: "number", default: 2000, title: "收纳字符阈值", description: "单次粘贴达到此长度时收纳。" },
   { key: "materialsMinLines", type: "number", default: 30, title: "收纳非空行阈值", description: "单次粘贴达到此行数时收纳。" },
+  { key: "freeNotesShortcut", type: "string", default: "ctrl+.", title: "自由随记快捷键", description: "不离眼唤出无框盲记条，回车追加到当前页或当前块的「自由随记」原生块（默认 ctrl+.，也可设为 mod+.）。" },
 ]);
 
 async function main(): Promise<void> {
@@ -59,6 +62,8 @@ async function main(): Promise<void> {
   let globalStage: GlobalStageOverlay | null = null;
   let focusCapsule: QuietFocusCapsule | null = null;
   let focusAnchor: FocusAnchorController | null = null;
+  let flowMode: FlowMode | null = null;
+  let freeNotes: FreeNotesController | null = null;
   let removeStageCommand: () => void = () => undefined;
   let disposed = false;
   const host = window as Window & {taskCopilotWorkbench?: unknown};
@@ -68,6 +73,8 @@ async function main(): Promise<void> {
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
+    await freeNotes?.dispose().catch(() => undefined);
+    flowMode?.dispose();
     focusCapsule?.dispose(); focusAnchor?.dispose(); globalStage?.dispose(); removeStageCommand(); workSearch?.dispose(); removeCatalog(); setDshObjectEntry(null); materials?.setWorkChrome(null); agentWorkspace?.dispose(); stages?.dispose(); workspace.dispose(); content?.dispose(); work?.dispose(); materials?.dispose(); pluginRuntime.stop(); removeNavigation(); removeReadingEntries();
     if (host.taskCopilotWorkbench === publishedApi) delete host.taskCopilotWorkbench;
     await stopTasks?.();
@@ -304,6 +311,8 @@ async function main(): Promise<void> {
   };
 
   focusAnchor = new FocusAnchorController();
+  flowMode = new FlowMode();
+  freeNotes = new FreeNotesController(focusAnchor, report, () => flowMode?.showChrome());
   const navigateFocusWork = async (session: ActiveFocusSession): Promise<boolean> => {
     await enterFocusMode(session);
     if (session.workRef?.kind !== "logseq" || !session.workRef.rootUuid) return true;
@@ -350,7 +359,11 @@ async function main(): Promise<void> {
       await focusAnchor!.saveControlledStopBlock(session, stopNote, anchor);
     },
     onReadAnchorDraft: (uuid, session) => focusAnchor!.readAnchorDraft(uuid, session),
-    isComposing: () => focusAnchor!.isComposing,
+    isComposing: () => Boolean(focusAnchor?.isComposing || flowMode?.isComposing),
+    isParagraphFocusEnabled: () => flowMode?.isParagraphFocusEnabled ?? true,
+    onToggleParagraphFocus: () => flowMode?.toggleParagraphFocus() ?? false,
+    onShowChrome: () => flowMode?.showChrome(),
+    onRunningStateChange: running => flowMode?.setActive(running),
     notify: (message, status) => {
       void logseq.UI.showMsg(message, status ?? "success");
     },
@@ -571,6 +584,7 @@ async function main(): Promise<void> {
   publishedApi = api;
   host.taskCopilotWorkbench = api;
   focusCapsule.start();
+  freeNotes.start();
   await work?.restoreReadingSession();
 }
 

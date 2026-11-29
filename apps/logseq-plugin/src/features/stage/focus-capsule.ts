@@ -24,6 +24,7 @@ export interface QuietFocusCapsulePort {
   isParagraphFocusEnabled?(): boolean;
   onToggleParagraphFocus?(): boolean;
   onShowChrome?(): void;
+  onRunningStateChange?(running: boolean, session: ActiveFocusSession | null): void;
   notify(message: string, status?: "success" | "warning"): void;
   pollIntervalMs?: number;
 }
@@ -329,6 +330,7 @@ export class QuietFocusCapsule {
   private lastNavigatedKey: string | null = null;
   private pollTimer: number | null = null;
   private pollWin: Window | null = null;
+  private lastNotifiedRunning = false;
   private disposed = false;
 
   constructor(private readonly port: QuietFocusCapsulePort) {}
@@ -358,8 +360,14 @@ export class QuietFocusCapsule {
   }
 
   private syncZenClass(doc: Document | null): void {
-    if (!doc?.body) return;
-    doc.body.classList.toggle("tc-focus-zen", this.isZenActive);
+    const running = this.isZenActive;
+    if (doc?.body) {
+      doc.body.classList.toggle("tc-focus-zen", running);
+    }
+    if (running !== this.lastNotifiedRunning) {
+      this.lastNotifiedRunning = running;
+      this.port.onRunningStateChange?.(running, this.session);
+    }
   }
 
   start(): void {
@@ -870,6 +878,10 @@ export class QuietFocusCapsule {
     }
     const doc = targetDocument();
     doc?.body?.classList.remove("tc-focus-zen");
+    if (this.lastNotifiedRunning) {
+      this.lastNotifiedRunning = false;
+      this.port.onRunningStateChange?.(false, null);
+    }
     this.el?.remove();
     this.el = null;
     this.renderKey = "";
