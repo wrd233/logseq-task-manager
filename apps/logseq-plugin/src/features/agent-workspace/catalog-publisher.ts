@@ -8,9 +8,14 @@ import type { SourceScope } from "../../workspace/source-protocol.ts";
 import { collectCatalog, type CatalogBlock, type CatalogFormal } from "./work-catalog.ts";
 import { buildPageMetaMap, catalogChoiceKeys, catalogContext, explainBlockWork, isIncluded, readCatalogBlocks, readCatalogPages, readDiscovery, selectedPageFor, writeDiscovery } from "./catalog-local.ts";
 import { appendCaptureToJournalDate, collectJournalInboxSignals, readRecentJournalBlocks } from "./journal-inbox.ts";
+import { appendEveningNote, collectJournalFootprints } from "../stage/evening-journal.ts";
 
 interface PendingJournalCapturePayload {
   captureId: string;
+  kind?: "capture" | "evening-note";
+  requestId?: string;
+  graphId?: string;
+  text?: string;
   formattedLine: string;
   journalDate: string;
 }
@@ -136,6 +141,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
         }
       }
       const signals = collectJournalInboxSignals({ blocks: journalBlocks, archivedPageNames: archivedNames });
+      const todayJournal = collectJournalFootprints(journalBlocks);
       const sigRes = await fetch(`${descriptor.baseUrl}/plugin/stage/journal-signals`, {
         method: "POST",
         headers: {
@@ -148,16 +154,17 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
           graphName: scope.graphName,
           ...(graphPath ? { graphPath } : {}),
           signals,
+          todayJournal,
         }),
         signal: AbortSignal.timeout(8000),
       });
       if (sigRes.ok) {
         const parsedSig = (await sigRes.json()) as { value?: { pendingCaptures?: number } };
         if ((parsedSig.value?.pendingCaptures ?? 0) > 0) {
-          await drainPendingCaptures(descriptor);
+          await drainPendingCaptures(descriptor, graphId);
         }
       }
-      ensureCaptureLoop(descriptor);
+      ensureCaptureLoop(descriptor, graphId);
     } catch {
       // Fail open: older Companion or transient error never interrupts catalog publishing.
     }
@@ -165,17 +172,29 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
 
   const flushCaptures = async (descriptor: WorkspacePluginDescriptor, captures: readonly PendingJournalCapturePayload[]) => {
     if (disposed || captures.length === 0) return;
-    if (!await logseq.App.getCurrentGraph()) return;
+    const liveGraph = await logseq.App.getCurrentGraph();
+    if (!liveGraph) return;
+    const liveGraphId = graphIdentity(liveGraph);
     const allPages = (await logseq.Editor.getAllPages()) ?? [];
     for (const cap of captures) {
       if (disposed || processedCaptureIds.has(cap.captureId)) continue;
+      if (cap.graphId && cap.graphId !== liveGraphId) continue;
       processedCaptureIds.add(cap.captureId);
       try {
-        const appended = await appendCaptureToJournalDate({
-          journalDate: cap.journalDate,
-          formattedLine: cap.formattedLine,
-          allPages,
-        });
+        const appended =
+          cap.kind === "evening-note"
+            ? await appendEveningNote({
+                uuid: cap.requestId ?? cap.captureId.replace(/^evening:/u, ""),
+                text: cap.text ?? cap.formattedLine,
+                journalDate: cap.journalDate,
+                graphId: cap.graphId ?? liveGraphId,
+                pages: allPages,
+              })
+            : await appendCaptureToJournalDate({
+                journalDate: cap.journalDate,
+                formattedLine: cap.formattedLine,
+                allPages,
+              });
         if (!appended) {
           processedCaptureIds.delete(cap.captureId);
           continue;
@@ -188,6 +207,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
             "x-workspace-instance": descriptor.instanceId,
           },
           body: JSON.stringify({
+            graphId: liveGraphId,
             captureId: cap.captureId,
             blockUuid: appended.blockUuid,
             pageName: appended.pageName,
@@ -201,7 +221,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     }
   };
 
-  const drainPendingCaptures = async (descriptor: WorkspacePluginDescriptor) => {
+  const drainPendingCaptures = async (descriptor: WorkspacePluginDescriptor, graphId?: string) => {
     try {
       const res = await fetch(`${descriptor.baseUrl}/plugin/stage/pending-captures`, {
         method: "POST",
@@ -210,7 +230,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
           "x-workspace-plugin": descriptor.pluginToken,
           "x-workspace-instance": descriptor.instanceId,
         },
-        body: "{}",
+        body: JSON.stringify(graphId ? { graphId } : {}),
         signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) return;
@@ -225,13 +245,16 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
   };
 
   let latestDescriptor: WorkspacePluginDescriptor | null = null;
-  const ensureCaptureLoop = (descriptor: WorkspacePluginDescriptor) => {
+  let latestGraphId: string | undefined;
+  const ensureCaptureLoop = (descriptor: WorkspacePluginDescriptor, graphId?: string) => {
     latestDescriptor = descriptor;
+    latestGraphId = graphId;
     if (captureLoopRunning || disposed) return;
     captureLoopRunning = true;
     const loop = async () => {
       while (!disposed && latestDescriptor) {
         const activeDesc = latestDescriptor;
+        const activeGraphId = latestGraphId;
         const controller = new AbortController();
         captureLoopAbort = controller;
         try {
@@ -242,7 +265,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
               "x-workspace-plugin": activeDesc.pluginToken,
               "x-workspace-instance": activeDesc.instanceId,
             },
-            body: JSON.stringify({ timeoutMs: 20_000 }),
+            body: JSON.stringify({ timeoutMs: 20_000, ...(activeGraphId ? { graphId: activeGraphId } : {}) }),
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]),
           });
           if (disposed) break;

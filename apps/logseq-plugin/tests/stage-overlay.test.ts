@@ -890,3 +890,110 @@ test("Phase 2 focus slip supports sweep check-off, controlled stop callback, das
     restore();
   }
 });
+
+test("Phase 4 reflection room preserves 3-pocket state across 4-tab switches, keeps 100% user text, and renders pure-paper restart deck", async () => {
+  const restore = installDom();
+  const now = Date.now();
+  const gId = "graph:/phase4";
+  const catalog: CatalogSnapshot = {
+    schemaVersion: 1,
+    graphId: gId,
+    graphName: "Phase4",
+    refreshedAt: now,
+    works: [
+      {
+        workRef: { kind: "logseq", graphId: gId, rootUuid: "blk-p4-1", sourceKind: "block" },
+        title: "重构告警收敛策略",
+        objectType: "Project",
+        location: "Phase4 / 重构告警收敛策略",
+        updatedAt: now - 10 * 86_400_000,
+        lifecycleState: "active",
+      },
+    ],
+  };
+
+  const savedEveningNotes: string[] = [];
+  const overlay = new GlobalStageOverlay({
+    readLocalCatalog: async () => catalog,
+    openProject: async () => undefined,
+    promoteTodo: async () => undefined,
+    openExternalUrl: async () => undefined,
+    readLocalTodayJournal: async () => ({
+      graphId: gId,
+      date: new Date(now).toISOString().slice(0, 10),
+      blocks: [{ blockUuid: "j-blk-1", text: "上午核对完灰度回滚边界", at: now - 3600_000 }],
+    }),
+    saveLocalEveningNote: async (input) => {
+      savedEveningNotes.push(input.text);
+    },
+    notify: () => undefined,
+  });
+
+  try {
+    await overlay.open();
+    const inboxPane = document.querySelector<HTMLElement>("[data-tcs-inbox-pane]")!;
+    const inboxToggle = document.querySelector<HTMLButtonElement>("[data-tcs-toggle-inbox]")!;
+    assert.equal(inboxPane.classList.contains("is-collapsed"), false, "3-pocket starts expanded");
+
+    // 1. Switch into 回望室 -> temporarily collapses 3-pocket and hides season-only controls
+    document.querySelector<HTMLButtonElement>('[data-tcs-tab="reflect"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(document.querySelector<HTMLElement>(".tcs-root")!.dataset.activeTab, "reflect");
+    assert.equal(inboxPane.classList.contains("is-collapsed"), true, "3-pocket auto-collapses in 回望室");
+    assert.equal(inboxToggle.style.display, "none");
+    assert.equal(document.querySelector<HTMLElement>("[data-tcs-coldstart]")!.style.display, "none");
+    assert.doesNotMatch(document.body.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
+
+    // 2. Test 顺着写 companion highlight, 1-sentence question toggle, verbatim journal save, and growing ideas
+    const followBtn = document.querySelector<HTMLButtonElement>('[data-rf-follow="journal:j-blk-1"]')!;
+    assert.ok(followBtn);
+    followBtn.click();
+    const editor = document.querySelector<HTMLTextAreaElement>(".tcs-reflection-editor")!;
+    assert.equal(document.activeElement, editor);
+    assert.equal(document.querySelector<HTMLElement>("[data-rf-companion]")!.hidden, false);
+
+    // Optional 1-sentence question cycles and dismisses cleanly without persisting
+    document.querySelector<HTMLButtonElement>("[data-rf-ask]")!.click();
+    const qBox = document.querySelector<HTMLElement>("[data-rf-question]")!;
+    assert.equal(qBox.hidden, false);
+    const q1 = qBox.querySelector("span")!.textContent;
+    document.querySelector<HTMLButtonElement>("[data-rf-next]")!.click();
+    assert.notEqual(qBox.querySelector("span")!.textContent, q1);
+    document.querySelector<HTMLButtonElement>("[data-rf-hide]")!.click();
+    assert.equal(qBox.hidden, true);
+
+    // Save verbatim evening journal text
+    editor.value = "今天把回滚边界彻底看透了，明天上午只推这一件事。";
+    const noteForm = document.querySelector<HTMLFormElement>("[data-rf-note]")!;
+    noteForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(savedEveningNotes, ["今天把回滚边界彻底看透了，明天上午只推这一件事。"]);
+    assert.equal(editor.value, "");
+
+    // Add a growing idea
+    const ideaForm = document.querySelector<HTMLFormElement>('[data-rf-idea=""]')!;
+    const ideaInput = ideaForm.querySelector<HTMLInputElement>('input[name="idea"]')!;
+    ideaInput.value = "也许可以把慢查询归因和告警收敛放在同一张时间轴";
+    ideaForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(document.querySelector<HTMLElement>("[data-rf-ideas]")!.textContent ?? "", /慢查询归因/);
+
+    // 3. Switch back to 今日容器 -> restores prior expanded 3-pocket state
+    document.querySelector<HTMLButtonElement>('[data-tcs-tab="today"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(inboxPane.classList.contains("is-collapsed"), false, "Expanded 3-pocket state restored");
+
+    // 4. Manually collapse 3-pocket -> switch to 回望室 -> switch back to 本周容器 -> stays collapsed!
+    inboxToggle.click();
+    assert.equal(inboxPane.classList.contains("is-collapsed"), true);
+    document.querySelector<HTMLButtonElement>('[data-tcs-tab="reflect"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    document.querySelector<HTMLButtonElement>('[data-tcs-tab="week"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(inboxPane.classList.contains("is-collapsed"), true, "Manually collapsed 3-pocket state preserved");
+
+    overlay.dispose();
+  } finally {
+    restore();
+  }
+});

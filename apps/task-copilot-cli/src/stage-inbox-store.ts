@@ -36,6 +36,9 @@ export interface JournalSignalsFile {
 
 export interface PendingJournalCapture {
   captureId: string;
+  kind?: "capture" | "evening-note";
+  requestId?: string;
+  graphId?: string;
   text: string;
   formattedLine: string;
   sourceAgent: string;
@@ -120,10 +123,16 @@ export async function readPendingJournalCaptures(stateDir: string): Promise<Pend
         rec.pocketHint === "sweep" || rec.pocketHint === "commit" || rec.pocketHint === "spark"
           ? rec.pocketHint
           : undefined;
+      const kind = rec.kind === "evening-note" ? "evening-note" : undefined;
+      const textLimit = kind === "evening-note" ? 32_000 : 400;
+      const lineLimit = kind === "evening-note" ? 32_000 : 500;
       out.push({
         captureId: rec.captureId,
-        text: rec.text.slice(0, 400),
-        formattedLine: rec.formattedLine.slice(0, 500),
+        ...(kind ? { kind } : {}),
+        ...(typeof rec.requestId === "string" && rec.requestId ? { requestId: rec.requestId.slice(0, 128) } : {}),
+        ...(typeof rec.graphId === "string" && rec.graphId ? { graphId: rec.graphId.slice(0, 128) } : {}),
+        text: rec.text.slice(0, textLimit),
+        formattedLine: rec.formattedLine.slice(0, lineLimit),
         sourceAgent: typeof rec.sourceAgent === "string" && rec.sourceAgent ? rec.sourceAgent.slice(0, 64) : "agent",
         ...(typeof rec.contextTitle === "string" && rec.contextTitle ? { contextTitle: rec.contextTitle.slice(0, 120) } : {}),
         ...(typeof rec.contextWorkKey === "string" && rec.contextWorkKey ? { contextWorkKey: rec.contextWorkKey.slice(0, 512) } : {}),

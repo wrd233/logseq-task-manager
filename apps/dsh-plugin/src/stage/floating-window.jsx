@@ -9,6 +9,7 @@ function shortGazeLabel(snap) {
   const { activeTab = 'season', zoomLevel = 0, areaId, projectWorkKey } = snap.viewport;
   if (activeTab === 'week') return '本周容器';
   if (activeTab === 'today') return '今日容器';
+  if (activeTab === 'reflect') return '回望室';
   const area = areaId ? snap.areas?.find(a => a.id === areaId) : null;
   const proj = projectWorkKey
     ? (area?.projects?.find(p => p.workKey === projectWorkKey) ??

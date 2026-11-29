@@ -98,6 +98,13 @@ export class TimeHub {
     return this.engine.buildSnapshot(now, events, diagnostics);
   }
 
+  async focusHistoryForDate(date: string): Promise<CompletedFocusRecord[]> {
+    await this.ensureLoaded();
+    return this.engine
+      .getRegistry()
+      .focusHistory.filter((rec) => rec.date === date || dateKeyFromMs(rec.endedAt) === date);
+  }
+
   async applyAction(
     action: TimeUserAction,
     now = Date.now(),

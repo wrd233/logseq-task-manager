@@ -229,3 +229,68 @@ test("Workbench gap >= 3d builds restartDeck (2 or 3 slides), does not trigger o
   assert.equal(gappedTime.undoLastCommit(), true);
   assert.equal(gappedTime.buildSnapshot(BASE_NOW).carryoverItems.length, 1);
 });
+
+test("Restart deck enforces <= 3 colored keywords per slide, human-vs-record source lines, and lastBlockUuid carry-through", () => {
+  const catalog = makeCatalog(12, 14);
+  const obsKey = workKey(catalog.works[0]!.workRef);
+  const engine = new StageEngine();
+  const draft = engine.proposeAreas({
+    agent: "codex",
+    catalog: [catalog],
+    areas: [{ name: "监控平台", workKeys: [obsKey], focusRole: "main", quarterGoal: "把告警噪音压低一半" }],
+  });
+  engine.resolveProposals([{ proposalId: draft.id, action: "accept" }], BASE_NOW - 12 * DAY_MS);
+
+  const timeEngine = new TimeEngine(undefined, BASE_NOW - 12 * DAY_MS);
+  timeEngine.startFocus(
+    {
+      title: "核心告警降噪升级",
+      areaId: engine.getRegistry().areas[0]!.id,
+      projectWorkKey: obsKey,
+      workRef: catalog.works[0]!.workRef,
+      slotId: "morning",
+    },
+    BASE_NOW - 12 * DAY_MS,
+  );
+  timeEngine.finishFocus(
+    { stopNote: "卡在夜班阈值配置，下一步补空字段回滚", lastBlockUuid: "blk-stop-line-99" },
+    BASE_NOW - 12 * DAY_MS + 20 * 60_000,
+  );
+
+  const voiceInbox: StageInboxRawItem[] = [
+    {
+      id: "v-1",
+      text: "核心告警降噪升级记得先补夜班路由",
+      status: "open",
+      createdAt: BASE_NOW - DAY_MS,
+      updatedAt: BASE_NOW - DAY_MS,
+      sourceType: "ios-shortcut",
+      sourceLabel: "iPhone 随口记",
+    },
+  ];
+  const snap = engine.buildSnapshot([catalog], voiceInbox, BASE_NOW, undefined, undefined, timeEngine.buildSnapshot(BASE_NOW));
+  const deck = buildWorkRestartDeck({
+    project: snap.areas[0]!.projects[0]!,
+    area: snap.areas[0]!,
+    snapshot: snap,
+    now: BASE_NOW,
+  });
+
+  assert.ok(deck);
+  assert.equal(deck.lastBlockUuid, "blk-stop-line-99");
+  assert.equal(deck.slides.length, 3);
+  for (const slide of deck.slides) {
+    assert.ok(slide.emphasis && slide.emphasis.length > 0);
+    const coloredCount = slide.emphasis.reduce(
+      (sum, line) => sum + line.fragments.filter((f) => f.tone !== undefined).length,
+      0,
+    );
+    assert.ok(coloredCount <= 3, `Slide ${slide.index} must have <= 3 colored keywords, got ${coloredCount}`);
+  }
+  // User stop note uses source="user" (2px solid), record lines use source="record" (1px dashed)
+  const stopLine = deck.slides[0]!.emphasis!.find((l) => l.fragments.map((f) => f.text).join("").includes("卡在夜班阈值配置"));
+  assert.equal(stopLine?.source, "user");
+  assert.equal(stopLine?.meta, "你留的停点");
+  assert.ok(stopLine?.fragments.some((f) => f.tone === "risk"), "Stop blocker should be accented in warm amber (risk)");
+  assert.equal(deck.slides[0]!.emphasis![0]!.source, "record");
+});

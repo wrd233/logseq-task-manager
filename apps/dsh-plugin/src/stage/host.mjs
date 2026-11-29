@@ -232,6 +232,9 @@ export function installStageHost(ctx, { service, inboxStore, now }) {
       focusObject = snap.time?.activeFocus
         ? `正在专注「${snap.time.activeFocus.title}」`
         : `今日 ${snap.time?.today ?? ''}（昨日遗留 ${snap.time?.carryoverItems?.length ?? 0} 项）`;
+    } else if (activeTab === 'reflect') {
+      layer = '安静回望室（Reflect）';
+      focusObject = `今日客观脚印 ${snap.reflection?.traces?.length ?? 0} 条`;
     } else if (zoomLevel === 1) {
       layer = 'L1 领域切面';
       focusObject = area

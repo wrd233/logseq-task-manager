@@ -4,11 +4,15 @@ import {
   WORK_RESUME_RESTART_DAYS,
   buildWorkRestartDeck,
   type RestartDeck,
+  type RestartLine,
 } from "./restart-deck.ts";
+import { REFLECTION_CSS, createReflectionView, type MountedReflectionView } from "./reflection-view.ts";
+import { reflectToday } from "./reflection.ts";
 import {
   buildSlotFrictionPrompt,
   compactHours,
   compactMinutes,
+  dateKey,
   dateLabel,
   slotDisplayLabel,
   slotShortLabel,
@@ -806,33 +810,51 @@ export const STAGE_VIEW_CSS = `
 }
 .tcs-restart-overlay {
   position: absolute; inset: 0; z-index: 18; display: flex; align-items: center; justify-content: center;
-  padding: 24px; background: color-mix(in srgb, var(--tcs-bg) 92%, transparent); backdrop-filter: blur(4px);
+  padding: 28px; background: color-mix(in srgb, var(--tcs-bg) 96%, transparent); backdrop-filter: blur(4px);
 }
 .tcs-restart-card {
-  max-width: 560px; width: 100%; min-height: 292px; border-radius: 14px;
-  border: 1px solid var(--tcs-border); background: #ffffff; color: #14171a;
-  padding: 28px 32px 24px; box-shadow: var(--tcs-shadow-lg);
-  display: flex; flex-direction: column; justify-content: space-between; gap: 22px;
+  max-width: 580px; width: 100%; min-height: 310px;
+  border: 0; border-radius: 0; background: var(--tcs-bg); color: var(--tcs-fg);
+  padding: 18px 8px 16px;
+  display: flex; flex-direction: column; justify-content: space-between; gap: 26px;
 }
-.tcs-root[data-theme="dark"] .tcs-restart-card {
-  background: #1b1f25; color: #eceff4; border-color: #343b46;
+.tcs-restart-bars {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-bottom: 12px;
 }
+.tcs-restart-bar-seg {
+  height: 2px; border: 0; padding: 6px 0; background: transparent; cursor: pointer;
+  display: flex; align-items: center;
+}
+.tcs-restart-bar-seg::before {
+  content: ""; display: block; width: 100%; height: 2px; border-radius: 2px;
+  background: var(--tcs-hair); transition: background-color 180ms ease;
+}
+.tcs-restart-bar-seg.is-done::before { background: var(--tcs-primary); opacity: 0.72; }
+.tcs-restart-bar-seg.is-active::before { background: var(--tcs-fg); }
 .tcs-restart-meta {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 11.5px; color: var(--tcs-muted);
+  font-size: 12px; color: var(--tcs-muted);
 }
 .tcs-restart-main {
-  display: flex; flex-direction: column; gap: 14px;
+  display: flex; flex-direction: column; gap: 18px;
 }
 .tcs-restart-heading {
-  font-size: 18px; font-weight: 600; line-height: 1.38; letter-spacing: -0.01em;
+  font-size: 21px; font-weight: 600; line-height: 1.38; letter-spacing: -0.02em; color: var(--tcs-fg);
 }
 .tcs-restart-lines {
-  display: flex; flex-direction: column; gap: 9px; font-size: 13.5px; line-height: 1.65;
+  display: flex; flex-direction: column; gap: 12px; font-size: 14.5px; line-height: 1.75; color: var(--tcs-fg);
 }
 .tcs-restart-line {
-  padding-left: 11px; border-left: 2px solid var(--tcs-border);
+  padding: 2px 0 2px 13px; border-left: 1px dashed var(--tcs-border);
 }
+.tcs-restart-line.is-user {
+  border-left: 2px solid var(--tcs-fg);
+}
+.tcs-restart-line-meta {
+  display: block; font-size: 11px; color: var(--tcs-faint); letter-spacing: 0.03em; margin-bottom: 2px;
+}
+.tcs-kw-focus { color: var(--tcs-primary); font-weight: 500; }
+.tcs-kw-risk { color: var(--tcs-warning); font-weight: 500; }
 .tcs-restart-link {
   align-self: flex-start; border: none; background: transparent; padding: 0;
   color: var(--tcs-primary); font-size: 12.5px; cursor: pointer; text-decoration: underline;
@@ -841,14 +863,20 @@ export const STAGE_VIEW_CSS = `
 .tcs-restart-link:hover { opacity: 0.8; }
 .tcs-restart-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding-top: 14px; border-top: 1px solid var(--tcs-card-border);
+  padding-top: 14px; border-top: 1px solid var(--tcs-hair);
 }
 .tcs-restart-actions {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end;
 }
 .tcs-restart-kbd {
-  font-size: 11.5px; color: var(--tcs-muted);
+  font-size: 11.5px; color: var(--tcs-faint);
 }
+.tcs-restart-kbd kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+  padding: 1px 5px; border-radius: 4px; border: 1px solid var(--tcs-border);
+  color: var(--tcs-muted); background: var(--tcs-subtle);
+}
+${REFLECTION_CSS}
 .tcs-tether-svg { pointer-events: none; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 10; overflow: visible; }
 .tcs-empty {
   max-width: 520px; margin: 44px auto; text-align: center; padding: 26px;
@@ -993,6 +1021,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           <button type="button" class="tcs-tab is-active" role="tab" data-tcs-tab="season">季节星区</button>
           <button type="button" class="tcs-tab" role="tab" data-tcs-tab="week">本周容器</button>
           <button type="button" class="tcs-tab" role="tab" data-tcs-tab="today">今日容器</button>
+          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="reflect">回望室</button>
         </div>
         <button type="button" class="tcs-btn" data-tcs-zoom-out disabled>拉远</button>
         <div class="tcs-bc" data-tcs-bc></div>
@@ -1075,6 +1104,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let hoveredInboxId: string | null = null;
   let draggingInboxId: string | null = null;
   let inboxCollapsed = false;
+  let inboxCollapsedBeforeReflect: boolean | null = null;
+  let lastActiveTab: StageViewTab = "season";
+  let reflectionView: MountedReflectionView | null = null;
   let activeInboxTab: "sweep" | "commit" | "spark" | "ledger" = "sweep";
   let userPickedInboxTab = false;
   let refiningAi = false;
@@ -1171,13 +1203,37 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const isFirst = clampedIndex === 0;
     const isLast = clampedIndex === deck.slides.length - 1;
 
-    const linesHtml = slide.lines
-      .slice(0, 3)
-      .map((line) => `<div class="tcs-restart-line">${esc(line)}</div>`)
+    const renderEmphasisLine = (line: RestartLine): string => {
+      const body = line.fragments
+        .map((frag) =>
+          frag.tone === "focus"
+            ? `<span class="tcs-kw-focus">${esc(frag.text)}</span>`
+            : frag.tone === "risk"
+              ? `<span class="tcs-kw-risk">${esc(frag.text)}</span>`
+              : esc(frag.text),
+        )
+        .join("");
+      return `<div class="tcs-restart-line${line.source === "user" ? " is-user" : ""}" data-restart-source="${line.source}">${
+        line.meta ? `<span class="tcs-restart-line-meta">${esc(line.meta)}</span>` : ""
+      }${body}</div>`;
+    };
+
+    const linesHtml = slide.emphasis && slide.emphasis.length > 0
+      ? slide.emphasis.slice(0, 3).map(renderEmphasisLine).join("")
+      : slide.lines
+          .slice(0, 3)
+          .map((line) => `<div class="tcs-restart-line" data-restart-source="record">${esc(line)}</div>`)
+          .join("");
+
+    const progressBarsHtml = deck.slides
+      .map((s, idx) => {
+        const cls = idx === clampedIndex ? "is-active" : idx < clampedIndex ? "is-done" : "";
+        return `<button type="button" class="tcs-restart-bar-seg ${cls}" data-restart-goto="${idx}" aria-label="第 ${s.index} 页：${esc(s.kicker)}" title="${esc(s.kicker)}"></button>`;
+      })
       .join("");
 
     const linkHtml =
-      slide.directLinkLabel && deck.projectWorkKey && (port.onOpenInLogseq || port.onOpenWork)
+      slide.directLinkLabel && (deck.projectWorkKey || deck.workRef) && (port.onOpenTargetInLogseq || port.onOpenInLogseq || port.onOpenWork)
         ? `<button type="button" class="tcs-restart-link" data-restart-open-source>${esc(slide.directLinkLabel)}</button>`
         : "";
 
@@ -1201,11 +1257,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     restartEl.style.display = "flex";
     restartEl.innerHTML = `
       <div class="tcs-restart-card tcs-anim-in" role="dialog" aria-modal="true" aria-label="${esc(deck.title)}" data-restart-kind="${esc(deck.kind)}" data-restart-slide="${slide.index}">
-        <div class="tcs-restart-meta">
-          <span>${esc(slide.kicker)}</span>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <span data-restart-counter>${slide.index} / ${slide.total}</span>
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-skip>Esc 跳过</button>
+        <div>
+          <div class="tcs-restart-bars" role="tablist" aria-label="恢复卡进度">${progressBarsHtml}</div>
+          <div class="tcs-restart-meta">
+            <span>${esc(slide.kicker)}</span>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span data-restart-counter>${slide.index} / ${slide.total}</span>
+              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-skip>跳过</button>
+            </div>
           </div>
         </div>
         <div class="tcs-restart-main">
@@ -1214,7 +1273,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           ${linkHtml}
         </div>
         <div class="tcs-restart-foot">
-          <span class="tcs-restart-kbd">${isLast ? "方向左键 上一页 · Esc 跳过" : "空格 / 方向右键 下一页 · Esc 跳过"}</span>
+          <span class="tcs-restart-kbd"><kbd>Space</kbd> 翻页 · <kbd>Esc</kbd> 跳过</span>
           <div class="tcs-restart-actions">${actionsHtml}</div>
         </div>
       </div>
@@ -2741,7 +2800,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-pill tcs-btn-primary" data-pill-accept-all>全部留下</button>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-pill tcs-btn-ghost" data-pill-dismiss-all>全部散去</button>
       `;
-    } else if (activeTab !== "season" && timeGhosts.length > 0) {
+    } else if (activeTab !== "season" && activeTab !== "reflect" && timeGhosts.length > 0) {
       const firstAgent = timeGhosts[0]?.agent ?? "Agent";
       pillEl.style.display = "flex";
       pillEl.innerHTML = `
@@ -2755,13 +2814,47 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
   };
 
+  const ensureReflectionView = (): MountedReflectionView => {
+    if (!reflectionView) {
+      const targetDoc = ownerDoc ?? document;
+      reflectionView = createReflectionView(targetDoc, {
+        dispatch: async (action) => {
+          userDispatchDepth += 1;
+          try {
+            const res = await port.dispatch(action);
+            if (res && !disposed) {
+              pendingSnapshot = null;
+              update(res);
+            }
+            return Boolean(res);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : "操作失败，请稍后重试");
+            return false;
+          } finally {
+            userDispatchDepth = Math.max(0, userDispatchDepth - 1);
+          }
+        },
+        ...(port.onOpenTargetInLogseq
+          ? {
+              onOpen: async (target) => {
+                await port.onOpenTargetInLogseq!(target);
+              },
+            }
+          : {}),
+      });
+    }
+    return reflectionView;
+  };
+
   const update = (next: StageSnapshot) => {
     const sig = stageRenderSignature(next);
     if (sig === lastRenderSignature) {
       snapshot = next;
       return;
     }
-    if (userDispatchDepth === 0 && isEditingInsideStage()) {
+    const nextTab: StageViewTab = next.viewport.activeTab ?? "season";
+    const stayingInReflect = nextTab === "reflect" && lastActiveTab === "reflect" && Boolean(reflectionView && stageEl.contains(reflectionView.element));
+    if (userDispatchDepth === 0 && isEditingInsideStage() && !stayingInReflect) {
       pendingSnapshot = next;
       return;
     }
@@ -2809,6 +2902,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
 
     const activeTab: StageViewTab = next.viewport.activeTab ?? "season";
+    const isSeason = activeTab === "season";
+    const isReflect = activeTab === "reflect";
+    if (isReflect && lastActiveTab !== "reflect") {
+      inboxCollapsedBeforeReflect = inboxCollapsed;
+    } else if (!isReflect && lastActiveTab === "reflect" && inboxCollapsedBeforeReflect !== null) {
+      inboxCollapsed = inboxCollapsedBeforeReflect;
+      inboxCollapsedBeforeReflect = null;
+    }
+    lastActiveTab = activeTab;
+
     root.dataset.activeTab = activeTab;
     const coldProposal = next.ghostProposals.find((g) => g.kind === "propose-areas");
     const nextViewKey = `${activeTab}|${next.viewport.zoomLevel}|${next.viewport.areaId ?? ""}|${next.viewport.projectWorkKey ?? ""}|${coldProposal?.id ?? ""}`;
@@ -2835,15 +2938,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       "is-sweep-ready",
       isSweepWindowActive(pockets?.sweepWindowTime ?? DEFAULT_SWEEP_WINDOW_TIME) && sweepCnt > 0,
     );
-    inboxPaneEl.classList.toggle("is-collapsed", inboxCollapsed);
+    inboxPaneEl.classList.toggle("is-collapsed", isReflect || inboxCollapsed);
 
     // Header contextual controls
-    const isSeason = activeTab === "season";
     zoomOutBtn.style.display = isSeason ? "inline-flex" : "none";
     zoomOutBtn.disabled = next.viewport.zoomLevel === 0 && !coldProposal && !port.onRequestClose;
     coldStartBtn.style.display = isSeason ? "inline-flex" : "none";
+    discussBtn.style.display = isReflect ? "none" : "inline-flex";
+    inboxToggleBtn.style.display = isReflect ? "none" : "inline-flex";
     legendEl.style.display = isSeason ? "flex" : "none";
-    undoBtn.style.display = (isSeason ? next.canUndo : Boolean(next.time?.canUndo)) ? "inline-flex" : "none";
+    undoBtn.style.display = !isReflect && (isSeason ? next.canUndo : Boolean(next.time?.canUndo)) ? "inline-flex" : "none";
     if (popoutBtn) popoutBtn.style.display = next.appUrl ? "inline-flex" : "none";
 
     if (isSeason) {
@@ -2867,7 +2971,20 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       bcEl.innerHTML = "";
     }
 
-    if (activeTab === "week") {
+    if (activeTab === "reflect") {
+      const rf = ensureReflectionView();
+      if (stageEl.firstElementChild !== rf.element || stageEl.childElementCount !== 1) {
+        stageEl.replaceChildren(rf.element);
+      }
+      const rfSnap =
+        next.reflection
+        ?? reflectToday({
+          date: next.time?.today ?? dateKey(),
+          ...(next.time ? { focus: next.time.recentFocusRecords } : {}),
+          ledger: next.flowLedger ?? [],
+        });
+      rf.update(rfSnap);
+    } else if (activeTab === "week") {
       renderWeekView(next, animCls);
     } else if (activeTab === "today") {
       renderTodayView(next, animCls);
@@ -3091,6 +3208,15 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       dismissRestartDeck(true);
       return;
     }
+    const restartGoto = target.closest<HTMLElement>("[data-restart-goto]")?.dataset.restartGoto;
+    if (restartGoto !== undefined && activeRestartDeck) {
+      const idx = Number(restartGoto);
+      if (Number.isInteger(idx) && idx >= 0 && idx < activeRestartDeck.slides.length) {
+        restartSlideIndex = idx;
+        renderRestartDeck();
+      }
+      return;
+    }
     if (target.closest("[data-restart-next]") && activeRestartDeck) {
       restartSlideIndex = Math.min(activeRestartDeck.slides.length - 1, restartSlideIndex + 1);
       renderRestartDeck();
@@ -3105,7 +3231,15 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const deck = activeRestartDeck;
       const proj = findProject(deck.areaId ?? null, deck.projectWorkKey ?? null);
       dismissRestartDeck(true);
-      if (proj) {
+      if (deck.workRef && port.onOpenTargetInLogseq) {
+        void port.onOpenTargetInLogseq({
+          workRef: deck.workRef,
+          ...(deck.projectWorkKey ? { workKey: deck.projectWorkKey } : {}),
+          title: proj?.title ?? deck.title,
+          ...(deck.pageTitle ? { pageTitle: deck.pageTitle } : {}),
+          ...(deck.lastBlockUuid ? { lastBlockUuid: deck.lastBlockUuid } : {}),
+        });
+      } else if (proj) {
         if (port.onOpenInLogseq) void port.onOpenInLogseq(proj);
         else if (port.onOpenWork) void port.onOpenWork(proj);
       }
@@ -3166,6 +3300,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             projectWorkKey: deck.projectWorkKey ?? null,
             workRef: deck.workRef ?? null,
             ...(deck.focusRole ? { focusRole: deck.focusRole } : {}),
+            ...(deck.lastBlockUuid ? { lastBlockUuid: deck.lastBlockUuid } : {}),
           },
         });
         if (res && !disposed) update(res);

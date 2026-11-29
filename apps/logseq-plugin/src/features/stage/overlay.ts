@@ -2,9 +2,14 @@ import type { CatalogSnapshot } from "@task-copilot/contracts";
 import {
   StageEngine,
   TimeEngine,
+  dateKeyFromMs,
+  growIdea,
   mountSharedStageView,
+  reflectToday,
   stageRenderSignature,
   type ActiveFocusSession,
+  type GrowingIdea,
+  type JournalTraceSource,
   type MountedStageView,
   type StageAdvancementItem,
   type StageProjectNode,
@@ -32,6 +37,8 @@ export interface GlobalStageHostPort {
   openExternalUrl(url: string): Promise<void>;
   onOpenSurface?(): void;
   onCloseSurface?(): void;
+  readLocalTodayJournal?(): Promise<{ graphId: string; date: string; blocks: JournalTraceSource[] } | null>;
+  saveLocalEveningNote?(input: { requestId: string; date: string; graphId?: string; text: string }): Promise<void>;
   notify(message: string, status?: "success" | "warning"): void;
 }
 
@@ -65,6 +72,7 @@ export class GlobalStageOverlay {
   private mounted: MountedStageView | null = null;
   private localEngine = new StageEngine();
   private localTimeEngine = new TimeEngine();
+  private localIdeas: GrowingIdea[] = [];
   private usingLocal = false;
   private pollTimer: number | null = null;
   private lastPollSignature = "";
@@ -103,8 +111,18 @@ export class GlobalStageOverlay {
     this.usingLocal = true;
     const now = Date.now();
     const catalog = await this.port.readLocalCatalog();
+    const todayJournal = await this.port.readLocalTodayJournal?.().catch(() => null);
     if (anchorWorkKey) this.localEngine.anchorFromWorkKey(anchorWorkKey, "logseq", now);
-    const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, this.localTimeEngine.buildSnapshot(now));
+    const timeSnap = this.localTimeEngine.buildSnapshot(now);
+    const today = dateKeyFromMs(now);
+    const reflection = reflectToday({
+      date: today,
+      ...(todayJournal?.graphId || catalog.graphId ? { graphId: todayJournal?.graphId ?? catalog.graphId } : {}),
+      focus: timeSnap.recentFocusRecords,
+      ...(todayJournal && todayJournal.date === today ? { journal: { graphId: todayJournal.graphId, blocks: todayJournal.blocks } } : {}),
+      ideas: this.localIdeas,
+    });
+    const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, timeSnap, { reflection });
     this.port.onSnapshot?.(snap);
     return snap;
   }
@@ -129,10 +147,33 @@ export class GlobalStageOverlay {
       if (action.type === "time") {
         this.localTimeEngine.applyAction(action.action, now);
         this.localEngine.touchVersion();
+      } else if (action.type === "append-idea-note") {
+        this.localIdeas = growIdea(this.localIdeas, {
+          ...(action.ideaId ? { ideaId: action.ideaId } : {}),
+          id: action.entryId,
+          date: dateKeyFromMs(now),
+          text: action.text.trim().slice(0, 600),
+        });
+        this.localEngine.touchVersion();
+      } else if (action.type === "save-evening-note") {
+        if (this.port.saveLocalEveningNote) {
+          await this.port.saveLocalEveningNote(action);
+        }
+        this.localEngine.touchVersion();
       } else {
         this.localEngine.applyUserAction(action, { catalog: [catalog], inbox: [], now });
       }
-      const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, this.localTimeEngine.buildSnapshot(now));
+      const timeSnap = this.localTimeEngine.buildSnapshot(now);
+      const todayJournal = await this.port.readLocalTodayJournal?.().catch(() => null);
+      const today = dateKeyFromMs(now);
+      const reflection = reflectToday({
+        date: today,
+        ...(todayJournal?.graphId || catalog.graphId ? { graphId: todayJournal?.graphId ?? catalog.graphId } : {}),
+        focus: timeSnap.recentFocusRecords,
+        ...(todayJournal && todayJournal.date === today ? { journal: { graphId: todayJournal.graphId, blocks: todayJournal.blocks } } : {}),
+        ideas: this.localIdeas,
+      });
+      const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, timeSnap, { reflection });
       this.lastAppliedVersion = Math.max(this.lastAppliedVersion, snap.version);
       this.lastPollSignature = stageRenderSignature(snap);
       this.port.onSnapshot?.(snap);

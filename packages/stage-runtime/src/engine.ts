@@ -17,6 +17,8 @@ import {
 } from "./pulse.ts";
 import { DEFAULT_SWEEP_WINDOW_TIME, summarizeInboxPockets } from "./inbox-classifier.ts";
 import { buildWorkbenchRestartDeck } from "./restart-deck.ts";
+import { reflectToday, type ReflectionSnapshot } from "./reflection.ts";
+import { dateKeyFromMs } from "./time-model.ts";
 import type { StageViewTab, TimeSnapshot } from "./time-types.ts";
 import type {
   ColdStartAreaDraft,
@@ -228,7 +230,10 @@ export class StageEngine {
 
   setViewport(patch: Partial<StageViewport>, source?: StageViewportSource, now = Date.now()): StageViewport {
     const activeTab: StageViewTab =
-      patch.activeTab === "season" || patch.activeTab === "week" || patch.activeTab === "today"
+      patch.activeTab === "season"
+      || patch.activeTab === "week"
+      || patch.activeTab === "today"
+      || patch.activeTab === "reflect"
         ? patch.activeTab
         : this.viewport.activeTab ?? "season";
     const level: StageZoomLevel =
@@ -1152,6 +1157,8 @@ export class StageEngine {
         this.clearRadar();
         return { mutatedRegistry: false, archivedInboxIds: [] };
       case "time":
+      case "save-evening-note":
+      case "append-idea-note":
         return { mutatedRegistry: false, archivedInboxIds: [] };
       case "undo":
         return { mutatedRegistry: this.undoLastCommit(), archivedInboxIds: [] };
@@ -1185,6 +1192,7 @@ export class StageEngine {
       trackOverrides?: Readonly<Record<string, StageInboxPocket>>;
       flowLedger?: readonly StageInboxFlowLedgerEntry[];
       sweepWindowTime?: string;
+      reflection?: ReflectionSnapshot;
     },
   ): StageSnapshot {
     this.pruneEphemeral(now);
@@ -1482,6 +1490,16 @@ export class StageEngine {
         updatedAt: e.updatedAt,
       }));
 
+    const reflection =
+      inboxMeta?.reflection
+      ?? reflectToday({
+        date: timeSnapshot?.today ?? dateKeyFromMs(now),
+        ...(catalogSnapshots[0]?.graphId ? { graphId: catalogSnapshots[0].graphId } : {}),
+        ...(timeSnapshot ? { focus: timeSnapshot.recentFocusRecords } : {}),
+        voice: inboxItems,
+        ledger: flowLedger,
+      });
+
     const baseSnapshot: StageSnapshot = {
       version: this.version,
       generatedAt: now,
@@ -1496,6 +1514,7 @@ export class StageEngine {
       mismatchSignals,
       ...(inboxDiagnostics ? { inboxDiagnostics } : {}),
       ...(timeSnapshot ? { time: timeSnapshot } : {}),
+      reflection,
       ghostProposals: structuredClone(this.ghostProposals),
       highlights: structuredClone(this.highlights),
       edgeRadar: this.edgeRadar ? structuredClone(this.edgeRadar) : null,
@@ -1529,6 +1548,9 @@ export function compactGazeSummary(snapshot: StageSnapshot): string {
     const morningOpen = morning ? morning.items.filter((i) => i.state === "open").length : 0;
     const carry = snapshot.time.carryoverItems.length;
     parts.push(`今日容器（上午·深潜 ${morningOpen} 项${carry > 0 ? `，昨日遗留 ${carry} 项` : ""}）`);
+  } else if (activeTab === "reflect") {
+    const count = snapshot.reflection?.traces.length ?? 0;
+    parts.push(`安静回望室（今日脚印 ${count} 条）`);
   } else if (snapshot.ghostProposals.some((g) => g.kind === "propose-areas")) {
     parts.push("L0 冷启动虚态星图");
   } else if (zoomLevel === 0) {

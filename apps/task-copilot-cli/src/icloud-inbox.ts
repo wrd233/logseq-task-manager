@@ -263,10 +263,10 @@ export function parseShortcutFilenameTimestamp(filename: string): number | null 
 function parseSourceAndText(
   filename: string,
   rawContent: string,
-): { sourceType: string; sourceLabel: string; text: string } {
+): { sourceType: string; sourceLabel: string; text: string; rawText: string } {
   const stripped = rawContent.replace(/^\uFEFF/u, "").trim();
   if (!stripped) {
-    return { sourceType: "ios-shortcut", sourceLabel: "iPhone 随口记", text: "" };
+    return { sourceType: "ios-shortcut", sourceLabel: "iPhone 随口记", text: "", rawText: "" };
   }
 
   let sourceType = "ios-shortcut";
@@ -292,7 +292,7 @@ function parseSourceAndText(
   }
 
   const normalized = body.replace(/\s+/gu, " ").trim().slice(0, 400);
-  return { sourceType, sourceLabel, text: normalized };
+  return { sourceType, sourceLabel, text: normalized, rawText: body.slice(0, 4000) };
 }
 
 function isPermissionError(code: string | undefined): boolean {
@@ -410,7 +410,7 @@ export async function scanIcloudInbox(options: {
       if (info.size === 0 || info.size > 256 * 1024) continue;
 
       const rawContent = String(await fsOps.readFile(fullPath, "utf8"));
-      const { sourceType, sourceLabel, text } = parseSourceAndText(name, rawContent);
+      const { sourceType, sourceLabel, text, rawText } = parseSourceAndText(name, rawContent);
       if (!text) continue;
 
       const contentHash = createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -441,6 +441,7 @@ export async function scanIcloudInbox(options: {
       items.push({
         id,
         text,
+        ...(rawText && rawText !== text ? { rawText } : {}),
         status: "open",
         createdAt,
         updatedAt: effectiveUpdatedAt,

@@ -1,5 +1,6 @@
 import type { CatalogWork, WorkRef } from "@task-copilot/contracts";
 import type { RestartDeck } from "./restart-deck.ts";
+import type { ReflectionAction, ReflectionSnapshot } from "./reflection.ts";
 import type { StageViewTab, TimeSnapshot, TimeUserAction } from "./time-types.ts";
 
 export type StageZoomLevel = 0 | 1 | 2 | 3;
@@ -123,6 +124,7 @@ export interface StageInboxPocketCounts {
 export interface StageInboxRawItem {
   id: string;
   text: string;
+  rawText?: string;
   status: string;
   createdAt: number;
   updatedAt: number;
@@ -390,6 +392,7 @@ export interface StageSnapshot {
   mismatchSignals: StageMismatchSignal[];
   inboxDiagnostics?: StageInboxDiagnostics;
   time?: TimeSnapshot;
+  reflection?: ReflectionSnapshot;
   restartDeck?: RestartDeck | null;
   ghostProposals: StageGhostProposal[];
   highlights: StageHighlight[];
@@ -453,6 +456,7 @@ export type StageUserAction =
   | { type: "mark-promoted-logseq"; advancementId: string }
   | { type: "clear-radar" }
   | { type: "time"; action: TimeUserAction }
+  | ReflectionAction
   | { type: "undo" };
 
 export interface StageFocusRequest {

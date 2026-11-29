@@ -13,9 +13,13 @@ import {
   compactGazeSummary,
   dateKeyFromMs,
   formatRecencyLabel,
+  growIdea,
   parseStageRegistry,
   pocketLabel,
   recencyDays,
+  reflectToday,
+  type GrowingIdea,
+  type JournalTraceSource,
   type StageAreaDomain,
   type StageFocusRole,
   type StageInboxAiHint,
@@ -77,8 +81,16 @@ interface Waiter {
 }
 
 interface PendingCapturePollWaiter {
+  graphId?: string;
   resolve: (captures: PendingJournalCapture[]) => void;
   timer: ReturnType<typeof setTimeout>;
+}
+
+interface ReflectionStateFile {
+  schemaVersion: 1;
+  ideas: GrowingIdea[];
+  ackedEveningNoteIds: string[];
+  updatedAt: number;
 }
 
 interface CaptureAckResult {
@@ -190,6 +202,7 @@ export class StageHub {
   private readonly stateDirectory: string;
   private readonly registryPath: string;
   private readonly inboxStatePath: string;
+  private readonly reflectionStatePath: string;
   private readonly workspacePath: string;
   private readonly configuredWorkspaceDirectory: string | undefined;
   private readonly inboxDirectory: string;
@@ -213,6 +226,9 @@ export class StageHub {
   private calibrationLog: StageInboxCalibrationRecord[] = [];
   private sweepWindowTime = DEFAULT_SWEEP_WINDOW_TIME;
   private journalSignals: JournalSignalsFile | null = null;
+  private todayJournalByGraph = new Map<string, { date: string; blocks: JournalTraceSource[] }>();
+  private reflectionIdeas: GrowingIdea[] = [];
+  private ackedEveningNoteIds = new Set<string>();
   private pendingCaptures: PendingJournalCapture[] = [];
   private readonly pendingPollWaiters = new Set<PendingCapturePollWaiter>();
   private readonly pendingCaptureAckWaiters = new Map<string, (ack: CaptureAckResult) => void>();
@@ -229,6 +245,7 @@ export class StageHub {
     this.stateDirectory = resolve(options.stateDirectory);
     this.registryPath = join(this.stateDirectory, "stage-areas.json");
     this.inboxStatePath = join(this.stateDirectory, "stage-inbox-state.json");
+    this.reflectionStatePath = join(this.stateDirectory, "stage-reflection.json");
     this.workspacePath = join(this.stateDirectory, "stage-workspace.json");
     this.configuredWorkspaceDirectory = options.stageWorkspaceDirectory;
     this.inboxDirectory = resolve(options.inboxDirectory ?? defaultInboxDirectory());
@@ -342,6 +359,32 @@ export class StageHub {
     this.sweepWindowTime = inboxState.sweepWindowTime ?? DEFAULT_SWEEP_WINDOW_TIME;
     this.journalSignals = journalSignals;
     this.pendingCaptures = pendingCaptures;
+    try {
+      const rfRaw = JSON.parse(await readFile(this.reflectionStatePath, "utf8")) as Partial<ReflectionStateFile>;
+      if (rfRaw?.schemaVersion === 1) {
+        if (Array.isArray(rfRaw.ideas)) {
+          this.reflectionIdeas = rfRaw.ideas
+            .filter(
+              (item): item is GrowingIdea =>
+                Boolean(item && typeof item.id === "string" && typeof item.title === "string" && Array.isArray(item.entries)),
+            )
+            .map((idea) => ({
+              id: idea.id,
+              title: idea.title,
+              entries: idea.entries.filter(
+                (e) => Boolean(e && typeof e.id === "string" && typeof e.date === "string" && typeof e.text === "string"),
+              ),
+            }));
+        }
+        if (Array.isArray(rfRaw.ackedEveningNoteIds)) {
+          for (const id of rfRaw.ackedEveningNoteIds) {
+            if (typeof id === "string" && id) this.ackedEveningNoteIds.add(id);
+          }
+        }
+      }
+    } catch {
+      // Missing or invalid reflection file fails open cleanly
+    }
 
     if (this.shouldWatchIcloud && !this.icloudWatcher) {
       this.icloudWatcher = watchIcloudInbox(this.icloudInboxDirectory, () => {
@@ -354,6 +397,18 @@ export class StageHub {
   private persistRegistry(): Promise<void> {
     const snapshot = this.engine.getRegistry();
     const pending = this.writeQueue.then(() => atomicJson(this.registryPath, snapshot));
+    this.writeQueue = pending.catch(() => undefined);
+    return pending;
+  }
+
+  private persistReflectionState(): Promise<void> {
+    const data: ReflectionStateFile = {
+      schemaVersion: 1,
+      ideas: structuredClone(this.reflectionIdeas),
+      ackedEveningNoteIds: [...this.ackedEveningNoteIds].slice(-400),
+      updatedAt: Date.now(),
+    };
+    const pending = this.writeQueue.then(() => atomicJson(this.reflectionStatePath, data));
     this.writeQueue = pending.catch(() => undefined);
     return pending;
   }
@@ -483,6 +538,7 @@ export class StageHub {
   private buildPendingCaptureItems(): StageInboxRawItem[] {
     const out: StageInboxRawItem[] = [];
     for (const cap of this.pendingCaptures) {
+      if (cap.kind === "evening-note") continue;
       // Anti-echo: if already flushed to a known blockUuid, skip pending shadow
       if (this.captureToBlockMap.has(cap.captureId)) continue;
       const id = `capture:${cap.captureId}`;
@@ -574,16 +630,43 @@ export class StageHub {
 
   async snapshot(): Promise<StageSnapshot> {
     const now = Date.now();
-    const [{ catalog, inbox, inboxDiagnostics }, timeSnapshot] = await Promise.all([
+    const today = dateKeyFromMs(now);
+    const [{ catalog, inbox, inboxDiagnostics }, timeSnapshot, todayFocus, activeGraph] = await Promise.all([
       this.loadSources(now),
       this.timeHub.snapshot(now),
+      this.timeHub.focusHistoryForDate(today),
+      this.readActiveGraph(),
     ]);
     const cutoff = now - FLOW_LEDGER_RETENTION_MS;
     const recentLedger = this.flowLedger.filter((entry) => entry.at >= cutoff).slice(0, 50);
+    const activeGraphId = activeGraph.graphId || this.journalSignals?.graphId || catalog[0]?.graphId;
+    const todayJournal = activeGraphId ? this.todayJournalByGraph.get(activeGraphId) : undefined;
+    const pendingNoteIds = this.pendingCaptures
+      .filter(
+        (c) =>
+          c.kind === "evening-note"
+          && Boolean(c.requestId)
+          && (!activeGraphId || c.graphId === activeGraphId)
+          && !this.captureToBlockMap.has(c.captureId),
+      )
+      .map((c) => c.requestId!);
+    const reflection = reflectToday({
+      date: today,
+      ...(activeGraphId ? { graphId: activeGraphId } : {}),
+      focus: todayFocus,
+      voice: inbox,
+      ledger: recentLedger,
+      ...(activeGraphId && todayJournal && todayJournal.date === today
+        ? { journal: { graphId: activeGraphId, blocks: todayJournal.blocks } }
+        : {}),
+      ideas: this.reflectionIdeas,
+      pendingNoteIds,
+    });
     return this.engine.buildSnapshot(catalog, inbox, now, this.appUrl, inboxDiagnostics, timeSnapshot, {
       trackOverrides: Object.fromEntries(this.trackOverrides.entries()),
       flowLedger: recentLedger,
       sweepWindowTime: this.sweepWindowTime,
+      reflection,
     });
   }
 
@@ -672,6 +755,67 @@ export class StageHub {
         ...(timeResult.warning ? { warning: timeResult.warning } : {}),
         ...(timeResult.activatedLogseq ? { activatedLogseq: timeResult.activatedLogseq } : {}),
       };
+    }
+
+    if (action.type === "save-evening-note") {
+      await this.ensureLoaded();
+      const requestId = typeof action.requestId === "string" ? action.requestId.trim().slice(0, 128) : "";
+      const rawText = typeof action.text === "string" ? action.text.slice(0, 32_000) : "";
+      if (!requestId || !rawText.trim()) {
+        throw new WorkspaceError("INVALID_INPUT", "晚间手记内容与请求标识不能为空。");
+      }
+      const activeGraph = await this.readActiveGraph();
+      const liveGraphId = activeGraph.graphId || this.journalSignals?.graphId;
+      if (action.graphId && liveGraphId && action.graphId !== liveGraphId) {
+        throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "当前图谱已切换，请刷新后再保存手记。");
+      }
+      const targetGraphId = action.graphId || liveGraphId;
+      if (!targetGraphId) {
+        throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "未检测到当前活跃图谱，请先打开 Logseq 图谱。");
+      }
+      const captureId = `evening:${requestId}`;
+      const alreadyAcked = this.ackedEveningNoteIds.has(requestId) || this.captureToBlockMap.has(captureId);
+      const alreadyPending = this.pendingCaptures.some((c) => c.captureId === captureId);
+      if (!alreadyAcked && !alreadyPending) {
+        this.pendingCaptures.push({
+          captureId,
+          kind: "evening-note",
+          requestId,
+          graphId: targetGraphId,
+          text: rawText,
+          formattedLine: rawText,
+          sourceAgent: "user",
+          journalDate: action.date || dateKeyFromMs(now),
+          createdAt: now,
+        });
+        await this.persistPendingCaptures();
+        this.wakePendingPollWaiters();
+        this.engine.touchVersion();
+      }
+      const snapshot = await this.broadcast();
+      return { snapshot, archivedInboxIds: [] };
+    }
+
+    if (action.type === "append-idea-note") {
+      await this.ensureLoaded();
+      const entryId = typeof action.entryId === "string" ? action.entryId.trim().slice(0, 128) : "";
+      const cleanText = typeof action.text === "string" ? action.text.trim().slice(0, 600) : "";
+      if (!entryId || !cleanText) {
+        throw new WorkspaceError("INVALID_INPUT", "想法内容不能为空。");
+      }
+      const nextIdeas = growIdea(this.reflectionIdeas, {
+        ...(action.ideaId ? { ideaId: action.ideaId } : {}),
+        id: entryId,
+        date: dateKeyFromMs(now),
+        text: cleanText,
+      });
+      if (nextIdeas !== this.reflectionIdeas) {
+        this.reflectionIdeas = nextIdeas;
+        await this.persistReflectionState();
+        this.engine.touchVersion();
+      }
+      const snapshot = await this.broadcast();
+      return { snapshot, archivedInboxIds: [] };
     }
 
     const { catalog, inbox } = await this.loadSources(now);
@@ -929,13 +1073,15 @@ export class StageHub {
     graphName: string;
     graphPath?: string;
     signals: JournalInboxSignalRecord[];
+    todayJournal?: { date: string; blocks: JournalTraceSource[] };
   }): Promise<{ accepted: number; pendingCaptures: number }> {
     await this.ensureLoaded();
     this.lastPluginHeartbeatAt = Date.now();
     const prevSig = this.journalSignals ? JSON.stringify(this.journalSignals.signals) : "";
+    const graphId = input.graphId.slice(0, 128);
     const normalized: JournalSignalsFile = {
       schemaVersion: 1,
-      graphId: input.graphId.slice(0, 128),
+      graphId,
       graphName: input.graphName.slice(0, 128),
       ...(input.graphPath && input.graphPath.startsWith("/") ? { graphPath: input.graphPath } : {}),
       updatedAt: Date.now(),
@@ -949,30 +1095,62 @@ export class StageHub {
       })),
     };
     this.journalSignals = normalized;
+    let journalChanged = false;
+    if (input.todayJournal && typeof input.todayJournal.date === "string" && Array.isArray(input.todayJournal.blocks)) {
+      const cleanBlocks: JournalTraceSource[] = input.todayJournal.blocks
+        .filter((b) => Boolean(b && typeof b.blockUuid === "string" && b.blockUuid && typeof b.text === "string" && b.text.trim()))
+        .slice(0, 80)
+        .map((b) => ({
+          blockUuid: b.blockUuid.slice(0, 128),
+          text: b.text.slice(0, 8000),
+          ...(typeof b.at === "number" && Number.isFinite(b.at) ? { at: b.at } : {}),
+        }));
+      const prevJournal = this.todayJournalByGraph.get(graphId);
+      const nextJournal = { date: input.todayJournal.date.slice(0, 16), blocks: cleanBlocks };
+      if (JSON.stringify(prevJournal) !== JSON.stringify(nextJournal)) {
+        this.todayJournalByGraph.set(graphId, nextJournal);
+        journalChanged = true;
+      }
+    }
     await this.persistJournalSignals();
-    if (JSON.stringify(normalized.signals) !== prevSig) {
+    if (JSON.stringify(normalized.signals) !== prevSig || journalChanged) {
       this.engine.touchVersion();
       void this.broadcast();
     }
     return {
       accepted: normalized.signals.length,
-      pendingCaptures: this.pendingCaptures.filter((c) => !this.captureToBlockMap.has(c.captureId)).length,
+      pendingCaptures: this.filterPendingCapturesForGraph(graphId).length,
     };
   }
 
-  async getPendingJournalCaptures(): Promise<PendingJournalCapture[]> {
-    await this.ensureLoaded();
-    this.lastPluginHeartbeatAt = Date.now();
-    return structuredClone(this.pendingCaptures.filter((c) => !this.captureToBlockMap.has(c.captureId)));
+  private filterPendingCapturesForGraph(graphId?: string): PendingJournalCapture[] {
+    return this.pendingCaptures.filter((c) => {
+      if (this.captureToBlockMap.has(c.captureId)) return false;
+      if (c.graphId) {
+        return Boolean(graphId && c.graphId === graphId);
+      }
+      return true;
+    });
   }
 
-  async waitForPendingJournalCaptures(signal?: AbortSignal, timeoutMs = 20_000): Promise<PendingJournalCapture[]> {
+  async getPendingJournalCaptures(graphId?: string): Promise<PendingJournalCapture[]> {
     await this.ensureLoaded();
     this.lastPluginHeartbeatAt = Date.now();
-    const immediate = this.pendingCaptures.filter((c) => !this.captureToBlockMap.has(c.captureId));
+    return structuredClone(this.filterPendingCapturesForGraph(graphId));
+  }
+
+  async waitForPendingJournalCaptures(
+    signal?: AbortSignal,
+    timeoutMs = 20_000,
+    graphId?: string,
+  ): Promise<PendingJournalCapture[]> {
+    await this.ensureLoaded();
+    this.lastPluginHeartbeatAt = Date.now();
+    const immediate = this.filterPendingCapturesForGraph(graphId);
     if (immediate.length > 0) return structuredClone(immediate);
     return await new Promise<PendingJournalCapture[]>((resolveWait) => {
       const waiter: PendingCapturePollWaiter = {
+        ...(graphId ? { graphId } : {}),
         resolve: resolveWait,
         timer: setTimeout(() => {
           this.pendingPollWaiters.delete(waiter);
@@ -994,12 +1172,12 @@ export class StageHub {
   }
 
   private wakePendingPollWaiters(): void {
-    const active = this.pendingCaptures.filter((c) => !this.captureToBlockMap.has(c.captureId));
-    if (active.length === 0) return;
     for (const waiter of [...this.pendingPollWaiters]) {
+      const matched = this.filterPendingCapturesForGraph(waiter.graphId);
+      if (matched.length === 0) continue;
       clearTimeout(waiter.timer);
       this.pendingPollWaiters.delete(waiter);
-      waiter.resolve(structuredClone(active));
+      waiter.resolve(structuredClone(matched));
     }
   }
 
@@ -1008,46 +1186,63 @@ export class StageHub {
     blockUuid: string;
     pageName: string;
     journalDate: string;
+    graphId?: string;
   }): Promise<{ acknowledged: boolean; remaining: number }> {
     await this.ensureLoaded();
     this.lastPluginHeartbeatAt = Date.now();
     const idx = this.pendingCaptures.findIndex((c) => c.captureId === input.captureId);
+    const removed = idx >= 0 ? this.pendingCaptures.splice(idx, 1)[0] : undefined;
+    const isEvening = removed?.kind === "evening-note" || input.captureId.startsWith("evening:");
     const oldInboxId = `capture:${input.captureId}`;
     const newInboxId = `logseq-block:${input.blockUuid}`;
     this.captureToBlockMap.set(input.captureId, input.blockUuid);
 
-    // Carry over any offline user triage decisions seamlessly to the canonical Logseq block ID
-    if (this.consumedInboxIds.has(oldInboxId)) {
-      this.consumedInboxIds.add(newInboxId);
-    }
-    const oldOverride = this.trackOverrides.get(oldInboxId);
-    if (oldOverride && !this.trackOverrides.has(newInboxId)) {
-      this.trackOverrides.set(newInboxId, oldOverride);
-    }
-    const oldCarry = this.tomorrowCarryover.get(oldInboxId);
-    if (oldCarry && !this.tomorrowCarryover.has(newInboxId)) {
-      this.tomorrowCarryover.set(newInboxId, { ...oldCarry, inboxId: newInboxId });
-      this.tomorrowCarryover.delete(oldInboxId);
-    }
-    const oldHint = this.aiHints.get(oldInboxId);
-    if (oldHint && !this.aiHints.has(newInboxId)) {
-      this.aiHints.set(newInboxId, oldHint);
-    }
+    if (isEvening) {
+      const reqId = removed?.requestId ?? input.captureId.replace(/^evening:/u, "");
+      if (reqId) this.ackedEveningNoteIds.add(reqId);
+      const targetGraphId = input.graphId || removed?.graphId || this.activeGraph?.graphId;
+      if (targetGraphId && removed) {
+        const journalDate = input.journalDate || removed.journalDate;
+        const existing = this.todayJournalByGraph.get(targetGraphId);
+        const blocks = existing && existing.date === journalDate ? [...existing.blocks] : [];
+        if (!blocks.some((b) => b.blockUuid === input.blockUuid)) {
+          blocks.push({ blockUuid: input.blockUuid, text: removed.text, at: removed.createdAt });
+          this.todayJournalByGraph.set(targetGraphId, { date: journalDate, blocks });
+        }
+      }
+      await Promise.all([this.persistPendingCaptures(), this.persistInboxState(), this.persistReflectionState()]);
+    } else {
+      // Carry over any offline user triage decisions seamlessly to the canonical Logseq block ID
+      if (this.consumedInboxIds.has(oldInboxId)) {
+        this.consumedInboxIds.add(newInboxId);
+      }
+      const oldOverride = this.trackOverrides.get(oldInboxId);
+      if (oldOverride && !this.trackOverrides.has(newInboxId)) {
+        this.trackOverrides.set(newInboxId, oldOverride);
+      }
+      const oldCarry = this.tomorrowCarryover.get(oldInboxId);
+      if (oldCarry && !this.tomorrowCarryover.has(newInboxId)) {
+        this.tomorrowCarryover.set(newInboxId, { ...oldCarry, inboxId: newInboxId });
+        this.tomorrowCarryover.delete(oldInboxId);
+      }
+      const oldHint = this.aiHints.get(oldInboxId);
+      if (oldHint && !this.aiHints.has(newInboxId)) {
+        this.aiHints.set(newInboxId, oldHint);
+      }
 
-    const removed = idx >= 0 ? this.pendingCaptures.splice(idx, 1)[0] : undefined;
-    // Also proactively insert into local journalSignals cache so the stage reflects canonical block immediately
-    if (removed && this.journalSignals && !this.journalSignals.signals.some((s) => s.blockUuid === input.blockUuid)) {
-      this.journalSignals.signals.unshift({
-        blockUuid: input.blockUuid,
-        journalDate: input.journalDate || removed.journalDate,
-        pageName: input.pageName || removed.journalDate,
-        text: removed.formattedLine,
-        updatedAt: removed.createdAt,
-      });
-      await this.persistJournalSignals();
+      // Also proactively insert into local journalSignals cache so the stage reflects canonical block immediately
+      if (removed && this.journalSignals && !this.journalSignals.signals.some((s) => s.blockUuid === input.blockUuid)) {
+        this.journalSignals.signals.unshift({
+          blockUuid: input.blockUuid,
+          journalDate: input.journalDate || removed.journalDate,
+          pageName: input.pageName || removed.journalDate,
+          text: removed.formattedLine,
+          updatedAt: removed.createdAt,
+        });
+        await this.persistJournalSignals();
+      }
+      await Promise.all([this.persistPendingCaptures(), this.persistInboxState()]);
     }
-
-    await Promise.all([this.persistPendingCaptures(), this.persistInboxState()]);
 
     const ackWaiter = this.pendingCaptureAckWaiters.get(input.captureId);
     if (ackWaiter) {
@@ -1063,7 +1258,7 @@ export class StageHub {
     void this.broadcast();
     return {
       acknowledged: true,
-      remaining: this.pendingCaptures.filter((c) => !this.captureToBlockMap.has(c.captureId)).length,
+      remaining: this.filterPendingCapturesForGraph(input.graphId).length,
     };
   }
 
@@ -1666,6 +1861,14 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
               '<div style="display:flex;gap:5px"><button class="tcs-btn tcs-btn-sm" data-sa-week-day="' + esc(m.id) + '|morning">排今日上午</button><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-week-toggle="' + esc(m.id) + '">' + (m.state === "done" ? "重开" : "完成") + '</button></div></div>'
             ).join("")) +
             '</div></div>';
+        } else if (activeTab === "reflect") {
+          const rf = snap.reflection || { date: (snap.time && snap.time.today) || "", traces: [], ideas: [], journalAvailable: false };
+          stageHtml = '<div class="tcs-reflection"><header class="tcs-reflection-top"><h2 class="tcs-reflection-title">' + esc(rf.date) + ' · 安静回望室</h2><span class="tcs-reflection-meta-top">今日客观脚印 ' + (rf.traces ? rf.traces.length : 0) + ' 条</span></header>' +
+            '<div class="tcs-reflection-grid"><aside class="tcs-reflection-traces"><h3 class="tcs-rf-head">今天发生过</h3>' +
+            (rf.traces && rf.traces.length ? '<ul>' + rf.traces.map((tr) => '<li class="tcs-reflection-trace"><div class="tcs-reflection-meta"><span>' + esc(tr.label) + '</span></div><div>' + esc(tr.summary) + '</div></li>').join("") + '</ul>' : '<p class="tcs-rf-empty">今天还没有自动记下的脚印</p>') +
+            '</aside><section><h3 class="tcs-rf-head">正在养的想法</h3>' +
+            (rf.ideas && rf.ideas.length ? rf.ideas.map((id) => '<section class="tcs-reflection-idea"><h4>' + esc(id.title) + '</h4><ol>' + id.entries.map((en) => '<li><time>' + esc(en.date.slice(5)) + '</time>' + esc(en.text) + '</li>').join("") + '</ol></section>').join("") : '<p class="tcs-rf-empty">在 Logseq 打开回望室即可静心落笔并存进今天日记。</p>') +
+            '</section></div></div>';
         } else if (activeTab === "today" && snap.time) {
           const t = snap.time;
           const af = t.activeFocus;
@@ -1822,7 +2025,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         rootEl.innerHTML =
           '<div class="tcs-root" data-theme="' + theme + '">' +
           '<div class="tcs-bar"><div class="tcs-bar-left">' +
-          '<div class="tcs-tabs"><button class="tcs-tab ' + (activeTab === "season" ? "is-active" : "") + '" data-sa-tab="season">季节星区</button><button class="tcs-tab ' + (activeTab === "week" ? "is-active" : "") + '" data-sa-tab="week">本周容器</button><button class="tcs-tab ' + (activeTab === "today" ? "is-active" : "") + '" data-sa-tab="today">今日容器</button></div>' +
+          '<div class="tcs-tabs"><button class="tcs-tab ' + (activeTab === "season" ? "is-active" : "") + '" data-sa-tab="season">季节星区</button><button class="tcs-tab ' + (activeTab === "week" ? "is-active" : "") + '" data-sa-tab="week">本周容器</button><button class="tcs-tab ' + (activeTab === "today" ? "is-active" : "") + '" data-sa-tab="today">今日容器</button><button class="tcs-tab ' + (activeTab === "reflect" ? "is-active" : "") + '" data-sa-tab="reflect">回望室</button></div>' +
           (activeTab === "season" ? '<button class="tcs-btn" data-zoom-out ' + (snap.viewport.zoomLevel === 0 && !cold ? "disabled" : "") + '>拉远</button><span style="font-size:12px;font-weight:600">' + (area ? esc(area.name) + (proj ? " / " + esc(proj.title) : "") : "") + '</span>' : '') +
           '</div>' +
           '<div class="tcs-bar-right"><span class="tcs-standalone-status"><span class="tcs-dot" style="background:var(--tcs-success)"></span>SSE 实时共视</span>' +

@@ -9,6 +9,9 @@ import { QuietFocusCapsule } from "./features/stage/focus-capsule.ts";
 import { FocusAnchorController } from "./features/stage/focus-anchor.ts";
 import { FlowMode } from "./features/stage/flow-mode.ts";
 import { FreeNotesController } from "./features/stage/free-notes.ts";
+import { appendEveningNote, collectJournalFootprints } from "./features/stage/evening-journal.ts";
+import { readRecentJournalBlocks } from "./features/agent-workspace/journal-inbox.ts";
+import { graphIdentity } from "./graph-adapter.ts";
 import { LogseqContentAdapter } from "./features/content-writeback/logseq-adapter.ts";
 import { pluginRuntime } from "./plugin-runtime.ts";
 import { startTaskCenter, openTaskCenter } from "./features/task-center/controller.ts";
@@ -475,6 +478,27 @@ async function main(): Promise<void> {
     },
     onCloseSurface: () => {
       leaveFullscreenMainUI();
+    },
+    readLocalTodayJournal: async () => {
+      const graph = await logseq.App.getCurrentGraph();
+      if (!graph) return null;
+      const blocks = await readRecentJournalBlocks(() => undefined, 2);
+      const { date, blocks: traces } = collectJournalFootprints(blocks);
+      return { graphId: graphIdentity(graph), date, blocks: traces };
+    },
+    saveLocalEveningNote: async (input) => {
+      const graph = await logseq.App.getCurrentGraph();
+      if (!graph) throw new Error("未检测到当前图谱");
+      const graphId = graphIdentity(graph);
+      if (input.graphId && input.graphId !== graphId) throw new Error("当前图谱已切换");
+      const pages = (await logseq.Editor.getAllPages()) ?? [];
+      await appendEveningNote({
+        uuid: input.requestId,
+        text: input.text,
+        journalDate: input.date,
+        graphId,
+        pages,
+      });
     },
     notify: (message, status) => {
       void logseq.UI.showMsg(message, status ?? "success");
