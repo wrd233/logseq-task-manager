@@ -3,9 +3,10 @@ import { WorkCatalogView } from './features/agent-workspace/catalog-view.ts';
 import { ensureDshWork } from "./features/agent-workspace/dsh-work.ts";
 import { dshFormalTarget, setDshObjectEntry } from "./features/task-center/controller.ts";
 import { WorkspaceError, sameWorkScope, workKey, workRecord, type AgentWorkScope } from "@task-copilot/contracts";
-import type { StageWorkTarget } from "@task-copilot/stage-runtime";
+import type { ActiveFocusSession, StageWorkTarget } from "@task-copilot/stage-runtime";
 import { GlobalStageOverlay } from "./features/stage/overlay.ts";
 import { QuietFocusCapsule } from "./features/stage/focus-capsule.ts";
+import { FocusAnchorController } from "./features/stage/focus-anchor.ts";
 import { LogseqContentAdapter } from "./features/content-writeback/logseq-adapter.ts";
 import { pluginRuntime } from "./plugin-runtime.ts";
 import { startTaskCenter, openTaskCenter } from "./features/task-center/controller.ts";
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
   let workSearch: WorkCatalogView | null = null;
   let globalStage: GlobalStageOverlay | null = null;
   let focusCapsule: QuietFocusCapsule | null = null;
+  let focusAnchor: FocusAnchorController | null = null;
   let removeStageCommand: () => void = () => undefined;
   let disposed = false;
   const host = window as Window & {taskCopilotWorkbench?: unknown};
@@ -66,7 +68,7 @@ async function main(): Promise<void> {
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
-    focusCapsule?.dispose(); globalStage?.dispose(); removeStageCommand(); workSearch?.dispose(); removeCatalog(); setDshObjectEntry(null); materials?.setWorkChrome(null); agentWorkspace?.dispose(); stages?.dispose(); workspace.dispose(); content?.dispose(); work?.dispose(); materials?.dispose(); pluginRuntime.stop(); removeNavigation(); removeReadingEntries();
+    focusCapsule?.dispose(); focusAnchor?.dispose(); globalStage?.dispose(); removeStageCommand(); workSearch?.dispose(); removeCatalog(); setDshObjectEntry(null); materials?.setWorkChrome(null); agentWorkspace?.dispose(); stages?.dispose(); workspace.dispose(); content?.dispose(); work?.dispose(); materials?.dispose(); pluginRuntime.stop(); removeNavigation(); removeReadingEntries();
     if (host.taskCopilotWorkbench === publishedApi) delete host.taskCopilotWorkbench;
     await stopTasks?.();
   };
@@ -301,27 +303,15 @@ async function main(): Promise<void> {
     }
   };
 
-  const navigateFocusWork = async (session: { id: string; workRef?: { kind: string; rootUuid?: string; sourceKind?: string } | null; title: string }) => {
+  focusAnchor = new FocusAnchorController();
+  const navigateFocusWork = async (session: ActiveFocusSession): Promise<boolean> => {
     await enterFocusMode(session);
-    if (session.workRef?.kind !== "logseq" || !session.workRef.rootUuid) return;
+    if (session.workRef?.kind !== "logseq" || !session.workRef.rootUuid) return true;
     if (preFocusScene) preFocusScene.navigatedByFocus = true;
     try {
-      if (session.workRef.sourceKind === "page") {
-        logseq.App.pushState("page", { name: session.title });
-        return;
-      }
-      const blk = await logseq.Editor.getBlock(session.workRef.rootUuid);
-      const pageEntity = blk?.page?.id ? await logseq.Editor.getPage(blk.page.id) : null;
-      const pageName =
-        (pageEntity as { originalName?: string; name?: string } | null)?.originalName ??
-        (pageEntity as { name?: string } | null)?.name;
-      if (pageName) {
-        logseq.Editor.scrollToBlockInPage(pageName, session.workRef.rootUuid);
-      } else {
-        logseq.App.pushState("page", { name: session.workRef.rootUuid });
-      }
+      return await focusAnchor!.openFocusWork(session);
     } catch {
-      // Fallback gracefully if block cannot be navigated natively
+      return false;
     }
   };
   focusCapsule = new QuietFocusCapsule({
@@ -333,6 +323,7 @@ async function main(): Promise<void> {
       }
     },
     dispatch: async action => {
+      if (globalStage) return await globalStage.dispatchAction(action);
       const out = await agentWorkspace!.local.stageAction(action);
       return out.snapshot;
     },
@@ -340,7 +331,7 @@ async function main(): Promise<void> {
       if (!disposed) void globalStage?.open(currentAnchorKey()).catch(report);
     },
     onNavigateWork: async session => {
-      await navigateFocusWork(session);
+      return await navigateFocusWork(session);
     },
     onEnterFocusMode: async session => {
       await enterFocusMode(session);
@@ -351,6 +342,15 @@ async function main(): Promise<void> {
     onExitFocusMode: async () => {
       await restorePreFocusScene();
     },
+    onCaptureAnchor: () => focusAnchor!.captureAnchorWithFallback(),
+    onReturnToAnchor: async anchor => {
+      await focusAnchor!.returnToAnchor(anchor, true);
+    },
+    onSaveStop: async (session, stopNote, anchor) => {
+      await focusAnchor!.saveControlledStopBlock(session, stopNote, anchor);
+    },
+    onReadAnchorDraft: (uuid, session) => focusAnchor!.readAnchorDraft(uuid, session),
+    isComposing: () => focusAnchor!.isComposing,
     notify: (message, status) => {
       void logseq.UI.showMsg(message, status ?? "success");
     },
@@ -379,6 +379,10 @@ async function main(): Promise<void> {
     await agentWorkspace!.local.openWork(scope, "continue", false, undefined, "dsh");
   };
   const openStageTargetInLogseq = async (target: StageWorkTarget): Promise<void> => {
+    if (target.lastBlockUuid && focusAnchor) {
+      const opened = await focusAnchor.openTarget(target).catch(() => false);
+      if (opened) return;
+    }
     if (!work) return;
     if (target.workRef.kind === "logseq") {
       if (target.workRef.sourceKind === "page") await work.openPage(target.title);

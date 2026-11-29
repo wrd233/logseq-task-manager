@@ -109,7 +109,7 @@ export class GlobalStageOverlay {
     return snap;
   }
 
-  private async dispatchAction(action: StageUserAction): Promise<StageSnapshot> {
+  async dispatchAction(action: StageUserAction): Promise<StageSnapshot> {
     this.inFlightDispatches += 1;
     try {
       if (!this.usingLocal && this.port.remote) {

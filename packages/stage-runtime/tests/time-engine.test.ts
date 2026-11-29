@@ -181,3 +181,46 @@ test("TimeEngine handles 3 semantic slots, gentle friction, carryover tray (>=3 
   assert.equal(reparsed.focusHistory.length, 1);
   assert.equal(reparsed.weekMoves.length, engine.getRegistry().weekMoves.length);
 });
+
+test("TimeEngine persists stopNote and lastBlockUuid across pause, registry roundtrip, finish, and next focus entry", () => {
+  const engine = new TimeEngine(undefined, TODAY_MS);
+  const workRef = { kind: "logseq" as const, graphId: "g-1", rootUuid: "blk-root-1", sourceKind: "block" as const };
+  const move = engine.addWeekMove({ title: "补齐异常回滚验收", workRef }, TODAY_MS);
+  const placed = engine.placeDayItem({ title: "补齐异常回滚验收", slotId: "morning", weekMoveId: move.id }, TODAY_MS);
+
+  const started = engine.startFocus({ dayItemId: placed.item.id, focusRole: "main" }, TODAY_MS);
+  // Stale sessionId must not pause the active session
+  assert.equal(engine.pauseFocus({ sessionId: "wrong-id", stopNote: "忽略" }, TODAY_MS + 60_000), null);
+
+  const paused = engine.pauseFocus(
+    {
+      sessionId: started.session.id,
+      stopNote: "已核对空字段分支，下一步测网络中断",
+      lastBlockUuid: "blk-line-42",
+    },
+    TODAY_MS + 12 * 60_000,
+  );
+  assert.ok(paused);
+  assert.equal(paused.status, "paused");
+  assert.equal(paused.stopNote, "已核对空字段分支，下一步测网络中断");
+  assert.equal(paused.lastBlockUuid, "blk-line-42");
+
+  // Roundtrip through parseTimeRegistry preserves activeFocus stopNote/lastBlockUuid and item anchors
+  const restored = new TimeEngine(parseTimeRegistry(JSON.parse(JSON.stringify(engine.getRegistry())), TODAY_MS), TODAY_MS);
+  const restoredSnap = restored.buildSnapshot(TODAY_MS + 13 * 60_000);
+  assert.equal(restoredSnap.activeFocus?.stopNote, "已核对空字段分支，下一步测网络中断");
+  assert.equal(restoredSnap.activeFocus?.lastBlockUuid, "blk-line-42");
+  assert.equal(restoredSnap.todaySlots[0]!.items[0]!.lastBlockUuid, "blk-line-42");
+  assert.equal(restoredSnap.weekMoves[0]!.lastBlockUuid, "blk-line-42");
+
+  // Finishing without passing stopNote inherits the paused stopNote & lastBlockUuid
+  const finished = restored.finishFocus({ sessionId: started.session.id }, TODAY_MS + 15 * 60_000);
+  assert.ok(finished);
+  assert.equal(finished.stopNote, "已核对空字段分支，下一步测网络中断");
+  assert.equal(finished.lastBlockUuid, "blk-line-42");
+  assert.deepEqual(finished.workRef, workRef);
+
+  // Starting a fresh focus session on the same dayItem automatically inherits lastBlockUuid
+  const restarted = restored.startFocus({ dayItemId: placed.item.id }, TODAY_MS + 20 * 60_000);
+  assert.equal(restarted.session.lastBlockUuid, "blk-line-42");
+});

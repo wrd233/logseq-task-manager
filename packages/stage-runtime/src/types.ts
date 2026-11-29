@@ -258,6 +258,8 @@ export interface StageWorkTarget {
   workRef: WorkRef;
   workKey?: string;
   title: string;
+  pageTitle?: string;
+  lastBlockUuid?: string;
   directory?: string;
 }
 

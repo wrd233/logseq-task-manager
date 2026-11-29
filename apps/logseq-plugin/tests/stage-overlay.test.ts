@@ -4,7 +4,12 @@ import { Window } from "happy-dom";
 import { workKey, type CatalogSnapshot } from "@task-copilot/contracts";
 import { StageEngine, TimeEngine, mountSharedStageView, parseTimeRegistry, stageRenderSignature, type StageSnapshot } from "@task-copilot/stage-runtime";
 import { GlobalStageOverlay } from "../src/features/stage/overlay.ts";
-import { QuietFocusCapsule, formatFocusStatusLine } from "../src/features/stage/focus-capsule.ts";
+import { QuietFocusCapsule, formatFocusStatusLine, elapsedFocusMinutes } from "../src/features/stage/focus-capsule.ts";
+import {
+  captureEditingAnchorFromDoc,
+  jumpToBlockWithBeacon,
+  parseControlledStopBlock,
+} from "../src/features/stage/focus-anchor.ts";
 
 function installDom() {
   const win = new Window({ url: "http://localhost/" });
@@ -258,59 +263,74 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
     const capsuleEl = document.querySelector<HTMLElement>(".tcs-lsq-focus-bar");
     assert.ok(capsuleEl, "QuietFocusCapsule should mount when focus is active");
     assert.doesNotMatch(capsuleEl.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
-    assert.match(capsuleEl.textContent ?? "", /上午 · .*完成核心告警降噪闭环 · 已进行 \d+m/);
+    assert.doesNotMatch(capsuleEl.textContent ?? "", /已进行 \d+m/, "Running focus ribbon hides constant ticking minutes");
+    assert.ok(capsuleEl.querySelector("[data-fc-paragraph]"), "Running focus ribbon exposes 逐段聚焦 toggle slot");
+    assert.ok(capsuleEl.querySelector("[data-fc-breathe]"), "Running focus ribbon exposes 抬头换气");
+    assert.ok(capsuleEl.querySelector("[data-fc-pause]"), "Running focus ribbon exposes 暂停");
+    assert.ok(capsuleEl.querySelector("[data-fc-zoom]"), "Running focus ribbon exposes 日程");
 
-    // Verify titlebar clickability CSS (-webkit-app-region: no-drag) and Zen focus mode activation
+    // Verify titlebar clickability CSS (-webkit-app-region: no-drag), no transform containing-block bug, and Zen mode
     const capsuleStyleText = document.getElementById("tcs-lsq-focus-style")?.textContent ?? "";
     assert.match(capsuleStyleText, /-webkit-app-region:\s*no-drag/);
     assert.match(capsuleStyleText, /pointer-events:\s*auto/);
+    assert.doesNotMatch(capsuleStyleText, /translateX\(-50%\)/, "Parent bar must not use transform: translateX(-50%)");
+    assert.match(capsuleStyleText, /right:\s*28px;\s*bottom:\s*68px;/, "10-Second Slip must dock cleanly at bottom-right");
     assert.equal(document.body.classList.contains("tc-focus-zen"), true, "Zen class should activate on running focus");
     assert.ok(lifecycleEvents.includes("enter:完成核心告警降噪闭环"));
 
-    // Toggle 静心 off and back on without stopping focus
-    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-zen]")!.click();
-    assert.equal(document.body.classList.contains("tc-focus-zen"), false);
-    assert.ok(lifecycleEvents.includes("zen:false"));
-    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-zen]")!.click();
-    assert.equal(document.body.classList.contains("tc-focus-zen"), true);
-    assert.ok(lifecycleEvents.includes("zen:true"));
+    // Open 抬头换气 10-Second Slip -> quietly shows elapsed focus minutes and returns to anchor
+    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-breathe]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const breatheSlip = document.querySelector<HTMLElement>(".tcs-lsq-focus-slip");
+    assert.ok(breatheSlip, "抬头换气 slip should open at bottom-right");
+    assert.match(breatheSlip.textContent ?? "", /已专注 \d+ 分钟/);
+    breatheSlip.querySelector<HTMLButtonElement>("[data-fc-return]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(document.querySelector(".tcs-lsq-focus-slip"), null);
 
-    // Pause lifts Zen dimming cleanly; resume restores it
+    // Open 暂停 · 留一句停点 slip -> Enter/submit pauses session with stopNote and lifts Zen dimming
     capsuleEl.querySelector<HTMLButtonElement>("[data-fc-pause]")!.click();
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(document.body.classList.contains("tc-focus-zen"), false);
-    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-pause]")!.click();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(document.body.classList.contains("tc-focus-zen"), true);
-
-    // Verify exact 28m count-up formatting helper
-    const sampleLine = formatFocusStatusLine(
-      {
-        id: "f-1",
-        title: "架构梳理",
-        slotId: "morning",
-        roleLabel: "主线",
-        date: "2026-11-21",
-        status: "running",
-        startedAt: 0,
-        resumedAt: 1000,
-        accumulatedSeconds: 28 * 60,
-      },
-      1000,
-    );
-    assert.equal(sampleLine, "上午 · 主线：架构梳理 · 已进行 28m");
-
-    // 4. Zoom-out button on capsule opens Stage
-    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-zoom]")!.click();
-    assert.equal(openedStageCount, 1);
-
-    // 5. Finish focus with stop note removes capsule, lifts Zen class, restores scene, and records stopNote
-    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-finish-open]")!.click();
     const stopInput = document.querySelector<HTMLInputElement>("[data-fc-stop-input]")!;
     assert.ok(stopInput);
     stopInput.value = "已写完核心验证，明日继续收尾";
-    const finishForm = document.querySelector<HTMLFormElement>("[data-fc-finish-form]")!;
-    finishForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    const pauseForm = document.querySelector<HTMLFormElement>("[data-fc-pause-form]")!;
+    pauseForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(document.body.classList.contains("tc-focus-zen"), false, "Pause lifts Zen dimming cleanly");
+    assert.equal(timeEngine.buildSnapshot().activeFocus?.status, "paused");
+    assert.equal(timeEngine.buildSnapshot().activeFocus?.stopNote, "已写完核心验证，明日继续收尾");
+
+    // Resume restores Zen dimming cleanly
+    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-resume]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(document.body.classList.contains("tc-focus-zen"), true);
+
+    // Verify exact 28m count-up formatting helpers
+    const sampleSession = {
+      id: "f-1",
+      title: "架构梳理",
+      slotId: "morning" as const,
+      roleLabel: "主线",
+      date: "2026-11-21",
+      status: "running" as const,
+      startedAt: 0,
+      resumedAt: 1000,
+      accumulatedSeconds: 28 * 60,
+    };
+    assert.equal(elapsedFocusMinutes(sampleSession, 1000), 28);
+    assert.equal(formatFocusStatusLine(sampleSession, 1000), "上午 · 主线：架构梳理 · 已进行 28m");
+
+    // 4. 日程 button on capsule opens Stage
+    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-zoom]")!.click();
+    assert.equal(openedStageCount, 1);
+
+    // 5. Pause via 先走 -> click 结束专注 removes capsule, lifts Zen class, restores scene, and keeps stopNote
+    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-pause]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    document.querySelector<HTMLButtonElement>("[data-fc-leave]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    capsuleEl.querySelector<HTMLButtonElement>("[data-fc-finish]")!.click();
     await new Promise((r) => setTimeout(r, 30));
 
     assert.equal(document.querySelector(".tcs-lsq-focus-bar"), null);
@@ -700,6 +720,173 @@ test("Slice 1 paper schedule syncs host dark theme, stabilizes render signature,
     mountHost.remove();
   } finally {
     delete document.documentElement.dataset.wbTheme;
+    restore();
+  }
+});
+
+test("Phase 2 focus slip supports sweep check-off, controlled stop callback, dashed draft, and block beacon re-anchoring", async () => {
+  const restore = installDom();
+  const now = Date.now();
+  const gId = "graph:/phase2";
+  const catalog: CatalogSnapshot = {
+    schemaVersion: 1,
+    graphId: gId,
+    graphName: "Phase2",
+    refreshedAt: now,
+    works: [
+      {
+        workRef: { kind: "logseq", graphId: gId, rootUuid: "blk-work-9", sourceKind: "block" },
+        title: "排查回调超时与重连",
+        objectType: "Project",
+        location: "Phase2 / 排查回调超时与重连",
+        updatedAt: now - 1000,
+        lifecycleState: "active",
+      },
+    ],
+  };
+
+  const engine = new StageEngine();
+  const timeEngine = new TimeEngine();
+  let inboxItems = [
+    {
+      id: "sw-1",
+      text: "回一下测试群权限消息",
+      status: "open" as const,
+      createdAt: now - 60_000,
+      updatedAt: now - 60_000,
+      sourceType: "ios-shortcut" as const,
+      sourceLabel: "iPhone 随口记",
+    },
+  ];
+  const buildSnap = () =>
+    engine.buildSnapshot([catalog], inboxItems, now, undefined, undefined, timeEngine.buildSnapshot(now));
+
+  const savedStops: Array<{ note: string; anchor?: string }> = [];
+  const returnedAnchors: string[] = [];
+  const editedUuids: string[] = [];
+
+  try {
+    // 1. Test parseControlledStopBlock + captureEditingAnchorFromDoc + jumpToBlockWithBeacon (with IME guard)
+    const parsedStop = parseControlledStopBlock({
+      uuid: "stop-blk-1",
+      content: "上次停点 · 先补空字段回滚\ntc-stop-anchor:: blk-line-7",
+    });
+    assert.deepEqual(parsedStop, {
+      uuid: "stop-blk-1",
+      text: "先补空字段回滚",
+      anchor: "blk-line-7",
+    });
+
+    const blockWrap = document.createElement("div");
+    blockWrap.className = "ls-block";
+    blockWrap.setAttribute("blockid", "blk-line-7");
+    blockWrap.innerHTML = `<div class="editor-wrapper"><textarea>正在写回滚校验逻辑</textarea></div>`;
+    document.body.appendChild(blockWrap);
+    const editorTa = blockWrap.querySelector<HTMLTextAreaElement>("textarea")!;
+    editorTa.focus();
+    editorTa.setSelectionRange(4, 4);
+    const captured = captureEditingAnchorFromDoc(document);
+    assert.equal(captured?.uuid, "blk-line-7");
+    assert.equal(captured?.start, 4);
+
+    // IME composing blocks jump safely
+    const blockedByIme = await jumpToBlockWithBeacon(
+      document,
+      { uuid: "blk-line-7", start: 4 },
+      async (a) => { editedUuids.push(a.uuid); },
+      { isComposing: () => true, maxWaitMs: 60, stepMs: 10 },
+    );
+    assert.equal(blockedByIme, false);
+    assert.equal(editedUuids.length, 0);
+
+    // Late-mounted block found within <= 600ms poll triggers editBlock + .tc-beacon
+    setTimeout(() => {
+      const late = document.createElement("div");
+      late.className = "ls-block";
+      late.setAttribute("blockid", "blk-late-88");
+      document.body.appendChild(late);
+    }, 30);
+    const jumped = await jumpToBlockWithBeacon(
+      document,
+      { uuid: "blk-late-88" },
+      async (a) => { editedUuids.push(a.uuid); },
+      { maxWaitMs: 400, stepMs: 15 },
+    );
+    assert.equal(jumped, true);
+    assert.deepEqual(editedUuids, ["blk-late-88"]);
+    assert.equal(
+      document.querySelector('.ls-block[blockid="blk-late-88"]')?.classList.contains("tc-beacon"),
+      true,
+      "Target block should receive soft 1.5s .tc-beacon class",
+    );
+
+    // 2. Test QuietFocusCapsule idle = zero DOM, active = breathe sweep + pause stop + leave draft
+    const capsule = new QuietFocusCapsule({
+      fetchSnapshot: async () => buildSnap(),
+      dispatch: async (action) => {
+        if (action.type === "time") {
+          timeEngine.applyAction(action.action, now);
+          engine.touchVersion();
+        } else if (action.type === "sweep-complete") {
+          inboxItems = inboxItems.filter((i) => i.id !== action.inboxId);
+          engine.touchVersion();
+        }
+        return buildSnap();
+      },
+      onOpenStage: () => undefined,
+      onNavigateWork: async () => true,
+      onCaptureAnchor: () => ({ uuid: "blk-line-7", start: 4 }),
+      onReturnToAnchor: (anchor) => {
+        if (anchor?.uuid) returnedAnchors.push(anchor.uuid);
+      },
+      onSaveStop: (_session, stopNote, anchor) => {
+        savedStops.push({ note: stopNote, ...(anchor?.uuid ? { anchor: anchor.uuid } : {}) });
+      },
+      onReadAnchorDraft: async () => "正在写回滚校验逻辑",
+      notify: () => undefined,
+    });
+
+    // No active focus -> zero DOM injected on ordinary Logseq pages
+    capsule.syncFromSnapshot(buildSnap());
+    assert.equal(document.querySelector(".tcs-lsq-focus-bar"), null);
+
+    // Start focus -> open 抬头换气 -> 1-click 划掉 sweep -> 回到刚写的那行
+    timeEngine.startFocus({ title: "排查回调超时与重连", slotId: "morning", workRef: catalog.works[0]!.workRef }, now);
+    engine.touchVersion();
+    capsule.syncFromSnapshot(buildSnap());
+
+    document.querySelector<HTMLButtonElement>("[data-fc-breathe]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const sweepBtn = document.querySelector<HTMLButtonElement>('[data-fc-sweep-done="sw-1"]')!;
+    assert.ok(sweepBtn, "抬头换气 should list open sweep item with 1-click check-off");
+    sweepBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(inboxItems.length, 0);
+
+    document.querySelector<HTMLButtonElement>("[data-fc-return]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(returnedAnchors, ["blk-line-7"]);
+
+    // Click 暂停 -> click 先走 -> pauses immediately and loads 1px dashed draft for 补记停点
+    document.querySelector<HTMLButtonElement>("[data-fc-pause]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    document.querySelector<HTMLButtonElement>("[data-fc-leave]")!.click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(timeEngine.buildSnapshot(now).activeFocus?.status, "paused");
+
+    // Reopen 补记停点 -> click dashed draft -> submit saves stopNote to TimeHub + controlled stop block
+    document.querySelector<HTMLButtonElement>("[data-fc-pause]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const draftBtn = document.querySelector<HTMLButtonElement>("[data-fc-use-draft]")!;
+    assert.ok(draftBtn, "After 先走, dashed draft button should be offered");
+    draftBtn.click();
+    const pauseForm = document.querySelector<HTMLFormElement>("[data-fc-pause-form]")!;
+    pauseForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(savedStops, [{ note: "正在写回滚校验逻辑", anchor: "blk-line-7" }]);
+
+    capsule.dispose();
+  } finally {
     restore();
   }
 });

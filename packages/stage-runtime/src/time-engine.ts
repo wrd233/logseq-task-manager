@@ -101,6 +101,7 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
       const createdAt = typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt) ? rec.createdAt : now;
       const updatedAt = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : createdAt;
       const lastStopNote = cleanText(rec.lastStopNote, 240);
+      const lastBlockUuid = cleanText(rec.lastBlockUuid, 128);
       const sourceAdvancementId = cleanText(rec.sourceAdvancementId, 128);
       const sourceInboxId = cleanText(rec.sourceInboxId, 128);
       const workRef = safeWorkRef(rec.workRef);
@@ -116,6 +117,7 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
         state,
         actualMinutes: typeof rec.actualMinutes === "number" && Number.isFinite(rec.actualMinutes) ? Math.max(0, Math.round(rec.actualMinutes)) : 0,
         ...(lastStopNote ? { lastStopNote } : {}),
+        ...(lastBlockUuid ? { lastBlockUuid } : {}),
         createdAt,
         updatedAt,
       });
@@ -136,6 +138,7 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
       const createdAt = typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt) ? rec.createdAt : now;
       const updatedAt = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : createdAt;
       const lastStopNote = cleanText(rec.lastStopNote, 240);
+      const lastBlockUuid = cleanText(rec.lastBlockUuid, 128);
       const lastCarryoverDate = validDate(rec.lastCarryoverDate) ? rec.lastCarryoverDate : undefined;
       const workRef = safeWorkRef(rec.workRef);
       let calendarShield: CalendarShieldInfo | undefined;
@@ -168,6 +171,7 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
         carryoverCount: typeof rec.carryoverCount === "number" && Number.isFinite(rec.carryoverCount) ? Math.max(0, Math.floor(rec.carryoverCount)) : 0,
         ...(lastCarryoverDate ? { lastCarryoverDate } : {}),
         ...(lastStopNote ? { lastStopNote } : {}),
+        ...(lastBlockUuid ? { lastBlockUuid } : {}),
         ...(calendarShield ? { calendarShield } : {}),
         createdAt,
         updatedAt,
@@ -186,6 +190,8 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
       const startedAt = typeof af.startedAt === "number" && Number.isFinite(af.startedAt) ? af.startedAt : now;
       const resumedAt = typeof af.resumedAt === "number" && Number.isFinite(af.resumedAt) ? af.resumedAt : startedAt;
       const workRef = safeWorkRef(af.workRef);
+      const stopNote = cleanText(af.stopNote, 240);
+      const lastBlockUuid = cleanText(af.lastBlockUuid, 128);
       activeFocus = {
         id,
         title,
@@ -203,6 +209,8 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
         ...(typeof af.pausedAt === "number" && Number.isFinite(af.pausedAt) ? { pausedAt: af.pausedAt } : {}),
         accumulatedSeconds: typeof af.accumulatedSeconds === "number" && Number.isFinite(af.accumulatedSeconds) ? Math.max(0, Math.floor(af.accumulatedSeconds)) : 0,
         ...(typeof af.pendingNavigationAt === "number" && Number.isFinite(af.pendingNavigationAt) ? { pendingNavigationAt: af.pendingNavigationAt } : {}),
+        ...(stopNote ? { stopNote } : {}),
+        ...(lastBlockUuid ? { lastBlockUuid } : {}),
       };
     }
   }
@@ -220,6 +228,8 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
       const startedAt = typeof rec.startedAt === "number" && Number.isFinite(rec.startedAt) ? rec.startedAt : now;
       const endedAt = typeof rec.endedAt === "number" && Number.isFinite(rec.endedAt) ? rec.endedAt : startedAt;
       const stopNote = cleanText(rec.stopNote, 240);
+      const lastBlockUuid = cleanText(rec.lastBlockUuid, 128);
+      const workRef = safeWorkRef(rec.workRef);
       const footprintEventId = cleanText(rec.footprintEventId, 200);
       focusHistory.push({
         id,
@@ -235,6 +245,8 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
         endedAt,
         durationMinutes: typeof rec.durationMinutes === "number" && Number.isFinite(rec.durationMinutes) ? Math.max(0, Math.round(rec.durationMinutes)) : 0,
         ...(stopNote ? { stopNote } : {}),
+        ...(lastBlockUuid ? { lastBlockUuid } : {}),
+        ...(workRef ? { workRef } : {}),
         ...(footprintEventId ? { footprintEventId } : {}),
       });
     }
@@ -603,6 +615,7 @@ export class TimeEngine {
       projectWorkKey?: string | null;
       workRef?: WorkRef | null;
       focusRole?: StageFocusRole;
+      lastBlockUuid?: string;
     },
     now = Date.now(),
   ): { session: ActiveFocusSession; autoFinished?: CompletedFocusRecord } {
@@ -626,6 +639,7 @@ export class TimeEngine {
     const workRef = input.workRef ?? dayItem?.workRef ?? weekMove?.workRef ?? null;
     const projectWorkKey = input.projectWorkKey ?? dayItem?.projectWorkKey ?? weekMove?.projectWorkKey ?? null;
     const areaId = input.areaId ?? dayItem?.areaId ?? weekMove?.areaId ?? null;
+    const lastBlockUuid = cleanText(input.lastBlockUuid ?? dayItem?.lastBlockUuid ?? weekMove?.lastBlockUuid, 128);
 
     const session: ActiveFocusSession = {
       id: makeId("focus", this.seq++, now),
@@ -643,6 +657,7 @@ export class TimeEngine {
       resumedAt: now,
       accumulatedSeconds: 0,
       ...(workRef || projectWorkKey ? { pendingNavigationAt: now } : {}),
+      ...(lastBlockUuid ? { lastBlockUuid } : {}),
     };
 
     this.registry.activeFocus = session;
@@ -654,13 +669,44 @@ export class TimeEngine {
     };
   }
 
-  pauseFocus(now = Date.now()): ActiveFocusSession | null {
+  pauseFocus(
+    nowOrInput: number | { stopNote?: string; lastBlockUuid?: string; sessionId?: string } = Date.now(),
+    maybeNow?: number,
+  ): ActiveFocusSession | null {
     const active = this.registry.activeFocus;
-    if (!active || active.status === "paused") return active ? structuredClone(active) : null;
-    const deltaSec = Math.max(0, Math.floor((now - active.resumedAt) / 1000));
-    active.accumulatedSeconds += deltaSec;
-    active.status = "paused";
-    active.pausedAt = now;
+    if (!active) return null;
+    const input = typeof nowOrInput === "number" ? {} : nowOrInput;
+    const now = typeof nowOrInput === "number" ? nowOrInput : (maybeNow ?? Date.now());
+    if (input.sessionId && active.id !== input.sessionId) return null;
+    const stopNote = cleanText(input.stopNote, 240);
+    const lastBlockUuid = cleanText(input.lastBlockUuid, 128);
+    if (active.status === "paused" && !stopNote && !lastBlockUuid) {
+      return structuredClone(active);
+    }
+    if (active.status === "running") {
+      const deltaSec = Math.max(0, Math.floor((now - active.resumedAt) / 1000));
+      active.accumulatedSeconds += deltaSec;
+      active.status = "paused";
+      active.pausedAt = now;
+    }
+    if (stopNote) active.stopNote = stopNote;
+    if (lastBlockUuid) active.lastBlockUuid = lastBlockUuid;
+    if (active.dayItemId && (stopNote || lastBlockUuid)) {
+      const dayItem = this.registry.dayItems.find((i) => i.id === active.dayItemId);
+      if (dayItem) {
+        if (stopNote) dayItem.lastStopNote = stopNote;
+        if (lastBlockUuid) dayItem.lastBlockUuid = lastBlockUuid;
+        dayItem.updatedAt = now;
+      }
+    }
+    if (active.weekMoveId && (stopNote || lastBlockUuid)) {
+      const move = this.registry.weekMoves.find((m) => m.id === active.weekMoveId);
+      if (move) {
+        if (stopNote) move.lastStopNote = stopNote;
+        if (lastBlockUuid) move.lastBlockUuid = lastBlockUuid;
+        move.updatedAt = now;
+      }
+    }
     this.registry.updatedAt = now;
     return structuredClone(active);
   }
@@ -675,23 +721,26 @@ export class TimeEngine {
     return structuredClone(active);
   }
 
-  ackFocusNavigation(): boolean {
+  ackFocusNavigation(sessionId?: string): boolean {
     const active = this.registry.activeFocus;
     if (!active || active.pendingNavigationAt === undefined) return false;
+    if (sessionId && active.id !== sessionId) return false;
     delete active.pendingNavigationAt;
     return true;
   }
 
   finishFocus(
-    input: { stopNote?: string; markDayItemDone?: boolean },
+    input: { stopNote?: string; lastBlockUuid?: string; sessionId?: string; markDayItemDone?: boolean },
     now = Date.now(),
   ): CompletedFocusRecord | null {
     const active = this.registry.activeFocus;
     if (!active) return null;
+    if (input.sessionId && active.id !== input.sessionId) return null;
     const runningSec = active.status === "running" ? Math.max(0, Math.floor((now - active.resumedAt) / 1000)) : 0;
     const totalSeconds = active.accumulatedSeconds + runningSec;
     const durationMinutes = totalSeconds >= 30 ? Math.max(1, Math.round(totalSeconds / 60)) : 0;
-    const stopNote = cleanText(input.stopNote, 240);
+    const stopNote = cleanText(input.stopNote, 240) ?? active.stopNote;
+    const lastBlockUuid = cleanText(input.lastBlockUuid, 128) ?? active.lastBlockUuid;
 
     const record: CompletedFocusRecord = {
       id: makeId("flog", this.seq++, now),
@@ -707,6 +756,8 @@ export class TimeEngine {
       endedAt: Math.max(now, active.startedAt),
       durationMinutes,
       ...(stopNote ? { stopNote } : {}),
+      ...(lastBlockUuid ? { lastBlockUuid } : {}),
+      ...(active.workRef ? { workRef: active.workRef } : {}),
     };
 
     if (active.dayItemId) {
@@ -714,6 +765,7 @@ export class TimeEngine {
       if (dayItem) {
         dayItem.actualMinutes += durationMinutes;
         if (stopNote) dayItem.lastStopNote = stopNote;
+        if (lastBlockUuid) dayItem.lastBlockUuid = lastBlockUuid;
         if (input.markDayItemDone) dayItem.state = "done";
         dayItem.updatedAt = now;
       }
@@ -723,6 +775,7 @@ export class TimeEngine {
       if (move) {
         move.actualMinutes += durationMinutes;
         if (stopNote) move.lastStopNote = stopNote;
+        if (lastBlockUuid) move.lastBlockUuid = lastBlockUuid;
         move.updatedAt = now;
       }
     }
@@ -1004,13 +1057,25 @@ export class TimeEngine {
         };
       }
       case "pause-focus":
-        return { mutatedRegistry: this.pauseFocus(now) !== null };
+        return {
+          mutatedRegistry:
+            this.pauseFocus(
+              {
+                ...(action.stopNote !== undefined ? { stopNote: action.stopNote } : {}),
+                ...(action.lastBlockUuid !== undefined ? { lastBlockUuid: action.lastBlockUuid } : {}),
+                ...(action.sessionId !== undefined ? { sessionId: action.sessionId } : {}),
+              },
+              now,
+            ) !== null,
+        };
       case "resume-focus":
         return { mutatedRegistry: this.resumeFocus(now) !== null };
       case "finish-focus": {
         const finished = this.finishFocus(
           {
             ...(action.stopNote !== undefined ? { stopNote: action.stopNote } : {}),
+            ...(action.lastBlockUuid !== undefined ? { lastBlockUuid: action.lastBlockUuid } : {}),
+            ...(action.sessionId !== undefined ? { sessionId: action.sessionId } : {}),
             ...(action.markDayItemDone !== undefined ? { markDayItemDone: action.markDayItemDone } : {}),
           },
           now,
@@ -1018,7 +1083,7 @@ export class TimeEngine {
         return { mutatedRegistry: finished !== null, ...(finished ? { finishedFocus: finished } : {}) };
       }
       case "ack-focus-navigation":
-        return { mutatedRegistry: this.ackFocusNavigation() };
+        return { mutatedRegistry: this.ackFocusNavigation(action.sessionId) };
       case "set-footprint-calendar":
         this.setFootprintCalendar(action.enabled, action.calendarName, now);
         return { mutatedRegistry: true };
