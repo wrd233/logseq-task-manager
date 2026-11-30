@@ -76,6 +76,7 @@ export class WorkCatalogView {
   async open(): Promise<void> {
     if(await logseq.Editor.checkEditing()){await logseq.Editor.exitEditingMode?.(false).catch(()=>undefined);}
     if (!await this.panel.open()) return;
+    this.notes.requestRefresh?.();
     if (!this.catalog) this.status.textContent="正在查找笔记…";
     await this.load();
     if (!this.panel.visible) return;

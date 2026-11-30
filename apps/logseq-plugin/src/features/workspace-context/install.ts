@@ -2,7 +2,7 @@ import { logseqSourceReader } from "../../workspace/logseq-source.ts";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { currentGraphIsDb, ensurePersistentSourceIdentity } from "../../source-identity.ts";
 import { desktopBridge, desktopFiles } from "../../host/desktop-files.ts";
-import { button, element, FeaturePanel } from "../../host/panel-host.ts";
+import { button, element, FeaturePanel, hostDocument } from "../../host/panel-host.ts";
 import { panels } from "../../workspace/context.ts";
 import { MaterialDirectories, type MaterialBindingCommands } from "../../workspace/material-context.ts";
 import { WorkspaceRegistry, type BindRequest } from "../../workspace/registry.ts";
@@ -77,7 +77,12 @@ export function installWorkspaceContext(readMaterial: (id: string) => Promise<un
     uiEpoch++; service.invalidate(); pending.clear(); if (timer) clearTimeout(timer); timer = null;
     void panel.close(); void restore().catch(report);
   }));
-  const poll = setInterval(() => { if (!disposed) schedule(service.registeredScopes()); }, 5000);
+  const poll = setInterval(() => {
+    if (disposed) return;
+    const doc = hostDocument() ?? (typeof document !== "undefined" ? document : null);
+    if (doc?.visibilityState === "hidden") return;
+    schedule(service.registeredScopes());
+  }, 60_000);
   void restore().catch(report);
   const activeScope = async (target?: string|SourceScope): Promise<SourceScope> => {
     if(target&&typeof target!=="string"){

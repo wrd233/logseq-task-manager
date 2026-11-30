@@ -92,3 +92,39 @@ test("switch before the quiet window cannot relabel an old event as the new Grap
   await new Promise(resolve=>setTimeout(resolve,20));stop();
   assert.equal(observations.length,0);
 });
+
+test("zero anchors for current Graph short-circuits with zero getBlockContext/getPageBlocksTree IPC and caches anchor index", async () => {
+  let listAnchorCalls = 0;
+  let getBlockContextCalls = 0;
+  let getPageBlocksTreeCalls = 0;
+  const fixture = fakeHost();
+  const host = {
+    ...fixture.host,
+    getBlockContext: async () => { getBlockContextCalls++; return { pageName: "日常笔记", content: "正文" }; },
+    getPageBlocksTree: async () => { getPageBlocksTreeCalls++; return []; },
+  };
+  const stop = startSourceChangeObserver(host, {
+    quietMs: 5,
+    anchorCacheTtlMs: 15_000,
+    scope: () => ({ graphId: "plain-graph:/tmp/plain", generation: 1 }),
+    isCurrent: () => true,
+    client: async () => ({
+      listObjectAnchorIndex: async () => {
+        listAnchorCalls++;
+        return { objects: [] };
+      },
+      recordSourceChange: async () => { throw new Error("must not record when anchors are empty"); },
+    } as unknown as KernelClient),
+  });
+  try {
+    fixture.emit([{ uuid: "plain-1", content: "第一句日常编辑" }]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.emit([{ uuid: "plain-2", content: "第二句日常编辑" }]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(getBlockContextCalls, 0, "must never call getBlockContext when anchors are empty");
+    assert.equal(getPageBlocksTreeCalls, 0, "must never call getPageBlocksTree when anchors are empty");
+    assert.equal(listAnchorCalls, 1, "anchor index must be cached within TTL");
+  } finally {
+    stop();
+  }
+});

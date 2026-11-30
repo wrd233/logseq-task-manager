@@ -10,7 +10,7 @@ import { FocusAnchorController } from "./features/stage/focus-anchor.ts";
 import { FlowMode } from "./features/stage/flow-mode.ts";
 import { FreeNotesController } from "./features/stage/free-notes.ts";
 import { appendEveningNote, collectJournalFootprints } from "./features/stage/evening-journal.ts";
-import { readRecentJournalBlocks } from "./features/agent-workspace/journal-inbox.ts";
+import { findJournalPageByDay, journalDayFromMs, readRecentJournalBlocks } from "./features/agent-workspace/journal-inbox.ts";
 import { graphIdentity } from "./graph-adapter.ts";
 import { LogseqContentAdapter } from "./features/content-writeback/logseq-adapter.ts";
 import { pluginRuntime } from "./plugin-runtime.ts";
@@ -119,10 +119,16 @@ async function main(): Promise<void> {
   }
   logseq.provideStyle("body.tc-sidebar-docked #main-content-container{margin-right:var(--tc-sidebar-width)}body.tc-sidebar-docked .ui__notifications{right:var(--tc-sidebar-width)!important;width:auto!important;max-width:calc(100vw - var(--tc-sidebar-width))!important}body.tc-sidebar-compact #main-content-container{opacity:0;pointer-events:none}");
   if (materials && work) materials.setWorkChrome((surface, scope) => work!.mountMaterialChrome(surface, scope), scope => work!.rememberMaterials(scope), uuid => work!.materialContext(uuid));
+  let catalogRef: ReturnType<typeof installCatalogPublisher> | null = null;
+  const openGlobalStage = () => {
+    if (disposed) return;
+    catalogRef?.requestRefresh();
+    void globalStage?.open(currentAnchorKey()).catch(report);
+  };
   const actions: Record<string, () => void> = {};
   if (work) actions["找工作"] = () => void workSearch?.open().catch(report);
   if (work) actions["当前工作"] = () => void work?.openToolbar().then(() => work?.focusReading()).catch(report);
-  actions["全局星图"] = () => void globalStage?.open(currentAnchorKey()).catch(report);
+  actions["全局星图"] = openGlobalStage;
   if (materials) actions["全部材料"] = () => void materials?.library(null).catch(report);
   actions["正式任务"] = () => { void (async()=>{
     if (!stopTasks && !await pluginRuntime.configured()){logseq.showSettingsUI();return;}
@@ -204,6 +210,7 @@ async function main(): Promise<void> {
     submit:async (input,binding,origin)=>{requireStageScope(binding.scope);return origin?stages.trustedSubmit(input,origin):stageApi.submit(input);},
   }});
   const catalog = installCatalogPublisher(async () => await pluginRuntime.configured() ? (await (await pluginRuntime.client()).listObjectAnchorIndex()).objects : [], async scope => (await workspace.api.resolve(scope))?.directory);
+  catalogRef = catalog;
   removeCatalog = catalog.dispose;
   interface PreFocusScene {
     leftSidebarOpen: boolean;
@@ -339,9 +346,7 @@ async function main(): Promise<void> {
       const out = await agentWorkspace!.local.stageAction(action);
       return out.snapshot;
     },
-    onOpenStage: () => {
-      if (!disposed) void globalStage?.open(currentAnchorKey()).catch(report);
-    },
+    onOpenStage: openGlobalStage,
     onNavigateWork: async session => {
       return await navigateFocusWork(session);
     },
@@ -491,7 +496,10 @@ async function main(): Promise<void> {
       if (!graph) throw new Error("未检测到当前图谱");
       const graphId = graphIdentity(graph);
       if (input.graphId && input.graphId !== graphId) throw new Error("当前图谱已切换");
-      const pages = (await logseq.Editor.getAllPages()) ?? [];
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(input.date.trim());
+      const targetDay = match ? Number(`${match[1]}${match[2]}${match[3]}`) : journalDayFromMs(Date.now());
+      const found = await findJournalPageByDay(targetDay);
+      const pages = found ? [found] : [];
       await appendEveningNote({
         uuid: input.requestId,
         text: input.text,
@@ -506,13 +514,13 @@ async function main(): Promise<void> {
   });
   const stageCmd = logseq.App.registerCommandPalette(
     { key: "workbench-global-stage", label: "工作台：拉远到全局星图" },
-    () => { if (!disposed) void globalStage?.open(currentAnchorKey()).catch(report); },
+    openGlobalStage,
   );
   if (typeof stageCmd === "function") removeStageCommand = stageCmd;
   if (work) {
     workSearch = new WorkCatalogView(catalog, work);
     work.setWorkSearch(actions["找工作"]!);
-    work.setGlobalStage(() => { void globalStage?.open(currentAnchorKey()).catch(report); });
+    work.setGlobalStage(openGlobalStage);
     work.setReadingAI({
       complete:(input,signal)=>agentWorkspace!.local.generateReading(input,signal),
       handoff:(scope,intent,target)=>agentWorkspace!.local.openWork(scope,"continue",false,intent,target),

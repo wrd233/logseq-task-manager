@@ -1,13 +1,15 @@
+import type { PageEntity } from "@logseq/libs/dist/LSPlugin";
 import { readScopedPrivateItem, writeScopedPrivateItem } from "../../scoped-private-storage.ts";
 import { parseWorkspaceDescriptor, type CatalogWork, type WorkspacePluginDescriptor, WorkspaceError } from "@task-copilot/contracts";
 import { desktopBridge, desktopFiles } from "../../host/desktop-files.ts";
+import { hostDocument } from "../../host/panel-host.ts";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { stageGraphMetadata } from "./stage-graph.ts";
 import { readSelectedPages, saveSelectedPages, resolveSelectedPage } from "./catalog-pages.ts";
 import type { SourceScope } from "../../workspace/source-protocol.ts";
 import { collectCatalog, type CatalogBlock, type CatalogFormal } from "./work-catalog.ts";
 import { buildPageMetaMap, catalogChoiceKeys, catalogContext, explainBlockWork, isIncluded, readCatalogBlocks, readCatalogPages, readDiscovery, selectedPageFor, writeDiscovery } from "./catalog-local.ts";
-import { appendCaptureToJournalDate, collectJournalInboxSignals, readRecentJournalBlocks } from "./journal-inbox.ts";
+import { appendCaptureToJournalDate, collectJournalInboxSignals, findJournalPageByDay, journalDayFromMs, readRecentJournalBlocks } from "./journal-inbox.ts";
 import { appendEveningNote, collectJournalFootprints } from "../stage/evening-journal.ts";
 
 interface PendingJournalCapturePayload {
@@ -20,14 +22,85 @@ interface PendingJournalCapturePayload {
   journalDate: string;
 }
 
+export interface CatalogPublisherOptions {
+  debounceMs?: number;
+  immediateDebounceMs?: number;
+  cooldownMs?: number;
+  heartbeatMs?: number;
+  journalScanCacheMs?: number;
+}
+
+const DEFAULT_DEBOUNCE_MS = 5_000;
+const DEFAULT_IMMEDIATE_DEBOUNCE_MS = 250;
+const DEFAULT_COOLDOWN_MS = 15_000;
+const DEFAULT_HEARTBEAT_MS = 300_000;
+const DEFAULT_JOURNAL_SCAN_CACHE_MS = 30_000;
+
+function isHostHidden(): boolean {
+  const doc = hostDocument() ?? (typeof document !== "undefined" ? document : null);
+  return doc?.visibilityState === "hidden";
+}
+
 /** The local index works independently of the optional DSH metadata publisher. */
-export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, resolveDirectory: (scope: SourceScope) => Promise<string | undefined>) {
-  let disposed = false, generation = 0, publishing = false, publishAgain = false, timer: number;
+export function installCatalogPublisher(
+  formal: () => Promise<CatalogFormal[]>,
+  resolveDirectory: (scope: SourceScope) => Promise<string | undefined>,
+  options: CatalogPublisherOptions = {},
+) {
+  const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+  const immediateDebounceMs = options.immediateDebounceMs ?? DEFAULT_IMMEDIATE_DEBOUNCE_MS;
+  const cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const journalScanCacheMs = options.journalScanCacheMs ?? DEFAULT_JOURNAL_SCAN_CACHE_MS;
+
+  let disposed = false, generation = 0, publishing = false, publishAgain = false, pendingForce = false, timer: number;
+  let lastPublishAt = 0;
+  let lastJournalScanAt = 0;
+  let journalDirty = true;
+  let dirtySincePublish = true;
+  let lastGraphSignature: string | null = null;
+  let lastCatalogSignature: string | null = null;
+  let lastSignalsSignature: string | null = null;
+  let cachedDotDir: string | null = null;
+  const knownJournalPageIds = new Set<number>();
+  const knownNonJournalPageIds = new Set<number>();
   let preferencesQueue = Promise.resolve();
   let captureLoopRunning = false;
   let captureLoopAbort: AbortController | null = null;
   const processedCaptureIds = new Set<string>();
   const listeners = new Set<() => void>();
+
+  const rememberPages = (pages: readonly PageEntity[]) => {
+    for (const page of pages) {
+      if (typeof page.id !== "number") continue;
+      if (page["journal?"] === true || page.type === "journal" || typeof page.journalDay === "number") {
+        knownJournalPageIds.add(page.id);
+        knownNonJournalPageIds.delete(page.id);
+      } else {
+        knownNonJournalPageIds.add(page.id);
+      }
+    }
+  };
+
+  const isJournalChangeEvent = (event: unknown): boolean => {
+    const blocks = (event as {
+      blocks?: ReadonlyArray<{
+        page?: { id?: number; "journal?"?: boolean; journalDay?: number; "journal-day"?: number };
+      }>;
+    } | undefined)?.blocks;
+    if (!Array.isArray(blocks) || blocks.length === 0) return true;
+    for (const block of blocks) {
+      const page = block?.page;
+      if (!page) return true;
+      if (page["journal?"] === true || typeof page.journalDay === "number" || typeof page["journal-day"] === "number") {
+        return true;
+      }
+      if (typeof page.id !== "number") return true;
+      if (knownJournalPageIds.has(page.id) || !knownNonJournalPageIds.has(page.id)) return true;
+    }
+    return false;
+  };
+
   const context = () => {
     const epoch = generation;
     return catalogContext(() => { if (disposed || epoch !== generation) throw new WorkspaceError("GRAPH_SCOPE_CHANGED"); });
@@ -37,16 +110,20 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     const preferences = await readDiscovery(scope);
     const discover = preferences.enabled || forDsh;
     const allPages = discover ? await logseq.Editor.getAllPages() ?? [] : [];
-    if (discover) scope.check();
+    if (discover) {
+      scope.check();
+      rememberPages(allPages);
+    }
     const blocks = discover ? await readCatalogBlocks(scope.check) : [];
     const pages = await readCatalogPages(scope, discover, allPages);
     const pageMeta = discover ? buildPageMetaMap(allPages) : undefined;
-    return { preferences, blocks, pages, pageMeta };
+    return { preferences, blocks, pages, pageMeta, allPages };
   };
   const read = async () => {
     const scope = await context();
     const preferences=await readDiscovery(scope),allPages=await logseq.Editor.getAllPages()??[];
     scope.check();
+    rememberPages(allPages);
     const blocks=await readCatalogBlocks(scope.check);
     const pages=await readCatalogPages(scope,true,allPages);
     const pageMeta = buildPageMetaMap(allPages);
@@ -61,7 +138,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     return { ...snapshot, works, notes, enabled: preferences.enabled };
   };
 
-  const publish = async () => {
+  const publish = async (force = false) => {
     const epoch = generation;
     const check = () => { if (disposed || epoch !== generation) throw new WorkspaceError("GRAPH_SCOPE_CHANGED"); };
     const graph = await logseq.App.getCurrentGraph(); check();
@@ -69,19 +146,30 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     const graphId = metadata.graphId ?? "";
     let path = String(logseq.settings?.agentWorkspaceDescriptor ?? "").trim();
     if (!path) {
-      const dot = await desktopBridge().doAction(["getLogseqDotDirRoot"]); check();
-      if (typeof dot === "string" && dot.endsWith("/.logseq")) path = `${dot.slice(0,-8)}/.task-copilot-workspace/workspace-plugin.json`;
+      if (!cachedDotDir) {
+        const dot = await desktopBridge().doAction(["getLogseqDotDirRoot"]); check();
+        if (typeof dot === "string" && dot.endsWith("/.logseq")) cachedDotDir = dot;
+      }
+      if (cachedDotDir) path = `${cachedDotDir.slice(0,-8)}/.task-copilot-workspace/workspace-plugin.json`;
     }
     if (!path.startsWith("/")) return;
     const descriptor = parseWorkspaceDescriptor(JSON.parse(await desktopFiles(() => graphId).read(path)), true) as WorkspacePluginDescriptor; check();
     const headers = {"content-type": "application/json", "x-workspace-plugin": descriptor.pluginToken, "x-workspace-instance": descriptor.instanceId};
     // Report the live Graph before catalog collection. A DB Graph or no Graph clears the previous file path.
-    await fetch(`${descriptor.baseUrl}/plugin/stage/graph`, {method: "POST", headers, body: JSON.stringify(metadata), signal: AbortSignal.timeout(10000)})
-      .catch(() => undefined);
+    const graphSig = JSON.stringify([descriptor.instanceId, metadata]);
+    if (force || graphSig !== lastGraphSignature) {
+      const graphRes = await fetch(`${descriptor.baseUrl}/plugin/stage/graph`, {method: "POST", headers, body: JSON.stringify(metadata), signal: AbortSignal.timeout(10000)})
+        .catch(() => undefined);
+      if (graphRes?.ok) lastGraphSignature = graphSig;
+    }
     check();
-    if (!graph) return;
+    if (!graph) {
+      lastPublishAt = Date.now();
+      dirtySincePublish = false;
+      return;
+    }
     const scope = { graphId, graphName: graph.name || graphId, check };
-    const { preferences, blocks, pages, pageMeta } = await notes(scope, true);
+    const { preferences, blocks, pages, pageMeta, allPages } = await notes(scope, true);
     // Background discovery and publication are read-only for the Graph.
     // Persisting a block's native ID belongs to an explicit user operation,
     // never to catalog refresh (including the legacy discovery path).
@@ -120,48 +208,82 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
       const directory = await resolveDirectory({graphId, rootUuid, ...(isPageWork ? {kind:"page",pageName:work.title} : {})}); check();
       if (directory) work.directory = directory;
     }
-    if (graphIdentity(await logseq.App.getCurrentGraph()) !== graphId) throw new WorkspaceError("GRAPH_SCOPE_CHANGED");
-    check();
     const works = snapshot.works.map(({ reason, ...work }) => ({
       ...work, location: preferences.enabled && reason ? `${work.location} · ${reason}`.slice(0,2000) : work.location,
     }));
-    const response = await fetch(`${descriptor.baseUrl}/plugin/catalog`, {method: "POST", headers, body: JSON.stringify({ ...snapshot, works }), signal: AbortSignal.timeout(10000)});
-    if (!response.ok) throw new Error("工作目录暂未发布");
+    const catalogSig = JSON.stringify([
+      descriptor.instanceId,
+      snapshot.schemaVersion,
+      snapshot.graphId,
+      snapshot.graphName,
+      works.map(({ updatedAt, ...rest }) => ({
+        ...rest,
+        updatedAt: updatedAt === snapshot.refreshedAt ? 0 : (updatedAt ?? 0),
+      })),
+    ]);
+    if (force || catalogSig !== lastCatalogSignature) {
+      if (graphIdentity(await logseq.App.getCurrentGraph()) !== graphId) throw new WorkspaceError("GRAPH_SCOPE_CHANGED");
+      check();
+      const response = await fetch(`${descriptor.baseUrl}/plugin/catalog`, {method: "POST", headers, body: JSON.stringify({ ...snapshot, works }), signal: AbortSignal.timeout(10000)});
+      if (!response.ok) throw new Error("工作目录暂未发布");
+      lastCatalogSignature = catalogSig;
+    }
+    lastPublishAt = Date.now();
+    dirtySincePublish = false;
 
     // Non-fatal D-63 journal recall projection & pending capture flush
     try {
-      const currentGraph = await logseq.App.getCurrentGraph();
-      check();
-      const graphPath = typeof currentGraph?.path === "string" && currentGraph.path.startsWith("/") ? currentGraph.path : undefined;
-      const journalBlocks = await readRecentJournalBlocks(check, 30);
-      const archivedNames = new Set<string>();
-      if (pageMeta) {
-        for (const [key, meta] of pageMeta) {
-          if (meta.archived) archivedNames.add(key);
+      const nowMs = Date.now();
+      const shouldScanJournals =
+        force || journalDirty || lastJournalScanAt === 0 || (nowMs - lastJournalScanAt >= journalScanCacheMs);
+      if (shouldScanJournals) {
+        const graphPath = typeof graph.path === "string" && graph.path.startsWith("/") ? graph.path : undefined;
+        const journalBlocks = await readRecentJournalBlocks(check, 30);
+        lastJournalScanAt = Date.now();
+        journalDirty = false;
+        for (const block of journalBlocks) {
+          if (typeof block.page?.id === "number") knownJournalPageIds.add(block.page.id);
         }
-      }
-      const signals = collectJournalInboxSignals({ blocks: journalBlocks, archivedPageNames: archivedNames });
-      const todayJournal = collectJournalFootprints(journalBlocks);
-      const sigRes = await fetch(`${descriptor.baseUrl}/plugin/stage/journal-signals`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-workspace-plugin": descriptor.pluginToken,
-          "x-workspace-instance": descriptor.instanceId,
-        },
-        body: JSON.stringify({
+        const archivedNames = new Set<string>();
+        if (pageMeta) {
+          for (const [key, meta] of pageMeta) {
+            if (meta.archived) archivedNames.add(key);
+          }
+        }
+        const signals = collectJournalInboxSignals({ blocks: journalBlocks, archivedPageNames: archivedNames });
+        const todayJournal = collectJournalFootprints(journalBlocks);
+        const signalsSig = JSON.stringify([
+          descriptor.instanceId,
           graphId,
-          graphName: scope.graphName,
-          ...(graphPath ? { graphPath } : {}),
+          scope.graphName,
+          graphPath ?? "",
           signals,
           todayJournal,
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (sigRes.ok) {
-        const parsedSig = (await sigRes.json()) as { value?: { pendingCaptures?: number } };
-        if ((parsedSig.value?.pendingCaptures ?? 0) > 0) {
-          await drainPendingCaptures(descriptor, graphId);
+        ]);
+        if (force || signalsSig !== lastSignalsSignature) {
+          const sigRes = await fetch(`${descriptor.baseUrl}/plugin/stage/journal-signals`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-workspace-plugin": descriptor.pluginToken,
+              "x-workspace-instance": descriptor.instanceId,
+            },
+            body: JSON.stringify({
+              graphId,
+              graphName: scope.graphName,
+              ...(graphPath ? { graphPath } : {}),
+              signals,
+              todayJournal,
+            }),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (sigRes.ok) {
+            lastSignalsSignature = signalsSig;
+            const parsedSig = (await sigRes.json()) as { value?: { pendingCaptures?: number } };
+            if ((parsedSig.value?.pendingCaptures ?? 0) > 0) {
+              await drainPendingCaptures(descriptor, graphId, allPages);
+            }
+          }
         }
       }
       ensureCaptureLoop(descriptor, graphId);
@@ -170,17 +292,27 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     }
   };
 
-  const flushCaptures = async (descriptor: WorkspacePluginDescriptor, captures: readonly PendingJournalCapturePayload[]) => {
+  const flushCaptures = async (
+    descriptor: WorkspacePluginDescriptor,
+    captures: readonly PendingJournalCapturePayload[],
+    preloadedPages?: readonly PageEntity[],
+  ) => {
     if (disposed || captures.length === 0) return;
     const liveGraph = await logseq.App.getCurrentGraph();
     if (!liveGraph) return;
     const liveGraphId = graphIdentity(liveGraph);
-    const allPages = (await logseq.Editor.getAllPages()) ?? [];
     for (const cap of captures) {
       if (disposed || processedCaptureIds.has(cap.captureId)) continue;
       if (cap.graphId && cap.graphId !== liveGraphId) continue;
       processedCaptureIds.add(cap.captureId);
       try {
+        let pagesForCap = preloadedPages;
+        if (!pagesForCap && cap.kind === "evening-note") {
+          const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(cap.journalDate.trim());
+          const targetDay = match ? Number(`${match[1]}${match[2]}${match[3]}`) : journalDayFromMs(Date.now());
+          const found = await findJournalPageByDay(targetDay);
+          pagesForCap = found ? [found] : [];
+        }
         const appended =
           cap.kind === "evening-note"
             ? await appendEveningNote({
@@ -188,12 +320,12 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
                 text: cap.text ?? cap.formattedLine,
                 journalDate: cap.journalDate,
                 graphId: cap.graphId ?? liveGraphId,
-                pages: allPages,
+                pages: pagesForCap ?? [],
               })
             : await appendCaptureToJournalDate({
                 journalDate: cap.journalDate,
                 formattedLine: cap.formattedLine,
-                allPages,
+                ...(pagesForCap ? { allPages: pagesForCap } : {}),
               });
         if (!appended) {
           processedCaptureIds.delete(cap.captureId);
@@ -221,7 +353,11 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     }
   };
 
-  const drainPendingCaptures = async (descriptor: WorkspacePluginDescriptor, graphId?: string) => {
+  const drainPendingCaptures = async (
+    descriptor: WorkspacePluginDescriptor,
+    graphId?: string,
+    preloadedPages?: readonly PageEntity[],
+  ) => {
     try {
       const res = await fetch(`${descriptor.baseUrl}/plugin/stage/pending-captures`, {
         method: "POST",
@@ -237,7 +373,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
       const parsed = (await res.json()) as { value?: { captures?: PendingJournalCapturePayload[] } };
       const captures = parsed.value?.captures ?? [];
       if (captures.length > 0) {
-        await flushCaptures(descriptor, captures);
+        await flushCaptures(descriptor, captures, preloadedPages);
       }
     } catch {
       // Fail open
@@ -257,6 +393,7 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
         const activeGraphId = latestGraphId;
         const controller = new AbortController();
         captureLoopAbort = controller;
+        const startedAt = Date.now();
         try {
           const res = await fetch(`${activeDesc.baseUrl}/plugin/stage/pending-captures/wait`, {
             method: "POST",
@@ -277,6 +414,11 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
           const captures = parsed.value?.captures ?? [];
           if (captures.length > 0) {
             await flushCaptures(activeDesc, captures);
+          } else if (Date.now() - startedAt < 500) {
+            await new Promise<void>((resolve) => {
+              const t = window.setTimeout(resolve, 1000);
+              controller.signal.addEventListener("abort", () => { window.clearTimeout(t); resolve(); }, { once: true });
+            });
           }
         } catch {
           if (disposed) break;
@@ -289,37 +431,71 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     };
     void loop();
   };
-  const refresh = async () => {
+  const refresh = async (force = false) => {
     if (disposed) return;
-    if (publishing) { publishAgain = true; return; }
+    if (!force && isHostHidden()) return;
+    if (publishing) {
+      publishAgain = true;
+      if (force) pendingForce = true;
+      return;
+    }
     publishing = true;
-    try { await publish(); }
+    try { await publish(force); }
     finally {
       publishing = false;
-      if (publishAgain) { publishAgain = false; schedule(); }
+      if (publishAgain) {
+        const nextForce = pendingForce;
+        publishAgain = false;
+        pendingForce = false;
+        schedule({ immediate: nextForce, force: nextForce });
+      }
     }
   };
-  function schedule() {
+  function schedule(opts?: { immediate?: boolean; force?: boolean }) {
+    if (disposed) return;
+    if (opts?.force) pendingForce = true;
     window.clearTimeout(timer);
-    if (!disposed) timer = window.setTimeout(() => {
+    const delayMs = opts?.immediate
+      ? immediateDebounceMs
+      : Math.max(debounceMs, Math.max(0, cooldownMs - (lastPublishAt > 0 ? Date.now() - lastPublishAt : cooldownMs)));
+    timer = window.setTimeout(() => {
+      const forceRun = pendingForce;
+      pendingForce = false;
       for (const listener of listeners) listener();
-      void refresh().catch(() => {});
-    }, 700);
+      void refresh(forceRun).catch(() => {});
+    }, delayMs);
   }
   const graphOff = logseq.App.onCurrentGraphChanged(() => {
     generation++;
+    lastPublishAt = 0;
+    lastJournalScanAt = 0;
+    journalDirty = true;
+    dirtySincePublish = true;
+    lastGraphSignature = null;
+    lastCatalogSignature = null;
+    lastSignalsSignature = null;
+    knownJournalPageIds.clear();
+    knownNonJournalPageIds.clear();
     for (const listener of listeners) listener();
+    schedule({ immediate: true, force: true });
+  });
+  const dbOff = logseq.DB.onChanged((event) => {
+    dirtySincePublish = true;
+    if (isJournalChangeEvent(event)) journalDirty = true;
     schedule();
   });
-  const dbOff = logseq.DB.onChanged(schedule);
-  const heartbeat = window.setInterval(() => void refresh().catch(() => {}), 15000);
+  const heartbeat = window.setInterval(() => {
+    if (disposed || isHostHidden()) return;
+    void refresh(false).catch(() => {});
+  }, heartbeatMs);
 
   const change = (operation: (scope: Context) => Promise<void>) => {
     const opening = context(), pending = preferencesQueue.then(async () => {
       const scope = await opening;
       scope.check();
       await operation(scope);
-      schedule();
+      dirtySincePublish = true;
+      schedule({ immediate: true, force: true });
     });
     // Observe the scoped lookup even if another write is still in progress.
     void opening.catch(() => {});
@@ -381,16 +557,25 @@ export function installCatalogPublisher(formal: () => Promise<CatalogFormal[]>, 
     try {
       await read();
       for (const listener of listeners) listener();
-      void refresh().catch(() => {});
+      void refresh(true).catch(() => {});
       await logseq.UI.showMsg("工作搜索目录已更新。", "success");
     } catch (error) { await logseq.UI.showMsg(`工作搜索目录未更新：${String(error)}`, "warning"); }
   });
   const settingsOff = logseq.onSettingsChanged?.((next, previous) => {
-    if (next.workCatalogProjectTags !== previous.workCatalogProjectTags) schedule();
+    if (next.workCatalogProjectTags !== previous.workCatalogProjectTags) {
+      dirtySincePublish = true;
+      schedule({ immediate: true, force: true });
+    }
   });
-  schedule();
+  const requestRefresh = (force = false) => {
+    if (disposed) return;
+    if (force || dirtySincePublish || lastPublishAt === 0) {
+      schedule({ immediate: true, force });
+    }
+  };
+  schedule({ immediate: true, force: true });
   return {
-    read, resolve, setEnabled, setExcluded, selectCurrentPage,
+    read, resolve, setEnabled, setExcluded, selectCurrentPage, requestRefresh,
     subscribe(callback: () => void) { listeners.add(callback); return () => { listeners.delete(callback); }; },
     dispose() {
       disposed = true; generation++; window.clearTimeout(timer); window.clearInterval(heartbeat);

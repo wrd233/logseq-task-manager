@@ -267,3 +267,38 @@ test("scanIcloudInbox detects evicted .icloud placeholders, triggers downloadPla
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("StageHub caches iCloud disk scans for 3s across concurrent snapshots and invalidates immediately on external change", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "tc-stage-cache-")));
+  const stateDir = join(root, "state");
+  const inboxDir = join(root, "inbox");
+  const icloudDir = join(root, "icloud");
+  await Promise.all([mkdir(stateDir, { recursive: true, mode: 0o700 }), mkdir(inboxDir), mkdir(icloudDir)]);
+  let readdirCalls = 0;
+  const server = await startWorkspaceServer({
+    stateDirectory: stateDir,
+    inboxDirectory: inboxDir,
+    icloudInboxDirectory: icloudDir,
+    watchIcloud: false,
+    appleCalendar: { disabled: true },
+    icloudFsOps: {
+      readdir: async () => {
+        readdirCalls++;
+        return [];
+      },
+    },
+  });
+  try {
+    await Promise.all([server.stageHub.snapshot(), server.stageHub.snapshot()]);
+    assert.equal(readdirCalls, 1, "concurrent snapshots must share one disk scan");
+    await server.stageHub.snapshot();
+    assert.equal(readdirCalls, 1, "subsequent snapshot within 3s must reuse cached disk scan");
+    await server.stageHub.notifyExternalChange();
+    assert.equal(readdirCalls, 2, "notifyExternalChange must invalidate cached disk scan immediately");
+    await server.stageHub.inboxStatus();
+    assert.equal(readdirCalls, 3, "explicit inboxStatus diagnostic must force a fresh disk scan");
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

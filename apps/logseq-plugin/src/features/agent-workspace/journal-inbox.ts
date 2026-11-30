@@ -38,7 +38,6 @@ export function formatJournalDayToIso(journalDay?: number): string | null {
   }
   const s = String(journalDay);
   if (s.length !== 8) return null;
-  const year = Number(s.slice(0, 4));
   const month = Number(s.slice(4, 6));
   const day = Number(s.slice(6, 8));
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
@@ -167,6 +166,47 @@ export async function readRecentJournalBlocks(
   return (rows ?? []).map(([row]) => row).filter((row): row is JournalBlockCandidate => Boolean(row && row.uuid));
 }
 
+export async function findJournalPageByDay(targetDay: number): Promise<PageEntity | null> {
+  if (!Number.isInteger(targetDay)) return null;
+  if (typeof logseq.DB?.datascriptQuery === "function") {
+    try {
+      const query = `[:find (pull ?p [:db/id :block/uuid :block/name :block/original-name :block/journal? :block/journal-day]) :where [?p :block/journal? true] [?p :block/journal-day ${targetDay}] [?p :block/name]]`;
+      const rows = (await logseq.DB.datascriptQuery(query)) as Array<[Record<string, unknown>]> | null;
+      const raw = Array.isArray(rows)
+        ? rows.map((entry) => entry?.[0]).find((r) => Boolean(r && typeof r.name === "string" && r.name.trim().length > 0))
+        : undefined;
+      if (raw && typeof raw.name === "string") {
+        const originalName =
+          typeof raw["original-name"] === "string"
+            ? raw["original-name"]
+            : typeof raw.originalName === "string"
+              ? raw.originalName
+              : undefined;
+        return {
+          ...(raw as unknown as PageEntity),
+          ...(originalName ? { originalName } : {}),
+          "journal?": true,
+          journalDay:
+            typeof raw["journal-day"] === "number"
+              ? raw["journal-day"]
+              : typeof raw.journalDay === "number"
+                ? raw.journalDay
+                : targetDay,
+        };
+      }
+      if (Array.isArray(rows)) return null;
+    } catch {
+      // Fall through to direct lookup
+    }
+  }
+  const iso = formatJournalDayToIso(targetDay);
+  if (iso && typeof logseq.Editor?.getPage === "function") {
+    const direct = await logseq.Editor.getPage(iso).catch(() => null);
+    if (direct && direct["journal?"] === true) return direct;
+  }
+  return null;
+}
+
 export async function appendCaptureToJournalDate(input: {
   journalDate: string;
   formattedLine: string;
@@ -174,8 +214,9 @@ export async function appendCaptureToJournalDate(input: {
 }): Promise<{ blockUuid: string; pageName: string; journalDate: string } | null> {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(input.journalDate.trim());
   const targetDay = match ? Number(`${match[1]}${match[2]}${match[3]}`) : journalDayFromMs(Date.now());
-  const pages = input.allPages ?? (await logseq.Editor.getAllPages()) ?? [];
-  const existing = pages.find((p) => p["journal?"] === true && p.journalDay === targetDay);
+  const existing = input.allPages
+    ? input.allPages.find((p) => p["journal?"] === true && p.journalDay === targetDay)
+    : (await findJournalPageByDay(targetDay)) ?? undefined;
 
   let targetPageName = existing ? (existing.originalName ?? existing.name) : "";
   if (!targetPageName && match) {

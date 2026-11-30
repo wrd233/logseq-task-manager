@@ -101,6 +101,7 @@ interface CaptureAckResult {
 
 const FLOW_LEDGER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const FLOW_LEDGER_MAX_ENTRIES = 80;
+const INBOX_DISK_CACHE_TTL_MS = 3_000;
 
 const SOURCE_LABELS: Record<string, string> = {
   "ios-shortcut": "iPhone 随口记",
@@ -240,6 +241,20 @@ export class StageHub {
   private activeGraph: StageGraphLocation | undefined;
   private resolvedWorkspace: StageWorkspaceInfo | undefined;
   private appUrl: string | undefined;
+  private inboxDiskGeneration = 0;
+  private inboxDiskCache: {
+    at: number;
+    generation: number;
+    personal: Awaited<ReturnType<typeof readPersonalInboxReadOnly>>;
+    icloud: Awaited<ReturnType<typeof scanIcloudInbox>>;
+  } | null = null;
+  private inboxDiskInFlight: {
+    generation: number;
+    promise: Promise<{
+      personal: Awaited<ReturnType<typeof readPersonalInboxReadOnly>>;
+      icloud: Awaited<ReturnType<typeof scanIcloudInbox>>;
+    }>;
+  } | null = null;
 
   constructor(options: StageHubOptions) {
     this.stateDirectory = resolve(options.stateDirectory);
@@ -267,8 +282,15 @@ export class StageHub {
     return this.timeHub;
   }
 
+  private invalidateInboxDiskCache(): void {
+    this.inboxDiskGeneration++;
+    this.inboxDiskCache = null;
+    this.inboxDiskInFlight = null;
+  }
+
   async notifyExternalChange(): Promise<StageSnapshot> {
     await this.ensureLoaded();
+    this.invalidateInboxDiskCache();
     this.engine.touchVersion();
     return this.broadcast();
   }
@@ -388,6 +410,7 @@ export class StageHub {
 
     if (this.shouldWatchIcloud && !this.icloudWatcher) {
       this.icloudWatcher = watchIcloudInbox(this.icloudInboxDirectory, () => {
+        this.invalidateInboxDiskCache();
         this.engine.touchVersion();
         void this.broadcast();
       });
@@ -414,6 +437,7 @@ export class StageHub {
   }
 
   private persistInboxState(): Promise<void> {
+    this.invalidateInboxDiskCache();
     const cutoff = Date.now() - FLOW_LEDGER_RETENTION_MS;
     this.flowLedger = this.flowLedger
       .filter((entry) => entry.at >= cutoff)
@@ -504,6 +528,9 @@ export class StageHub {
         changed = true;
       }
     }
+    if (changed) {
+      this.invalidateInboxDiskCache();
+    }
     return changed;
   }
 
@@ -564,10 +591,22 @@ export class StageHub {
     return out;
   }
 
-  private async loadSources(now = Date.now()) {
-    await this.ensureLoaded();
-    const [catalog, personal, icloud] = await Promise.all([
-      readCatalog(this.stateDirectory),
+  private async readDiskInboxSources(now: number, forceRefresh: boolean) {
+    if (forceRefresh) {
+      this.invalidateInboxDiskCache();
+    } else if (
+      this.inboxDiskCache
+      && this.inboxDiskCache.generation === this.inboxDiskGeneration
+      && now >= this.inboxDiskCache.at
+      && now - this.inboxDiskCache.at < INBOX_DISK_CACHE_TTL_MS
+    ) {
+      return { personal: this.inboxDiskCache.personal, icloud: this.inboxDiskCache.icloud };
+    } else if (this.inboxDiskInFlight && this.inboxDiskInFlight.generation === this.inboxDiskGeneration) {
+      return this.inboxDiskInFlight.promise;
+    }
+
+    const generation = this.inboxDiskGeneration;
+    const promise = Promise.all([
       readPersonalInboxReadOnly(this.inboxDirectory, this.consumedInboxIds, now),
       scanIcloudInbox({
         directory: this.icloudInboxDirectory,
@@ -576,6 +615,25 @@ export class StageHub {
         now,
         ...(this.icloudFsOps ? { fsOps: this.icloudFsOps } : {}),
       }),
+    ]).then(([personal, icloud]) => {
+      if (this.inboxDiskGeneration === generation) {
+        this.inboxDiskCache = { at: now, generation, personal, icloud };
+      }
+      return { personal, icloud };
+    }).finally(() => {
+      if (this.inboxDiskInFlight?.promise === promise) {
+        this.inboxDiskInFlight = null;
+      }
+    });
+    this.inboxDiskInFlight = { generation, promise };
+    return promise;
+  }
+
+  private async loadSources(now = Date.now(), forceRefresh = false) {
+    await this.ensureLoaded();
+    const [catalog, { personal, icloud }] = await Promise.all([
+      readCatalog(this.stateDirectory),
+      this.readDiskInboxSources(now, forceRefresh),
     ]);
     for (const [id, sig] of icloud.signatureById) {
       this.latestSignatureById.set(id, sig);
@@ -624,7 +682,7 @@ export class StageHub {
   }
 
   async inboxStatus(): Promise<StageInboxDiagnostics> {
-    const { inboxDiagnostics } = await this.loadSources();
+    const { inboxDiagnostics } = await this.loadSources(Date.now(), true);
     return inboxDiagnostics;
   }
 
@@ -818,7 +876,7 @@ export class StageHub {
       return { snapshot, archivedInboxIds: [] };
     }
 
-    const { catalog, inbox } = await this.loadSources(now);
+    const { catalog, inbox } = await this.loadSources(now, true);
     const overridesObj = Object.fromEntries(this.trackOverrides.entries());
 
     if (action.type === "set-inbox-pocket") {

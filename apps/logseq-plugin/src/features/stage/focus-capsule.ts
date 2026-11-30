@@ -309,6 +309,9 @@ function targetDocument(): Document | null {
   return hostDocument() ?? (typeof document !== "undefined" ? document : null);
 }
 
+const IDLE_POLL_INTERVAL_MS = 20_000;
+const ACTIVE_POLL_INTERVAL_MS = 4_000;
+
 /**
  * Quiet Logseq focus ribbon + bottom-right 10-Second Slip:
  * - Mounted ONLY while an activeFocus session exists (zero floating bar on ordinary pages).
@@ -330,6 +333,9 @@ export class QuietFocusCapsule {
   private lastNavigatedKey: string | null = null;
   private pollTimer: number | null = null;
   private pollWin: Window | null = null;
+  private pollDoc: Document | null = null;
+  private pollStarted = false;
+  private currentPollDelayMs = 0;
   private lastNotifiedRunning = false;
   private disposed = false;
 
@@ -370,22 +376,68 @@ export class QuietFocusCapsule {
     }
   }
 
+  private desiredPollIntervalMs(): number {
+    if (this.port.pollIntervalMs !== undefined) return this.port.pollIntervalMs;
+    return this.session ? ACTIVE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS;
+  }
+
+  private clearPollTimer(): void {
+    if (this.pollTimer !== null) {
+      (this.pollWin ?? window).clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  private scheduleNextPoll(): void {
+    if (this.disposed || !this.pollStarted) return;
+    this.clearPollTimer();
+    const win = this.pollWin ?? targetDocument()?.defaultView ?? (typeof window !== "undefined" ? window : null);
+    if (!win) return;
+    this.pollWin = win;
+    const delayMs = this.desiredPollIntervalMs();
+    this.currentPollDelayMs = delayMs;
+    this.pollTimer = win.setTimeout(() => {
+      this.pollTimer = null;
+      if (this.disposed) return;
+      const doc = this.pollDoc ?? targetDocument();
+      if (doc?.visibilityState === "hidden") {
+        this.scheduleNextPoll();
+        return;
+      }
+      void this.pollNow().finally(() => {
+        this.scheduleNextPoll();
+      });
+    }, delayMs);
+  }
+
+  private onVisibilityChange = (): void => {
+    if (this.disposed || !this.pollStarted) return;
+    const doc = this.pollDoc ?? targetDocument();
+    if (doc?.visibilityState === "visible") {
+      this.clearPollTimer();
+      void this.pollNow().finally(() => {
+        this.scheduleNextPoll();
+      });
+    }
+  };
+
   start(): void {
     if (this.disposed) return;
-    void this.pollNow();
-    if (this.pollTimer === null) {
-      const win = targetDocument()?.defaultView ?? (typeof window !== "undefined" ? window : null);
-      if (win) {
-        this.pollWin = win;
-        this.pollTimer = win.setInterval(() => {
-          void this.pollNow();
-        }, this.port.pollIntervalMs ?? 4_000);
-      }
+    const doc = targetDocument();
+    if (!this.pollStarted) {
+      this.pollStarted = true;
+      this.pollDoc = doc;
+      doc?.addEventListener("visibilitychange", this.onVisibilityChange);
+      void this.pollNow().finally(() => {
+        this.scheduleNextPoll();
+      });
     }
   }
 
   async pollNow(): Promise<void> {
     if (this.disposed) return;
+    const doc = this.pollDoc ?? targetDocument();
+    if (doc?.visibilityState === "hidden") return;
     try {
       const snap = await this.port.fetchSnapshot();
       if (snap && !this.disposed) {
@@ -412,6 +464,9 @@ export class QuietFocusCapsule {
 
     this.snapshot = snapshot;
     this.session = next;
+    if (this.pollStarted && this.desiredPollIntervalMs() !== this.currentPollDelayMs) {
+      this.scheduleNextPoll();
+    }
     if (enteredNew) {
       this.slip = null;
       this.anchor = null;
@@ -871,11 +926,11 @@ export class QuietFocusCapsule {
 
   dispose(): void {
     this.disposed = true;
-    if (this.pollTimer !== null) {
-      (this.pollWin ?? window).clearInterval(this.pollTimer);
-      this.pollTimer = null;
-      this.pollWin = null;
-    }
+    this.pollStarted = false;
+    this.clearPollTimer();
+    this.pollDoc?.removeEventListener("visibilitychange", this.onVisibilityChange);
+    this.pollDoc = null;
+    this.pollWin = null;
     const doc = targetDocument();
     doc?.body?.classList.remove("tc-focus-zen");
     if (this.lastNotifiedRunning) {

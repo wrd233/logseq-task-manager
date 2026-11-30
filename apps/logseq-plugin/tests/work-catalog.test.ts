@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {collectCatalog} from '../src/features/agent-workspace/work-catalog.ts';
-import {buildPageMetaMap, classifyCatalogPage, parsePropertyLinks} from '../src/features/agent-workspace/catalog-local.ts';
+import {buildPageMetaMap, CATALOG_BLOCKS_QUERY, classifyCatalogPage, parsePropertyLinks, readCatalogBlocks} from '../src/features/agent-workspace/catalog-local.ts';
 import {parseCatalogSnapshot} from '@task-copilot/contracts';
 
 test('catalog recognizes navigation objects, genuine Kernel anchors and explicitly selected pages only', async () => {
@@ -97,6 +97,33 @@ test('PARA Area and Project page classification extracts parentAreas, skips arch
     assert.deepEqual(projWork.parentAreas, ['Area/运维能力']);
     assert.equal(projWork.lifecycleState, 'active');
     assert.deepEqual(parseCatalogSnapshot(snap), snap);
+  } finally {
+    globalThis.logseq = prevLogseq;
+  }
+});
+
+test('readCatalogBlocks uses narrowed 5-marker DataScript query instead of broad includes? "["', async () => {
+  const prevLogseq = globalThis.logseq;
+  const queries: string[] = [];
+  globalThis.logseq = {
+    DB: {
+      datascriptQuery: async (query: string) => {
+        queries.push(query);
+        return [[{ uuid: 'b1', content: '[事务] 测试', page: { id: 1, name: 'p', 'original-name': 'P' } }]];
+      },
+    },
+  } as unknown as typeof logseq;
+  try {
+    const blocks = await readCatalogBlocks(() => undefined);
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]?.page?.originalName, 'P');
+    assert.equal(queries.length, 1);
+    const q = queries[0]!;
+    assert.equal(q, CATALOG_BLOCKS_QUERY);
+    assert.equal(q.includes('includes? ?content "["'), false, 'must not scan every block containing "["');
+    for (const marker of ['[事务]', '[事项]', '[任务]', '[Project]', '[MiniProject]']) {
+      assert.equal(q.includes(`includes? ?content "${marker}"`), true, `missing marker ${marker}`);
+    }
   } finally {
     globalThis.logseq = prevLogseq;
   }

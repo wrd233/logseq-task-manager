@@ -1,11 +1,14 @@
 import type { BlockEntity, PageEntity } from "@logseq/libs/dist/LSPlugin";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { hostDocument } from "../../host/panel-host.ts";
-import { journalDayFromMs } from "../agent-workspace/journal-inbox.ts";
+import { findJournalPageByDay, journalDayFromMs } from "../agent-workspace/journal-inbox.ts";
 import type { FocusAnchor, FocusAnchorController } from "./focus-anchor.ts";
 
 const FREE_NOTES_HEADING = "自由随记";
 const AGENT_MARK_PROPERTY = "agent-ready";
+const FREE_NOTES_DEBOUNCE_MS = 250;
+const IGNORED_MUTATION_SELECTOR =
+  ".tc-free-tools, [data-work-reading], [data-work-dsh], [data-tc-formal-marker], [data-tc-free-ignore], .tcs-lsq-focus-bar, .tcs-lsq-focus-slip, .tc-free-pad, .tc-free-blind";
 
 export interface FreeNotesScope {
   graphId: string;
@@ -180,7 +183,7 @@ export class FloatingNotesBuffer {
 }
 
 const FREE_NOTES_CSS = `
-.ls-block:has(> .block-main-container > .tc-free-tools) {
+.ls-block.tc-free-parent {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, var(--ls-border-color, #dad6cb) 58%, transparent);
@@ -379,11 +382,77 @@ async function verifyGraph(scope: FreeNotesScope): Promise<void> {
   }
 }
 
-async function todayJournalName(): Promise<string | null> {
+let cachedTodayJournal: { graphId: string; day: number; name: string } | null = null;
+
+export function clearTodayJournalCache(): void {
+  cachedTodayJournal = null;
+}
+
+async function todayJournalName(graphId: string): Promise<string | null> {
   const today = journalDayFromMs(Date.now());
-  const pages = (await logseq.Editor.getAllPages().catch(() => [])) ?? [];
-  const page = pages.find((item) => item["journal?"] && item.journalDay === today);
-  return page ? (page.originalName ?? page.name) : null;
+  if (cachedTodayJournal && cachedTodayJournal.graphId === graphId && cachedTodayJournal.day === today) {
+    return cachedTodayJournal.name;
+  }
+  const page = await findJournalPageByDay(today);
+  const name = page ? (page.originalName ?? page.name) : null;
+  if (name) {
+    cachedTodayJournal = { graphId, day: today, name };
+  }
+  return name;
+}
+
+function extractVisibleFirstLine(container: Element): string {
+  let text = "";
+  for (const child of Array.from(container.childNodes)) {
+    if (child.nodeType === 3) {
+      text += child.textContent ?? "";
+    } else if (child.nodeType === 1) {
+      const el = child as Element;
+      if (el.matches(`.block-properties, .editor-wrapper, ${IGNORED_MUTATION_SELECTOR}`)) {
+        continue;
+      }
+      const part = extractVisibleFirstLine(el);
+      if (part) {
+        text += (text && !text.endsWith("\n") && el.tagName === "DIV" ? "\n" : "") + part;
+      }
+    }
+    if (text.includes("\n")) break;
+  }
+  return text.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+}
+
+function isFreeNotesDomBlock(block: Element): boolean {
+  const main = block.querySelector(":scope > .block-main-container");
+  if (!main) return false;
+  if (!(main.textContent ?? "").includes(FREE_NOTES_HEADING)) {
+    const editor = main.querySelector<HTMLTextAreaElement>(".editor-wrapper textarea");
+    return Boolean(editor && editor.value.split(/\r?\n/u, 1)[0]?.trim() === FREE_NOTES_HEADING);
+  }
+  const content = main.querySelector(".block-content") ?? main.querySelector(".block-content-wrapper") ?? main;
+  return extractVisibleFirstLine(content) === FREE_NOTES_HEADING;
+}
+
+function isRelevantToolsMutation(record: MutationRecord, doc: Document): boolean {
+  const target = record.target as Element | null;
+  if (!target || typeof target.closest !== "function") return false;
+  if (!target.closest("#main-content-container")) return false;
+  if (target.closest(IGNORED_MUTATION_SELECTOR) || target.closest(".editor-wrapper")) return false;
+  const changedNodes = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+  if (changedNodes.length > 0) {
+    const ElementCtor = doc.defaultView?.Element;
+    const allIgnored = changedNodes.every((node) => {
+      if (node.nodeType === 1) {
+        const el = node as Element;
+        return el.matches(IGNORED_MUTATION_SELECTOR) || Boolean(el.closest(".editor-wrapper"));
+      }
+      if (ElementCtor && node instanceof ElementCtor) {
+        return node.matches(IGNORED_MUTATION_SELECTOR);
+      }
+      return false;
+    });
+    if (allIgnored) return false;
+  }
+  return true;
 }
 
 function requireBlock(block: BlockEntity | null): NoteBlock {
@@ -405,10 +474,15 @@ export class FreeNotesController {
   private readonly style: HTMLStyleElement | undefined;
   private readonly store: FreeNotesStore;
   private observer: MutationObserver | null = null;
+  private observedRoot: Element | null = null;
   private refreshTimer: number | undefined;
+  private refreshSeq = 0;
   private unsubscribeRoute?: () => void;
+  private unsubscribeGraph?: () => void;
   private removePalette?: () => void;
   private tools: HTMLElement | null = null;
+  private toolsBlockEl: HTMLElement | null = null;
+  private toolsBlockUuid: string | null = null;
   private blind: HTMLElement | null = null;
   private blindCleanup: (() => void) | undefined;
   private failedText = "";
@@ -474,30 +548,42 @@ export class FreeNotesController {
     return this.doc?.defaultView ?? globalThis;
   }
 
+  private bindObserver(): void {
+    const doc = this.doc;
+    if (!doc || !this.observer) return;
+    const container = doc.querySelector("#main-content-container");
+    const nextRoot = container ?? doc.body;
+    if (!nextRoot || this.observedRoot === nextRoot) return;
+    this.observer.disconnect();
+    this.observer.observe(nextRoot, { childList: true, subtree: true });
+    this.observedRoot = nextRoot;
+  }
+
   start(): void {
     if (!this.doc) return;
+    const doc = this.doc;
     const removePalette = logseq.App.registerCommandPalette(
       { key: "paper-free-notes", label: "工作台：自由随记" },
       () => this.openBlind(),
     );
     if (typeof removePalette === "function") this.removePalette = removePalette;
-    this.doc.addEventListener("keydown", this.onShortcut, true);
+    doc.addEventListener("keydown", this.onShortcut, true);
     const unsub = logseq.App.onRouteChanged?.(() => this.queueToolsRefresh());
     if (typeof unsub === "function") this.unsubscribeRoute = unsub;
-    const HostObserver = this.doc.defaultView?.MutationObserver;
+    const unsubGraph = logseq.App.onCurrentGraphChanged?.(() => {
+      clearTodayJournalCache();
+      this.unmountTools();
+      this.queueToolsRefresh();
+    });
+    if (typeof unsubGraph === "function") this.unsubscribeGraph = unsubGraph;
+    const HostObserver = doc.defaultView?.MutationObserver;
     if (HostObserver) {
       this.observer = new HostObserver((entries) => {
-        if (
-          entries.some(
-            ({ target }) =>
-              (target as Element).closest?.("#main-content-container")
-              && !(target as Element).closest?.(".tc-free-tools"),
-          )
-        ) {
+        if (entries.some((record) => isRelevantToolsMutation(record, doc))) {
           this.queueToolsRefresh();
         }
       });
-      this.observer.observe(this.doc.body, { childList: true, subtree: true });
+      this.bindObserver();
     }
     this.queueToolsRefresh();
   }
@@ -534,7 +620,7 @@ export class FreeNotesController {
     }
     const route = this.doc?.defaultView?.location.hash;
     if (!route || route === "#/" || route === "#/journals") {
-      const journalPage = await todayJournalName();
+      const journalPage = await todayJournalName(graphId);
       if (!journalPage) return null;
       return { graphId, kind: "journals", uuid: "today", routeName: "", title: "今日日记", journalPage };
     }
@@ -614,11 +700,47 @@ export class FreeNotesController {
   }
 
   private queueToolsRefresh(): void {
-    if (!this.active || this.refreshTimer !== undefined) return;
+    if (!this.active) return;
+    if (this.refreshTimer !== undefined) {
+      this.hostWindow().clearTimeout(this.refreshTimer);
+    }
     this.refreshTimer = this.hostWindow().setTimeout(() => {
       this.refreshTimer = undefined;
       void this.refreshTools().catch(() => undefined);
-    }, 90);
+    }, FREE_NOTES_DEBOUNCE_MS);
+  }
+
+  private unmountTools(): void {
+    this.tools?.remove();
+    this.tools = null;
+    this.toolsBlockEl?.classList.remove("tc-free-parent");
+    this.toolsBlockEl = null;
+    this.toolsBlockUuid = null;
+  }
+
+  private async resolveScopeForParent(parentUuid: string): Promise<FreeNotesScope | null> {
+    const scope = await this.currentScope();
+    if (!scope) return null;
+    if (scope.kind === "journals") {
+      const currentParent = await this.store.findParent(scope).catch(() => undefined);
+      if (currentParent?.uuid === parentUuid) return scope;
+      const blk = await logseq.Editor.getBlock(parentUuid).catch(() => null);
+      const pageId = blk?.page?.id;
+      if (typeof pageId === "number") {
+        const page = await logseq.Editor.getPage(pageId).catch(() => null);
+        if (page?.uuid && typeof page.name === "string") {
+          const routeName = page.originalName ?? page.name;
+          return {
+            graphId: scope.graphId,
+            kind: "page",
+            uuid: page.uuid,
+            routeName,
+            title: routeName,
+          };
+        }
+      }
+    }
+    return scope;
   }
 
   private async toggleAgentMark(scope: FreeNotesScope, parentUuid: string): Promise<boolean | null> {
@@ -648,13 +770,14 @@ export class FreeNotesController {
     }
   }
 
-  private findBlockRow(uuid: string): Element | null {
+  private findFreeNotesDomTarget(): { block: HTMLElement; row: Element; uuid: string } | null {
     const blocks = this.doc?.querySelectorAll<HTMLElement>("#main-content-container .ls-block[blockid]");
     if (!blocks) return null;
     for (const block of Array.from(blocks)) {
-      if (block.getAttribute("blockid") === uuid) {
-        return block.querySelector(".block-main-container");
-      }
+      if (!isFreeNotesDomBlock(block)) continue;
+      const uuid = block.getAttribute("blockid");
+      const row = block.querySelector(":scope > .block-main-container");
+      if (uuid && row) return { block, row, uuid };
     }
     return null;
   }
@@ -662,46 +785,63 @@ export class FreeNotesController {
   private async refreshTools(): Promise<void> {
     const doc = this.doc;
     if (!doc || !this.active) return;
-    const route = doc.defaultView?.location.hash;
-    const scope = await this.currentScope();
-    const parent = scope ? await this.store.findParent(scope) : undefined;
-    if (!this.active || route !== doc.defaultView?.location.hash) return;
-    if (!scope || !parent) {
-      this.tools?.remove();
-      this.tools = null;
-      return;
-    }
-    const row = this.findBlockRow(parent.uuid);
-    if (this.tools?.parentElement === row) {
-      this.syncMarkLabel(Boolean(parent.marked));
-      return;
-    }
-    this.tools?.remove();
-    this.tools = null;
-    if (!row) return;
+    if (this.observedRoot === doc.body) this.bindObserver();
 
+    const target = this.findFreeNotesDomTarget();
+    if (!target) {
+      this.unmountTools();
+      return;
+    }
+    if (this.tools && this.tools.parentElement === target.row && this.toolsBlockUuid === target.uuid) {
+      target.block.classList.add("tc-free-parent");
+      this.toolsBlockEl = target.block;
+      return;
+    }
+
+    const seq = ++this.refreshSeq;
+    const route = doc.defaultView?.location.hash;
+    const rawBlock = await logseq.Editor.getBlock(target.uuid).catch(() => null);
+    if (!this.active || seq !== this.refreshSeq || route !== doc.defaultView?.location.hash || !target.row.isConnected) {
+      return;
+    }
+    if (rawBlock && (rawBlock.content ?? "").split("\n", 1)[0]?.trim() !== FREE_NOTES_HEADING) {
+      this.unmountTools();
+      return;
+    }
+    const marked = rawBlock ? Boolean(toNoteBlock(rawBlock).marked) : false;
+
+    this.unmountTools();
     const tools = doc.createElement("span");
     tools.className = "tc-free-tools";
-    tools.dataset.marked = String(Boolean(parent.marked));
+    tools.dataset.marked = String(marked);
     tools.addEventListener("pointerdown", (event) => event.preventDefault());
 
-    const markBtn = this.makeButton(parent.marked ? "已标给 Agent" : "标给 Agent", "mark");
+    const parentUuid = target.uuid;
+    const markBtn = this.makeButton(marked ? "已标给 Agent" : "标给 Agent", "mark");
     const floatBtn = this.makeButton("悬浮", "float");
     markBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (this.focusAnchor.isComposing) return;
-      void this.toggleAgentMark(scope, parent.uuid).catch(this.notify);
+      void this.resolveScopeForParent(parentUuid)
+        .then((scope) => (scope ? this.toggleAgentMark(scope, parentUuid) : null))
+        .catch(this.notify);
     });
     floatBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!this.focusAnchor.isComposing) {
-        void this.openPad(scope, parent.uuid, Boolean(parent.marked)).catch(this.notify);
+        const currentlyMarked = tools.dataset.marked === "true";
+        void this.resolveScopeForParent(parentUuid)
+          .then((scope) => (scope ? this.openPad(scope, parentUuid, currentlyMarked) : undefined))
+          .catch(this.notify);
       }
     });
 
     tools.append(markBtn, floatBtn);
-    row.appendChild(tools);
+    target.row.appendChild(tools);
+    target.block.classList.add("tc-free-parent");
     this.tools = tools;
+    this.toolsBlockEl = target.block;
+    this.toolsBlockUuid = parentUuid;
   }
 
   private makeButton(label: string, action: string): HTMLButtonElement {
@@ -879,15 +1019,16 @@ export class FreeNotesController {
   async dispose(): Promise<void> {
     this.active = false;
     this.unsubscribeRoute?.();
+    this.unsubscribeGraph?.();
     this.removePalette?.();
     this.observer?.disconnect();
+    this.observedRoot = null;
     if (this.refreshTimer !== undefined) {
       this.hostWindow().clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;
     }
     this.doc?.removeEventListener("keydown", this.onShortcut, true);
-    this.tools?.remove();
-    this.tools = null;
+    this.unmountTools();
     this.blindCleanup?.();
     this.blindCleanup = undefined;
     this.blind?.remove();

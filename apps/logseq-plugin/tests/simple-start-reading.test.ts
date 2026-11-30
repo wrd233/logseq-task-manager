@@ -68,3 +68,50 @@ test('default materials prepare only on save, reuse stable per-Graph path and re
   assert.equal(await prepareDefaultMaterialDirectory(io,browser.localStorage,graph,async()=>{throw Error('should remember selection');}),selected);
  }finally{globalThis.window=prior;await browser.happyDOM.abort();await rm(root,{recursive:true,force:true});}
 });
+
+test('reading-entry DOM prefilter skips getBlock for 50 ordinary blocks while still mounting work controls',async()=>{
+ const browser=new Window({url:'http://localhost/#/page/notes'}),prior={window:globalThis.window,document:globalThis.document,logseq:globalThis.logseq};
+ let getBlockCalls=0,getCurrentPageCalls=0;
+ let dbChanged:(event?:unknown)=>void=()=>{};
+ const queriedIds:string[]=[];
+ Object.assign(globalThis,{
+  window:browser,
+  document:browser.document,
+  logseq:{
+   Editor:{
+    getBlock:async(uuid:string)=>{
+     getBlockCalls++;
+     queriedIds.push(uuid);
+     return uuid==='work-task-1'?{uuid,content:'TODO **[事务]** 真实工作任务'}:{uuid,content:'普通段落'};
+    },
+    getCurrentPage:async()=>{getCurrentPageCalls++;return {uuid:'p-notes',name:'notes',originalName:'Notes'};},
+   },
+   DB:{onChanged:(fn:(event?:unknown)=>void)=>{dbChanged=fn;return()=>{dbChanged=()=>{};};}},
+   App:{onCurrentGraphChanged:()=>()=>undefined},
+  },
+ });
+ const ordinaryHtml=Array.from({length:50},(_,i)=>`<div class="ls-block" blockid="plain-${i}"><div class="block-main-container"><div class="block-content">第 ${i} 条普通笔记，没有工作标记</div></div></div>`).join('');
+ const workHtml='<div class="ls-block" blockid="work-task-1"><div class="block-main-container"><div class="block-content"><strong>[事务]</strong> 真实工作任务</div></div></div>';
+ browser.document.body.innerHTML=`<main id="main-content-container"><h1 class="page-title">Notes</h1>${ordinaryHtml}${workHtml}</main>`;
+ const host=installReadingEntries(async()=>{},async()=>{},error=>{throw error;});
+ try{
+  await waitFor(()=>browser.document.querySelectorAll('[data-work-reading]').length===1);
+  assert.equal(getBlockCalls,1,'50 ordinary blocks without [ must trigger 0 getBlock IPC calls');
+  assert.deepEqual(queriedIds,['work-task-1']);
+  assert.equal(getCurrentPageCalls,1);
+
+  // Injecting plugin-owned .tc-free-tools must NOT trigger rescan or getCurrentPage again
+  const tools=browser.document.createElement('span');
+  tools.className='tc-free-tools';
+  browser.document.querySelector('[blockid="plain-0"] .block-main-container')!.appendChild(tools);
+  // Non-block DB transaction must NOT clear saved cache or re-call getBlock
+  dbChanged({blocks:[]});
+  await new Promise(r=>setTimeout(r,260));
+  assert.equal(getBlockCalls,1,'plugin nodes and empty DB events must not cause redundant getBlock IPC');
+  assert.equal(getCurrentPageCalls,1,'unchanged page heading must not re-call getCurrentPage');
+ }finally{
+  host.dispose();
+  await browser.happyDOM.abort();
+  Object.assign(globalThis,prior);
+ }
+});

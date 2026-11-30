@@ -35,12 +35,24 @@ export function writeDiscovery({ graphId, check }: CatalogContext, value: Discov
   return writeScopedPrivateItem(logseq.FileStorage, preferenceKey, graphId, JSON.stringify(value), check);
 }
 
+export const CATALOG_BLOCKS_QUERY = String.raw`[:find (pull ?b [:block/uuid :block/content :block/properties :block/updated-at
+                 {:block/parent [:db/id :block/uuid]}
+                 {:block/page [:db/id :block/name :block/original-name]}])
+ :where [?b :block/content ?content]
+ (or [(clojure.string/includes? ?content "[事务]")]
+     [(clojure.string/includes? ?content "[事项]")]
+     [(clojure.string/includes? ?content "[任务]")]
+     [(clojure.string/includes? ?content "[Project]")]
+     [(clojure.string/includes? ?content "[MiniProject]")])]`;
+
 export async function readCatalogBlocks(check: () => void): Promise<CatalogBlock[]> {
-  const rows = await logseq.DB.datascriptQuery(String.raw`[:find (pull ?b [:block/uuid :block/content :block/properties :block/updated-at {:block/parent [:db/id :block/uuid]} {:block/page [:db/id :block/name :block/original-name]}]) :where [?b :block/content ?content] [(clojure.string/includes? ?content "[")]]`) as Array<[CatalogBlock & { page?: CatalogBlock["page"] & { "original-name"?: string } }]>;
+  const rows = await logseq.DB.datascriptQuery(CATALOG_BLOCKS_QUERY) as Array<[CatalogBlock & { page?: CatalogBlock["page"] & { "original-name"?: string } }]> | null;
   check();
-  return (rows ?? []).map(([row]) => {
+  return (rows ?? []).flatMap((entry) => {
+    const row = Array.isArray(entry) ? entry[0] : undefined;
+    if (!row) return [];
     const name = row.page?.["original-name"];
-    return name ? { ...row, page: { ...row.page, originalName: name } } : row;
+    return [name ? { ...row, page: { ...row.page, originalName: name } } : row];
   });
 }
 

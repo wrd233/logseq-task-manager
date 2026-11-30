@@ -121,3 +121,95 @@ test("Logseq publishes active Graph state and opens the actual Companion discuss
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("catalog-publisher skips redundant unchanged POSTs and skips journal rescan on non-journal edits within 30s", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "logseq-catalog-dedup-")));
+  const graphDir = join(root, "Graph");
+  await mkdir(graphDir);
+  const descriptorPath = join(root, "workspace-plugin.json");
+  await writeFile(descriptorPath, JSON.stringify({
+    schemaVersion: 1,
+    instanceId: "inst-dedup-1",
+    baseUrl: "http://127.0.0.1:49999",
+    token: "t".repeat(64),
+    pluginToken: "p".repeat(64),
+  }));
+
+  const f = await contentFixture();
+  const prevFetch = globalThis.fetch;
+  let dbListener: ((event: unknown) => void) | undefined;
+  let catalogPosts = 0;
+  let journalSignalPosts = 0;
+  let journalQueries = 0;
+  const datascriptQueries: string[] = [];
+
+  (f.browser as unknown as { apis: unknown }).apis = {
+    doAction: async ([action, path]: unknown[]) => {
+      if (action === "readFile") return readFile(String(path), "utf8");
+      throw Error(`unexpected desktop action ${String(action)}`);
+    },
+  };
+  logseq.settings = { disabled: false, agentWorkspaceDescriptor: descriptorPath };
+  logseq.App.getCurrentGraph = async () => ({ name: "Graph", url: graphDir, path: graphDir });
+  logseq.Editor.getAllPages = async () => [
+    { id: 10, uuid: "page-note", name: "ordinary-note", originalName: "Ordinary Note", "journal?": false },
+    { id: 20, uuid: "page-journal", name: "2026-11-30", originalName: "2026-11-30", "journal?": true, journalDay: 20261130 },
+  ] as never;
+  logseq.DB.onChanged = ((fn: (event: unknown) => void) => {
+    dbListener = fn;
+    return () => { dbListener = undefined; };
+  }) as unknown as typeof logseq.DB.onChanged;
+  logseq.DB.datascriptQuery = async <T>(query: string) => {
+    datascriptQueries.push(query);
+    if (query.includes(":block/journal-day")) {
+      journalQueries++;
+      return [] as unknown as T;
+    }
+    return [[{ uuid: "b-work-1", content: "[事务] 核心事项", page: { id: 10, name: "ordinary-note", "original-name": "Ordinary Note" } }]] as unknown as T;
+  };
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/plugin/catalog")) catalogPosts++;
+    if (url.endsWith("/plugin/stage/journal-signals")) journalSignalPosts++;
+    if (url.endsWith("/plugin/stage/pending-captures/wait")) {
+      return await new Promise<Response>((_, reject) => {
+        const sig = init?.signal;
+        if (sig?.aborted) { reject(new Error("aborted")); return; }
+        sig?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    }
+    return new Response(JSON.stringify({ value: { pendingCaptures: 0 } }), { status: 200 });
+  }) as typeof fetch;
+
+  const catalog = installCatalogPublisher(async () => [], async () => undefined, {
+    immediateDebounceMs: 10,
+    debounceMs: 20,
+    cooldownMs: 25,
+    heartbeatMs: 300_000,
+    journalScanCacheMs: 30_000,
+  });
+  try {
+    // Wait for initial startup publish
+    for (let i = 0; i < 60 && catalogPosts < 1; i++) await delay(15);
+    assert.equal(catalogPosts, 1, "initial publish should POST /plugin/catalog once");
+    assert.equal(journalSignalPosts, 1, "initial publish should POST /plugin/stage/journal-signals once");
+    assert.equal(journalQueries, 1, "initial publish scans recent journals once");
+    assert.equal(
+      datascriptQueries.some((q) => q.includes('includes? ?content "["')),
+      false,
+      "catalog query must never use broad includes? '['",
+    );
+
+    // Trigger an edit on a known non-journal page with unchanged catalog works
+    dbListener?.({ blocks: [{ uuid: "plain-block", content: "普通编辑", page: { id: 10 } }] });
+    await delay(80);
+    assert.equal(catalogPosts, 1, "unchanged catalog payload must skip redundant POST");
+    assert.equal(journalSignalPosts, 1, "unchanged signals must skip redundant POST");
+    assert.equal(journalQueries, 1, "non-journal edit within 30s must skip readRecentJournalBlocks");
+  } finally {
+    catalog.dispose();
+    globalThis.fetch = prevFetch;
+    await f.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});

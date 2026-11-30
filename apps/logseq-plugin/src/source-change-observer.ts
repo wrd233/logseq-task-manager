@@ -15,9 +15,12 @@ export interface SourceChangeObserverOptions {
   scope(): GraphScope;
   isCurrent(scope: GraphScope): boolean;
   quietMs?: number;
+  anchorCacheTtlMs?: number;
   isSelfWritten?: (uuid: string) => boolean;
   onError?: (error: unknown) => void;
 }
+
+const DEFAULT_ANCHOR_CACHE_TTL_MS = 15_000;
 
 /**
  * Mechanical Graph-change observation only: coalesce substantive block changes,
@@ -27,7 +30,9 @@ export interface SourceChangeObserverOptions {
  */
 export function startSourceChangeObserver(host: SourceChangeObserverHost, options: SourceChangeObserverOptions): () => void {
   const quietMs = options.quietMs ?? 1_200;
+  const anchorCacheTtlMs = options.anchorCacheTtlMs ?? DEFAULT_ANCHOR_CACHE_TTL_MS;
   const pending = new Map<string, { content: string; observedAt: number; scope: GraphScope }>();
+  let cachedAnchors: { graphId: string; generation: number; fetchedAt: number; anchors: Map<string, string> } | null = null;
   let stopped = false;
   let flushing = false;
   const valid = (scope: GraphScope) => !stopped && options.isCurrent(scope);
@@ -44,13 +49,25 @@ export function startSourceChangeObserver(host: SourceChangeObserverHost, option
       const client = await options.client();
       if (!valid(scope)) return;
       const graphId = scope.graphId;
-      const index = await client.listObjectAnchorIndex();
-      if (!valid(scope)) return;
-      const anchors = new Map<string, string>();
-      for (const entry of index.objects) {
-        const anchor = entry.anchor && typeof entry.anchor === "object" && !Array.isArray(entry.anchor) ? entry.anchor as { externalId?: unknown; graphId?: unknown } : null;
-        if (anchor?.graphId === graphId && typeof anchor.externalId === "string" && anchor.externalId.trim()) anchors.set(anchor.externalId, entry.object.id);
+      let anchors: Map<string, string>;
+      if (
+        cachedAnchors
+        && cachedAnchors.graphId === graphId
+        && cachedAnchors.generation === scope.generation
+        && Date.now() - cachedAnchors.fetchedAt < anchorCacheTtlMs
+      ) {
+        anchors = cachedAnchors.anchors;
+      } else {
+        const index = await client.listObjectAnchorIndex();
+        if (!valid(scope)) return;
+        anchors = new Map<string, string>();
+        for (const entry of index.objects) {
+          const anchor = entry.anchor && typeof entry.anchor === "object" && !Array.isArray(entry.anchor) ? entry.anchor as { externalId?: unknown; graphId?: unknown } : null;
+          if (anchor?.graphId === graphId && typeof anchor.externalId === "string" && anchor.externalId.trim()) anchors.set(anchor.externalId, entry.object.id);
+        }
+        cachedAnchors = { graphId, generation: scope.generation, fetchedAt: Date.now(), anchors };
       }
+      if (anchors.size === 0) return;
       const ancestryCache = new Map<string, Map<string, string | null>>();
       const ancestorOwner = async (uuid: string): Promise<{ workObjectId: string; contextBlockUuid: string } | null> => {
         if (anchors.has(uuid)) return { workObjectId: anchors.get(uuid)!, contextBlockUuid: uuid };

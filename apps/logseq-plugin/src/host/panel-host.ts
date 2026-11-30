@@ -300,15 +300,28 @@ export class FeaturePanel {
     if (!doc || !view) return;
     const selectors="#left-sidebar,.cp__right-sidebar";
     const observed=new Set<Element>();
-    const observer=typeof view.ResizeObserver === "function" ? new view.ResizeObserver(() => this.resize?.()) : null;
-    const observe=() => doc.querySelectorAll(selectors).forEach(node => { if (!observed.has(node)) { observed.add(node); observer?.observe(node); } });
-    observe();
-    const mutation=new view.MutationObserver(records => {
-      if (!records.some(record => record.target === doc.body || (record.target as Element).closest?.(selectors) || [...Array.from(record.addedNodes),...Array.from(record.removedNodes)].some(node => (node as Element).matches?.(selectors) || (node as Element).querySelector?.(selectors)))) return;
-      observe(); this.resize?.();
+    const resizeObserver=typeof view.ResizeObserver === "function" ? new view.ResizeObserver(() => this.resize?.()) : null;
+    const sidebarMutation=new view.MutationObserver(() => this.resize?.());
+    const attachSidebars=() => {
+      doc.querySelectorAll(selectors).forEach(node => {
+        if (!observed.has(node)) {
+          observed.add(node);
+          resizeObserver?.observe(node);
+          sidebarMutation.observe(node, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
+        }
+      });
+    };
+    attachSidebars();
+    const bodyMutation=new view.MutationObserver(() => {
+      attachSidebars();
+      this.resize?.();
     });
-    mutation.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:["class","style","hidden"]});
-    this.stopLayout=() => { observer?.disconnect(); mutation.disconnect(); observed.clear(); };
+    bodyMutation.observe(doc.body, { attributes: true, attributeFilter: ["class"] });
+    const mainContainer = doc.querySelector("#main-container");
+    if (mainContainer) {
+      bodyMutation.observe(mainContainer, { attributes: true, attributeFilter: ["class"] });
+    }
+    this.stopLayout=() => { resizeObserver?.disconnect(); sidebarMutation.disconnect(); bodyMutation.disconnect(); observed.clear(); };
   }
   private layout(): SidebarLayoutSpec | null {
     const doc = hostDocument(); if (!doc) return null;
