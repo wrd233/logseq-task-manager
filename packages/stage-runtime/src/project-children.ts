@@ -20,6 +20,17 @@ export function renderProjectChildren(
   esc: (text: string) => string,
 ): string {
   if (!project.childWorks.length) return "";
+  const visible = 6;
+  const evidence = project.childWorks.map(child => {
+    // Do not repeat a generic object kind, the parent page title, or route metadata.
+    const trail = child.subtitle.split(" · ").filter(part =>
+      part && part !== child.title && part !== child.objectType && part !== "已绑定目录");
+    const state = formatLifecycleLabel(child.lifecycleState);
+    return [...new Set([state, ...trail, child.pulseLabel].filter(Boolean))].join(" · ");
+  });
+  // Include folded rows in the comparison. A hidden exception must not be
+  // described by a shared status that only fits the first screen.
+  const shared = evidence.length > 1 && evidence.every(value => value === evidence[0]) ? evidence[0] : "";
   const line = (child: ProjectChildren["childWorks"][number], index: number) => {
     const keys = esc(JSON.stringify([project.workKey, child.workKey]));
     const title = esc(child.title);
@@ -31,17 +42,14 @@ export function renderProjectChildren(
     const aside = actions.logseq && actions.dsh
       ? `<button type="button" class="tcs-child-collaborate" data-open-dsh-child="${keys}" aria-label="${esc(actions.dsh)}：${title}">${esc(actions.dsh)}</button>`
       : "";
-    // Do not repeat a generic object kind, the parent page title, or route metadata.
-    const trail = child.subtitle.split(" · ").filter(part =>
-      part && part !== child.title && part !== child.objectType && part !== "已绑定目录");
-    const state = formatLifecycleLabel(child.lifecycleState);
-    const facts = [...new Set([state, ...trail, child.pulseLabel].filter(Boolean))].join(" · ");
-    return `<div class="tcs-child-line" ${index < 6 ? "data-tcs-l2-branch" : ""} data-node-id="${esc(child.workKey)}"${aside ? ' tabindex="-1"' : ""}>
-      ${heading}<span class="tcs-child-facts">${esc(facts)}</span>${aside}
+    const facts = shared ? "" : evidence[index];
+    return `<div class="tcs-child-line" ${index < visible ? "data-tcs-l2-branch" : ""} data-node-id="${esc(child.workKey)}"${aside ? ' tabindex="-1"' : ""}>
+      ${heading}${facts ? `<span class="tcs-child-facts">${esc(facts)}</span>` : ""}${aside}
     </div>`;
   };
   const rows = project.childWorks.map(line);
-  return `<div class="tcs-branch-section"><span>项目内 · ${rows.length} 项</span></div>
-    ${rows.slice(0, 6).join("")}
-    ${rows.length > 6 ? `<details class="tcs-child-more"><summary>其余 ${rows.length} 项</summary>${rows.slice(6).join("")}</details>` : ""}`;
+  const remaining = rows.slice(visible);
+  return `<div class="tcs-branch-section"><span>项目内 · ${rows.length} 项${shared ? ` · ${esc(shared)}` : ""}</span></div>
+    ${rows.slice(0, visible).join("")}
+    ${remaining.length ? `<details class="tcs-child-more"><summary>其余 ${remaining.length} 项</summary>${remaining.join("")}</details>` : ""}`;
 }

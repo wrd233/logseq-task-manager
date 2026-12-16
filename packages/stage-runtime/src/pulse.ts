@@ -347,14 +347,20 @@ function inferAreaDomain(areaName: string): StageAreaDomain {
   return LIFE_AREA_PATTERN.test(areaName) ? "life" : "work";
 }
 
-export function entryPageSegment(entry: StageCatalogEntry): string | null {
-  const loc = entry.location.trim();
-  if (!loc) return null;
-  let parts = loc.split(/[/／›|]|\s+>\s+/).map((s) => s.trim()).filter(Boolean);
-  if (parts.length >= 2 && entry.graphName && parts[0] === entry.graphName.trim()) {
-    parts = parts.slice(1);
+/** The Logseq publisher joins real names using " / ". A slash within a page
+ * name is its namespace, not another level. Keep legacy compact paths readable. */
+function locationParts(entry: Pick<StageCatalogEntry, "location" | "graphName">): string[] {
+  const location = entry.location.trim();
+  const graph = entry.graphName.trim();
+  if (graph && location.startsWith(graph + " / ")) {
+    return location.slice(graph.length + 3).split(" / ").map(part => part.trim()).filter(Boolean);
   }
-  return parts[0] ?? null;
+  const parts = location.split(/[/／›|]|\s+>\s+/u).map(part => part.trim()).filter(Boolean);
+  return parts.length >= 2 && parts[0] === graph ? parts.slice(1) : parts;
+}
+
+export function entryPageSegment(entry: StageCatalogEntry): string | null {
+  return locationParts(entry)[0] ?? null;
 }
 
 const BOILERPLATE_SEGMENT_PATTERNS: readonly RegExp[] = [
@@ -431,15 +437,7 @@ export function formatWorkSubtitle(
     return parts.join(" · ");
   }
 
-  const rawSegments = entry.location
-    .split(/[/／›|]|\s+>\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const withoutGraph =
-    rawSegments.length > 0 && entry.graphName && rawSegments[0] === entry.graphName.trim()
-      ? rawSegments.slice(1)
-      : rawSegments;
-
+  const withoutGraph = locationParts(entry);
   let journalDate: string | null = null;
   const meaningful: string[] = [];
   const normTitle = entry.title.trim().toLocaleLowerCase();
@@ -525,7 +523,8 @@ function buildExplicitAreaColdStart(
   };
 
   // 1. Collect explicit Area pages & Project page index
-  const projectPageByLowerTitle = new Map<string, StageCatalogEntry>();
+  const projectPageByIdentity = new Map<string, StageCatalogEntry>();
+  const pageIdentity = (graphId: string, title: string) => JSON.stringify([graphId, title.trim().toLocaleLowerCase()]);
   const nonAreaEntries: StageCatalogEntry[] = [];
   for (const entry of entries) {
     const kind = entry.objectType.toLowerCase();
@@ -534,7 +533,7 @@ function buildExplicitAreaColdStart(
       continue;
     }
     if (entry.workRef.kind === "logseq" && entry.workRef.sourceKind === "page" && kind === "project") {
-      projectPageByLowerTitle.set(entry.title.trim().toLocaleLowerCase(), entry);
+      projectPageByIdentity.set(pageIdentity(entry.graphId, entry.title), entry);
     }
     nonAreaEntries.push(entry);
   }
@@ -550,7 +549,7 @@ function buildExplicitAreaColdStart(
     }
     if (entry.workRef.kind === "logseq" && entry.workRef.sourceKind === "block") {
       const seg = entryPageSegment(entry);
-      const owningProject = seg ? projectPageByLowerTitle.get(seg.toLocaleLowerCase()) : undefined;
+      const owningProject = seg ? projectPageByIdentity.get(pageIdentity(entry.graphId, seg)) : undefined;
       if (owningProject) {
         const prevTs = effectiveUpdatedAt.get(owningProject.workKey) ?? owningProject.updatedAt;
         if (entry.updatedAt > prevTs) effectiveUpdatedAt.set(owningProject.workKey, entry.updatedAt);
