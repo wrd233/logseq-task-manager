@@ -1,0 +1,155 @@
+{
+  "base": "b4679748803d01869e252eff3c7def82ede687a2",
+  "environment": {
+    "platform": "macOS 15.1 arm64",
+    "node": "20.20.2",
+    "logseq": "0.10.15",
+    "chrome": "159.0.8154.108",
+    "playwright": "1.66.0",
+    "fixture": "isolated local file graph, 2026-12-16 UTC+08; no private graphs or live calendar"
+  },
+  "render": {
+    "fixture": {
+      "inbox": 50,
+      "commitments": 2,
+      "backlog": 7,
+      "daysAway": 3,
+      "daysSinceProject": 7
+    },
+    "baseline": [
+      {
+        "viewport": "1160x740",
+        "first": 43,
+        "today": 62
+      },
+      {
+        "viewport": "758x610",
+        "first": 38,
+        "today": 56
+      }
+    ],
+    "r2": [
+      {
+        "viewport": "1160x740",
+        "first": 15,
+        "today": 26
+      },
+      {
+        "viewport": "758x610",
+        "first": 15,
+        "today": 22
+      }
+    ],
+    "cases": 16,
+    "horizontalOverflow": 0,
+    "obscuredResumeCenters": 0,
+    "unintendedTimers": 0
+  },
+  "native": {
+    "resume": {
+      "target": "655a1001-1682-4a02-aa01-024303a96002",
+      "r1": "IFRAME",
+      "r2": "TEXTAREA",
+      "samplesMs": [
+        292,
+        513,
+        734,
+        953,
+        1212,
+        1474,
+        1765,
+        2094,
+        2402
+      ],
+      "caret": 54,
+      "timerStarted": false
+    },
+    "capture": {
+      "sameBlock": true,
+      "offsetBefore": 10,
+      "offsetAfter": 10,
+      "outsideClickReopen": "same graph and source required",
+      "actualRef": "da722516-92bf-4c66-8611-a9d20e98669b",
+      "readBack": true
+    },
+    "journal": {
+      "personalText": "灯灭了以后，桥下还有人在等我们交班。",
+      "otherContent": "native id only",
+      "projectQuoteIncluded": false,
+      "questionIncluded": false
+    },
+    "stop": {
+      "uuid": "6b227920-8541-4ebd-8e92-1db357595619",
+      "writes": 2,
+      "resultingBlocks": 1,
+      "metadataHeaderUnchanged": true
+    },
+    "shutdown": "2026-12-17 morning",
+    "week": "2026-12-21",
+    "quarter": "港口运维",
+    "offline": {
+      "reconnectedWaitMs": 5750,
+      "storedBeforeRetry": 0,
+      "storedAfterRetry": 1,
+      "draftRetained": true
+    },
+    "droppedReply": {
+      "upstream": 200,
+      "repeatedEnter": true,
+      "posts": 1,
+      "stored": 1,
+      "focusedDraftVisibleAfterMs": 5500,
+      "clearedAfterReopen": true
+    }
+  },
+  "companion": {
+    "before": {
+      "tidy": 4,
+      "mcp": 4,
+      "failed": "mcp-card-m1-catalog"
+    },
+    "r2": {
+      "tidy": 4,
+      "mcp": 5,
+      "tools": 20,
+      "http200": 9,
+      "exit": 0,
+      "temporaryStateRemoved": true
+    },
+    "modelCredentialsUsed": false
+  },
+  "writeRecheck": {
+    "source": "da722516-92bf-4c66-8611-a9d20e98669b",
+    "target": "655a1001-1682-4a02-aa01-024303a96002",
+    "path": "项目随记 > 看原处 > 找工作 > 栈桥切换方案 > 写作",
+    "r2": {
+      "independentRepeats": 2,
+      "stable": 0
+    },
+    "r3": {
+      "runs": 4,
+      "stable": 1,
+      "editorAvailableMs": [
+        259,
+        259
+      ],
+      "unmountMs": [
+        359,
+        358
+      ]
+    },
+    "r4": {
+      "runs": 3,
+      "stable": 3,
+      "frameSampleReturnMs": [
+        902,
+        390,
+        925
+      ],
+      "caret": 54,
+      "timerStarted": false,
+      "physicalFileReadBack": true,
+      "typed": "记录好时间差，先让接班人照图复核。"
+    }
+  }
+}
