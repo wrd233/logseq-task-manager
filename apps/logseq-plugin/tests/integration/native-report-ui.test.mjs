@@ -653,3 +653,58 @@ test('only source-order leading properties collapse, preserving page references,
     } finally {dispose();}
   } finally {await f.close();}
 });
+
+test('a page swap can release the SDK lease before unmounting its still-focused native field',async()=>{
+  const f=await reportFixture(1400);
+  try {
+    f.content('root','PARA:: [[PARA/Project]]');
+    await f.tick();
+    const native=f.browser.document.querySelector('#main-content-container .ls-block');
+    const editor=native.querySelector('.block-editor');
+    const edit=globalThis.logseq.Editor.editBlock;
+    let attempts=0;
+    globalThis.logseq.Editor.editBlock=async uuid=>{
+      attempts++;
+      if(!editor.isConnected)native.append(editor);
+      await edit(uuid);
+      if(attempts===1){
+        schedule(()=>f.editing(false),110);
+        schedule(()=>{editor.querySelector('textarea').blur();editor.remove();},210);
+      }
+    };
+    const panel=f.work.panel.root;
+    panel.querySelector('.wb-write-entry').click();
+    await nativeReady(f,'b0');
+    await delay(730);
+    assert.equal(attempts,2,'wait for actual teardown, then retry once');
+    assert.equal(f.browser.document.activeElement,editor.querySelector('textarea'));
+    assert.equal(panel.querySelector('.wb-status').dataset.writingFailure,undefined);
+    assert.equal(panel.querySelector('.wb-writing-aside').hidden,false);
+  }finally{await f.close();}
+});
+
+test('pressing a key while a routed editor mounts relinquishes the right to retry its focus',async()=>{
+  const f=await reportFixture(1400);
+  try {
+    f.content('root','PARA:: [[PARA/Project]]');
+    await f.tick();
+    const native=f.browser.document.querySelector('#main-content-container .ls-block');
+    const editor=native.querySelector('.block-editor');
+    const edit=globalThis.logseq.Editor.editBlock;
+    let attempts=0;
+    globalThis.logseq.Editor.editBlock=async uuid=>{
+      attempts++;
+      if(!editor.isConnected)native.append(editor);
+      await edit(uuid);
+      if(attempts===1){
+        editor.querySelector('textarea').dispatchEvent(new f.browser.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+        editor.querySelector('textarea').blur();
+        editor.remove();f.editing(false);
+      }
+    };
+    f.work.panel.root.querySelector('.wb-write-entry').click();
+    await delay(930);
+    assert.equal(attempts,1,'never steal focus back after Escape');
+    assert.equal(f.browser.document.activeElement,f.browser.document.body);
+  }finally{await f.close();}
+});

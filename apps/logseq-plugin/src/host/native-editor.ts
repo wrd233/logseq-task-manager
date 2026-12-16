@@ -101,41 +101,51 @@ export class NativeEditorHost {
       !this.input(uuid) && !!this.block(uuid);
   }
 
-  /** Some Desktop routes recycle the native editor one frame group after mounting.
-   * Reacquire once, only after teardown to BODY and before any new human input. */
-  private async observeRoutedCaret(uuid: string, valid: () => boolean, verify: () => Promise<boolean>): Promise<boolean> {
-    const doc = this.document;
-    if (!doc) return false;
-    const route = doc.defaultView?.location.hash;
-    const current = () => !this.disposed && valid() && !this.composing && doc.defaultView?.location.hash === route;
-    let interacted = false;
-    let retried = false;
-    let end = Date.now() + 460;
+  /** Desktop can release its editing lease before unmounting the first textarea.
+   * Start the input guard before editBlock, then observe on the visible host clock:
+   * the hidden plugin frame can be throttled beyond the whole transition. */
+  private async openRoutedCaret(uuid: string, valid: () => boolean, verify: () => Promise<boolean>): Promise<boolean> {
+    const doc = this.document, view = doc?.defaultView;
+    if (!doc || !view) return false;
+    const route = view.location.hash, initial = doc.activeElement;
+    const current = () => !this.disposed && valid() && view.location.hash === route;
+    const now = () => view.performance.now();
+    let interacted = false, observed = false, retried = false;
     const userInput = () => { interacted = true; };
     const events = ["pointerdown", "keydown", "beforeinput", "compositionstart"] as const;
-    for (const type of events) doc.addEventListener(type, userInput, true);
+    const documents = new Set([doc, document]);
+    for (const target of documents) for (const type of events) target.addEventListener(type, userInput, true);
     try {
-      do {
-        if (!current()) return false;
-        const active = doc.activeElement;
-        const field = this.input(uuid);
-        const focused = !!field && active === field && await this.editing() === uuid;
-        if (interacted) return focused && current();
-        if (!focused && !retried && !field && active === doc.body && this.block(uuid)) {
-          if (!await this.canRestoreRouted(uuid) || !await verify() || !current() || interacted || doc.activeElement !== doc.body) return false;
+      await logseq.Editor.editBlock(uuid);
+      let end = now() + 560;
+      while (current()) {
+        const lease = await this.editing();
+        if (!current() || (lease && lease !== uuid)) return false;
+        const active = doc.activeElement, field = this.input(uuid);
+        const focused = !!field && active === field && lease === uuid && this.visible(field);
+        if (interacted || this.composing) return focused;
+        if (focused) observed = true;
+        else if (active !== field && active !== doc.body && (observed || active !== initial)) return false;
+        else if (!observed && field && lease === uuid && (active === doc.body || active === initial)) {
+          this.focusExisting(uuid, current);
+        } else if (!retried && !field && active === doc.body && this.block(uuid) && (observed || now() >= end)) {
+          // A missing SDK lease alone is not teardown. Wait until the actual field
+          // is gone, and recheck scope, source and intent before a single re-edit.
+          await this.frames();
+          if (!current() || interacted || this.composing || doc.activeElement !== doc.body ||
+              this.input(uuid) || !this.block(uuid) || !await this.canRestoreRouted(uuid) || !await verify() ||
+              !current() || interacted || this.composing || doc.activeElement !== doc.body ||
+              this.input(uuid) || !this.block(uuid)) return false;
           retried = true;
           await logseq.Editor.editBlock(uuid);
-          if (interacted || !await this.inputReady(uuid, current)) return false;
-          end = Math.max(end, Date.now() + 140);
-        } else if (!focused && active !== doc.body) {
-          // Focus belongs elsewhere now. A route retry is not permission to take it back.
-          return false;
+          end = Math.max(end, now() + 200);
         }
-        await new Promise<void>(resolve => setTimeout(resolve, 25));
-      } while (Date.now() < end);
-      return current() && doc.activeElement === this.input(uuid) && await this.editing() === uuid;
+        if (now() >= end) return focused && current();
+        await new Promise<void>(resolve => view.setTimeout(resolve, 25));
+      }
+      return false;
     } finally {
-      for (const type of events) doc.removeEventListener(type, userInput, true);
+      for (const target of documents) for (const type of events) target.removeEventListener(type, userInput, true);
     }
   }
 
@@ -160,6 +170,10 @@ export class NativeEditorHost {
     const available = () => routed && holdAfterRoute ? this.canRestoreRouted(uuid) : this.available();
     if (!valid() || !await available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     if (!valid() || !await verify() || !valid()) throw new Error("NATIVE_SOURCE_EXPIRED");
+    if (routed && holdAfterRoute) {
+      if (!await this.openRoutedCaret(uuid,valid,verify)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
+      return;
+    }
     await logseq.Editor.editBlock(uuid);
     if (!await this.inputReady(uuid,valid)) {
       // A delayed route can cancel the first edit. Retry once only if no native input is active.
@@ -167,7 +181,6 @@ export class NativeEditorHost {
       await logseq.Editor.editBlock(uuid);
       if (!await this.inputReady(uuid,valid)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
     }
-    if (routed && holdAfterRoute && !await this.observeRoutedCaret(uuid,valid,verify)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
   }
   private async waitForBlock(uuid: string, valid: () => boolean): Promise<boolean> {
     for (let attempt=0; !this.block(uuid) && attempt<60; attempt++) {
