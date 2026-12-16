@@ -708,3 +708,33 @@ test('pressing a key while a routed editor mounts relinquishes the right to retr
     assert.equal(f.browser.document.activeElement,f.browser.document.body);
   }finally{await f.close();}
 });
+
+for(const dirty of [false,true]) test(`cold host stale editing acknowledgement ${dirty?'never replaces a detached draft':'cannot block verified writing'}`,async()=>{
+  const f=await reportFixture(1400);
+  try {
+    f.content('root','PARA:: [[PARA/Project]]');await f.tick();
+    const native=f.browser.document.querySelector('#main-content-container .ls-block');
+    const editor=native.querySelector('.block-editor');
+    editor.remove();
+    const saved=f.blocks.get('b7').content;
+    f.editing('b7',dirty?saved+' 尚未保存':saved);
+    const edit=globalThis.logseq.Editor.editBlock;
+    globalThis.logseq.Editor.editBlock=async uuid=>{native.append(editor); await edit(uuid);};
+    globalThis.logseq.Editor.exitEditingMode=async()=>{f.nativeCalls.push(['exit']);};
+    const panel=f.work.panel.root;
+    panel.querySelector('.wb-write-entry').click();
+    if(dirty){
+      await delay(180);
+      assert.equal(panel.querySelector('.wb-status').dataset.writingFailure,'editing-in-progress');
+      assert.match(panel.querySelector('.wb-status').textContent,/确认左侧没有未保存的文字后.*Esc/u);
+      assert.equal(await globalThis.logseq.Editor.getEditingBlockContent(),saved+' 尚未保存');
+      assert.deepEqual(f.nativeCalls,[],'never force-close a detached, unsaved draft');
+    }else{
+      await nativeReady(f,'b0');await delay(710);await f.tick();
+      assert.equal(panel.querySelector('.wb-status').dataset.writingFailure,undefined);
+      assert.equal(panel.querySelector('.wb-writing-aside').hidden,false);
+      assert.deepEqual(f.nativeCalls,[['locate','b0','fixture'],['edit','b0']]);
+    }
+    assert.equal(f.blocks.get('b7').content,saved);
+  }finally{await f.close();}
+});

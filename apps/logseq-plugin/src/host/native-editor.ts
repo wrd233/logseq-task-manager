@@ -14,8 +14,30 @@ export class NativeEditorHost {
     this.document?.addEventListener("compositionend",this.end,true);
   }
   get isComposing(): boolean { return this.composing; }
+  get hasEditorField(): boolean {
+    return !!this.document?.querySelector(".block-editor textarea, .block-editor [contenteditable=true], [id^=edit-block-]:is(textarea,input,[contenteditable=true])");
+  }
   async editing(): Promise<string | boolean> { return this.disposed ? true : logseq.Editor.checkEditing(); }
   async available(): Promise<boolean> { const editing=await this.editing(); return !this.disposed && !this.composing && !editing; }
+  /** Desktop's SDK can retain an edit id while no editor exists. Only an
+   * explicit writing request, and a draft equal to its native saved block,
+   * can pass that stale acknowledgement. Never clear the SDK state here. */
+  async editingForWriting(valid: () => boolean, writing: boolean): Promise<string | boolean> {
+    const lease = await this.editing(), doc = this.document, view = doc?.defaultView;
+    if (!writing || typeof lease !== "string" || !lease || !doc || !view || !valid()) return lease;
+    const active = doc.activeElement, route = view.location.hash;
+    const untouched = () => !this.disposed && valid() && !this.composing && view.location.hash === route &&
+      doc.activeElement === active && (active === doc.body || active?.tagName === "IFRAME") &&
+      !this.hasEditorField;
+    if (!untouched()) return lease;
+    try {
+      const [draft, saved] = await Promise.all([logseq.Editor.getEditingBlockContent(), logseq.Editor.getBlock(lease)]);
+      const stillEditing = await this.editing();
+      if (!untouched()) return stillEditing || true;
+      if (stillEditing !== lease) return stillEditing;
+      return typeof draft === "string" && saved?.uuid === lease && saved.content === draft ? false : lease;
+    } catch { return lease; }
+  }
   async expose(panel: FeaturePanel): Promise<"beside" | "switch"> {
     const mode=await panel.exposeNative(() => this.showReturn());
     if (mode === "switch") this.showReturn(); else this.hideReturn();
@@ -119,7 +141,7 @@ export class NativeEditorHost {
       await logseq.Editor.editBlock(uuid);
       let end = now() + 560;
       while (current()) {
-        const lease = await this.editing();
+        const lease = this.input(uuid) ? await this.editing() : await this.editingForWriting(current, !interacted);
         if (!current() || (lease && lease !== uuid)) return false;
         const active = doc.activeElement, field = this.input(uuid);
         const focused = !!field && active === field && lease === uuid && this.visible(field);
@@ -151,26 +173,27 @@ export class NativeEditorHost {
 
   async open(uuid: string, page: string, valid: () => boolean, verify: () => Promise<boolean>, holdAfterRoute = false): Promise<void> {
     if (!valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
-    if (!await this.available() || !valid()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
+    const initial = async () => !this.composing && !await this.editingForWriting(valid, holdAfterRoute);
+    if (!await initial() || !valid()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     // Avoid resetting an already rendered page. SDK routing acknowledgements precede its native DOM.
     const routed = !this.block(uuid);
     if (routed) {
       // SDK routing acknowledgements precede its native DOM.
       await logseq.App.pushState("page",{name:page},{anchor:`block-content-${uuid}`});
-      if (!await this.waitForBlock(uuid,valid)) {
+      if (!await this.waitForBlock(uuid,valid,initial)) {
         // A native collapsed ancestor may keep a source off the page entirely.
         // Zoom into that exact block without changing any native fold properties.
-        if (!valid() || !await this.available() || !await verify() || !valid()) throw new Error("NATIVE_SOURCE_EXPIRED");
+        if (!valid() || !await initial() || !await verify() || !valid()) throw new Error("NATIVE_SOURCE_EXPIRED");
         await logseq.App.pushState("page",{name:uuid});
-        if (!await this.waitForBlock(uuid,valid)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
+        if (!await this.waitForBlock(uuid,valid,initial)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
       }
     }
     await this.frames();
     this.block(uuid)?.scrollIntoView?.({block:"nearest",inline:"nearest"});
-    const available = () => routed && holdAfterRoute ? this.canRestoreRouted(uuid) : this.available();
+    const available = async () => await initial() || routed && holdAfterRoute && await this.canRestoreRouted(uuid);
     if (!valid() || !await available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     if (!valid() || !await verify() || !valid()) throw new Error("NATIVE_SOURCE_EXPIRED");
-    if (routed && holdAfterRoute) {
+    if (holdAfterRoute) {
       if (!await this.openRoutedCaret(uuid,valid,verify)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
       return;
     }
@@ -182,10 +205,10 @@ export class NativeEditorHost {
       if (!await this.inputReady(uuid,valid)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
     }
   }
-  private async waitForBlock(uuid: string, valid: () => boolean): Promise<boolean> {
+  private async waitForBlock(uuid: string, valid: () => boolean, available: () => Promise<boolean>): Promise<boolean> {
     for (let attempt=0; !this.block(uuid) && attempt<60; attempt++) {
       if (!valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
-      if (!await this.available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
+      if (!await available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
       await new Promise<void>(resolve=>setTimeout(resolve,25));
     }
     return !!this.block(uuid);

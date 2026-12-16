@@ -153,6 +153,7 @@ export class WorkViewReport {
   preferArticle(): void { if (this.defaultMode === "report") this.plans.preferArticle(); }
   get nativeActive(): boolean { return !!this.native; }
   get readingActive(): boolean { return !!this.reading; }
+  get nativeEditorMounted(): boolean { return this.editor.hasEditorField; }
   get composing(): boolean { return this.editor.isComposing; }
   sessionBookmark():ReadingBookmark {return this.native?.bookmark??this.suspended??this.host.renderer.bookmark(true);}
   get rows(): SourceRow[] | null {
@@ -364,7 +365,7 @@ export class WorkViewReport {
     if (this.source && await this.editor.editing() === uuid) {
       const fragment=reportFragment(this.source,logseqSourceId(this.source.scope.graphId,uuid));
       if (!fragment) return deny("source-not-in-scope");
-      return this.openNative({schemaVersion:1,scope:fragment.scope,sourceId:fragment.sourceId,contentVersion:fragment.contentVersion,structureVersion:this.source.structureVersion,position:{kind:"block"}}, focus);
+      return this.openNative({schemaVersion:1,scope:fragment.scope,sourceId:fragment.sourceId,contentVersion:fragment.contentVersion,structureVersion:this.source.structureVersion,position:{kind:"block"}}, focus, holdAfterRoute);
     }
     const target=await this.forBlock(uuid);
     if (!target.ok) return target;
@@ -391,7 +392,7 @@ export class WorkViewReport {
     const valid=()=>ticket===this.navigation && this.valid(scope,lifetime);
     try {
       if (this.host.renderer.composing || this.editor.isComposing) return deny("editing-in-progress");
-      const existing=await this.editor.editing();
+      const existing=await this.editor.editingForWriting(valid,holdAfterRoute);
       if (!valid()) return deny("scope-mismatch");
       // A live input is a lease on that UUID. Do not refresh the displayed
       // snapshot, route again or reload its value just to continue writing.
@@ -432,14 +433,16 @@ export class WorkViewReport {
       const revision=this.host.revision(), current=()=>valid() && revision === this.host.revision();
       if (!valid() || await this.host.currentGraph() !== scope.graphId || !valid()) return deny("scope-mismatch");
       if (resolved.value.position.kind !== "block") return deny("native-navigation-requires-block");
-      const uuid=resolved.value.target.blockUuid, editing=await this.editor.editing();
+      const uuid=resolved.value.target.blockUuid, editing=await this.editor.editingForWriting(current,holdAfterRoute);
       if (editing && editing !== uuid) return deny("editing-in-progress");
       const block=await logseq.Editor.getBlock(uuid);
       if (!valid() || !block) return deny("source-unavailable");
       if (typeof block.content !== "string" || await sha256(block.content) !== resolved.value.contentVersion) return deny("stale-content");
       const page=await logseq.Editor.getPage(block.page.id);
-      const currentEditing=await this.editor.editing();
-      if (!valid() || !page || this.editor.isComposing || (currentEditing && currentEditing !== uuid)) return deny("editing-in-progress");
+      const currentEditing=await this.editor.editingForWriting(current,holdAfterRoute);
+      if (!valid()) return deny("scope-mismatch");
+      if (!page) return deny("source-unavailable");
+      if (this.editor.isComposing || (currentEditing && currentEditing !== uuid)) return deny("editing-in-progress");
       if (await this.host.currentGraph() !== scope.graphId || !valid()) return deny("scope-mismatch");
       if (!current()) return deny("source-changed-during-read");
       const bookmark=this.host.renderer.bookmark(true, focus);

@@ -760,7 +760,7 @@ export class WorkView {
     // Reuse a previously open native editor, including its selection. Fresh writing
     // uses source order, never the top metadata row or a saved presentation order.
     if (this.draft?.uuid) {
-      await this.locate(this.draft.uuid);
+      await this.locate(this.draft.uuid, undefined, true);
       this.showEvidence(scope);
       return;
     }
@@ -792,7 +792,7 @@ export class WorkView {
   }
 
   private async locate(uuid: string, control?: ReadingFocus["control"], holdAfterRoute = false): Promise<void> {
-    if (!this.report.composing && !this.renderer.composing && typeof logseq.Editor.exitEditingMode === "function") {
+    if (!holdAfterRoute && !this.report.composing && !this.renderer.composing && typeof logseq.Editor.exitEditingMode === "function") {
       const editing = await logseq.Editor.checkEditing();
       if (typeof editing === "string" && editing !== uuid) {
         await logseq.Editor.exitEditingMode(false).catch(() => undefined);
@@ -807,7 +807,12 @@ export class WorkView {
     if (!this.valid(scope)) return;
     if (!result.ok) {
       this.status.dataset.writingFailure = result.reason;
-      if (result.reason === "editing-in-progress") throw new Error("左侧仍在编辑。按 Esc 结束编辑后再试。");
+      if (result.reason === "editing-in-progress") {
+        if (holdAfterRoute && !this.report.nativeEditorMounted && !this.report.composing && !this.renderer.composing) {
+          throw new Error("Logseq 没有交回光标。确认左侧没有未保存的文字后，点一下正文、按 Esc，再试写作。");
+        }
+        throw new Error("请先完成左侧的编辑，再试写作。");
+      }
       if (result.reason === "native-input-unavailable") throw new Error("光标没能停在原段。请点正文后再写。");
       throw new Error("没能定位这段原文。请从更多选项重新读取。");
     }
