@@ -368,3 +368,27 @@ test("an unverified blind return offers a one-click retry without a second appen
     assert.equal(f.doc.querySelector("[data-free-return]"), null);
   } finally { await f.dispose(); }
 });
+
+test("Desktop focuses the main document and removes the editor on blank paper: reopen the same source draft, not the page draft", async () => {
+  const f = fixture();
+  try {
+    const main = f.doc.querySelector("main")!;
+    main.tabIndex = -1;
+    const field = await f.open();
+    f.type(field, "先看受潮的接头");
+    f.outside();
+    f.editor.remove();
+    main.focus();
+    await delay(5);
+    assert.equal(f.doc.activeElement === main, true);
+    f.key(main, ".", true);
+    await delay(5);
+    const reopened = f.doc.querySelector<HTMLInputElement>(".tc-free-blind input")!;
+    assert.equal(reopened.value, "先看受潮的接头");
+    f.key(reopened, "Enter");
+    await delay(100);
+    assert.equal(f.notes.length, 1);
+    assert.equal(f.doc.activeElement === f.editor, true);
+    assert.equal(f.editor.selectionStart, 7);
+  } finally { await f.dispose(); }
+});

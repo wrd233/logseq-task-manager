@@ -270,6 +270,7 @@ const FREE_NOTES_CSS = `
 }
 .tc-free-tools button,
 .tc-free-return button,
+.tc-free-blind-hint button,
 .tc-free-pad button {
   padding: 3px 7px;
   border: 0;
@@ -615,7 +616,10 @@ export class FreeNotesController {
   private retryNotice: HTMLElement | null = null;
   private blindCleanup: (() => void) | undefined;
   private tucked: { scope: FreeNotesScope; route: string | undefined; day: number; anchor: FocusAnchor; editor: Element } | undefined;
-  private readonly forgetTucked = () => {
+  private readonly forgetTucked = (event?: Event) => {
+    // Desktop tears down the textarea and focuses the paper itself on a
+    // gutter click. That focus transition is part of the same dismissal.
+    if (event?.type === "focusin" && event.target === this.doc?.getElementById("main-content-container")) return;
     this.tucked = undefined;
     this.doc?.removeEventListener("pointerdown", this.forgetTucked, true);
     this.doc?.removeEventListener("focusin", this.forgetTucked, true);
@@ -776,9 +780,10 @@ export class FreeNotesController {
     if (route && route !== "#/" && route !== "#/journals" && !route.startsWith("#/page/")) return;
     this.clearReturn();
     let originalEditor = doc.activeElement;
-    // With BODY focused, a generic "first editor" lookup could expose a draft
-    // from another pane. Only a just-tucked, still-mounted source can resume.
-    const emptyFocus = !originalEditor || originalEditor === doc.body;
+    // A bare page is not authority to read the first visible editor's draft.
+    const main = doc.getElementById("main-content-container");
+    const onMain = !!main && originalEditor === main;
+    const emptyFocus = !originalEditor || originalEditor === doc.body || onMain;
     let anchor = emptyFocus ? null : this.focusAnchor.captureAnchor();
     const tucked = emptyFocus ? this.tucked : undefined;
     this.forgetTucked();
@@ -830,16 +835,22 @@ export class FreeNotesController {
       const sameContext = tucked && tucked.route === route && tucked.day === journalDayFromMs(Date.now())
         && tucked.scope.graphId === scope.graphId && tucked.scope.kind === scope.kind
         && tucked.scope.uuid === scope.uuid && tucked.scope.journalPage === scope.journalPage;
-      if (sameContext && tucked.editor.isConnected && tucked.editor.ownerDocument === doc
-        && tucked.editor.closest(".ls-block[blockid]")?.getAttribute("blockid") === tucked.anchor.uuid
-        && !tucked.editor.closest('[hidden],[aria-hidden="true"]')
-        && (!doc.documentElement.clientWidth || tucked.editor.getClientRects().length)) {
-        originalEditor = tucked.editor;
-        anchor = tucked.anchor;
+      if (sameContext) {
+        const source = tucked.editor.isConnected ? tucked.editor
+          : onMain && /^[\w-]+$/u.test(tucked.anchor.uuid)
+            ? main.querySelector('.ls-block[blockid="' + tucked.anchor.uuid + '"]') : null;
+        if (source?.ownerDocument === doc
+          && source.closest(".ls-block[blockid]")?.getAttribute("blockid") === tucked.anchor.uuid
+          && !source.closest('[hidden],[aria-hidden="true"],#right-sidebar,.references-blocks,.block-ref')
+          && (!doc.documentElement.clientWidth || source.getClientRects().length)) {
+          originalEditor = tucked.editor;
+          anchor = tucked.anchor;
+        }
       }
-      key = "tc/free-note/v1/" + JSON.stringify([
-        scope.graphId, scope.kind, scope.uuid, scope.journalPage, anchor?.uuid ?? scope.uuid,
+      const keyFor = (uuid?: string) => "tc/free-note/v1/" + JSON.stringify([
+        scope.graphId, scope.kind, scope.uuid, scope.journalPage, uuid ?? scope.uuid,
       ]);
+      key = keyFor(anchor?.uuid);
       // An IPC lookup must never replace a phrase already being composed.
       if (!touched && !input.value && !retired && !this.focusAnchor.isComposing) {
         const saved = this.drafts.read(key)[0];
@@ -848,7 +859,23 @@ export class FreeNotesController {
           input.value = saved.text;
           hint.textContent = "未提交 · 回车写入";
         } else if (sameContext && !anchor) {
-          hint.textContent = "原段还有草稿，回原段再按快捷键";
+          const priorKey = keyFor(tucked.anchor.uuid);
+          const previous = this.drafts.read(priorKey)[0];
+          if (previous) {
+            const recover = this.makeButton("取回原段草稿", "recover");
+            recover.addEventListener("click", () => {
+              if (retired || busy || touched || input.value || this.focusAnchor.isComposing
+                || route !== doc.defaultView?.location.hash || tucked.day !== journalDayFromMs(Date.now())) return;
+              key = priorKey;
+              draft = previous;
+              anchor = tucked.anchor;
+              originalEditor = tucked.editor;
+              input.value = draft.text;
+              hint.textContent = "未提交 · 回车写入";
+              input.focus();
+            });
+            hint.replaceChildren(recover);
+          }
         }
       } else if (input.value) checkpoint();
       return scope;
@@ -917,7 +944,7 @@ export class FreeNotesController {
       if (retired) return;
       const ownedFocus = ownsEditor();
       retire();
-      if (onPaper && ownedFocus && scope && text.trim() && anchor && originalEditor?.tagName === "TEXTAREA") {
+      if (onPaper && (ownedFocus || doc.activeElement === main) && scope && text.trim() && anchor && originalEditor?.tagName === "TEXTAREA") {
         this.tucked = { scope, route, anchor, editor: originalEditor, day: journalDayFromMs(Date.now()) };
         doc.addEventListener("pointerdown", this.forgetTucked, true);
         doc.addEventListener("focusin", this.forgetTucked, true);
