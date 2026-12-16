@@ -379,6 +379,8 @@ export interface StageUnassignedWork {
 }
 
 export interface StageSnapshot {
+  /** A missing lastSyncedAt while offline means we have no trustworthy remote counts. */
+  connection?: { status: "online" | "offline"; lastSyncedAt?: number };
   version: number;
   generatedAt: number;
   viewport: StageViewport;

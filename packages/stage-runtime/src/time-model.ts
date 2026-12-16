@@ -1,4 +1,5 @@
 import type {
+  CalendarDiagnostics,
   CalendarHardEvent,
   DayCalendarOverviewEntry,
   GentleFrictionInfo,
@@ -111,6 +112,21 @@ export function shortMonthDayLabel(key: string): string {
 
 export function dateLabel(key: string): string {
   return `${shortMonthDayLabel(key)} ${weekdayShortLabel(key)}`;
+}
+
+/** Action destinations are absolute, even when planning from tomorrow's page. */
+export function destinationLabel(key: string, slot?: TimeSlotId): string {
+  if (!validDate(key)) return "日期未确定";
+  const [, month, day] = key.split("-");
+  return `${Number(month)} 月 ${Number(day)} 日（${weekdayShortLabel(key)}）${slot ? slotShortLabel(slot) : ""}`;
+}
+
+/** The old CLI only supplies status. Lack of any diagnostics is never an empty calendar. */
+export function calendarIssue(diagnostics?: CalendarDiagnostics): string | null {
+  if (diagnostics?.status === "permission-denied" || diagnostics?.availability === "denied") return "日历未授权";
+  if (diagnostics?.status === "error" || diagnostics?.availability === "error") return "日历暂时无法读取";
+  if (diagnostics?.status !== "ok" || diagnostics.availability === "unconnected") return "日历未连接";
+  return null;
 }
 
 export function relativeDateLabel(key: string, today: string): string {
@@ -238,14 +254,13 @@ export function computeSlotRemainingMinutes(slot: SemanticSlotSpec, hardEvents: 
 export function buildSlotFrictionPrompt(
   slotId: TimeSlotId,
   existingTitles: readonly string[],
+  targetDate?: string,
 ): GentleFrictionInfo | null {
   const spec = SEMANTIC_SLOT_BY_ID[slotId];
   if (existingTitles.length < spec.softCap) return null;
   const firstTitle = existingTitles[0] ?? "当前事项";
-  const message =
-    slotId === "morning"
-      ? `「${spec.name}」已满（建议 ${spec.softCap} 项，当前：${firstTitle}）：替换当前主线、顺延至明天上午，还是仍然叠加？`
-      : `「${spec.name}」已达建议容量（${existingTitles.length}/${spec.softCap} 项）：替换、顺延至明天，还是仍然叠加？`;
+  const when = targetDate ? destinationLabel(targetDate) + spec.name : spec.name;
+  const message = `${when}已满，已有「${firstTitle}」${existingTitles.length > 1 ? `等 ${existingTitles.length} 件事` : ""}。`;
   return {
     scope: "day-slot",
     targetId: slotId,

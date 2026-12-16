@@ -3,6 +3,7 @@ import {
   DEFAULT_SEMANTIC_SLOTS,
   buildSlotFrictionPrompt,
   buildWeekFrictionPrompt,
+  calendarIssue,
   computeSlotRemainingMinutes,
   computeWeekCapacitySummary,
   dateKeyFromMs,
@@ -286,6 +287,15 @@ export class TimeEngine {
     this.registry = initial ? structuredClone(initial) : emptyTimeRegistry(now);
   }
 
+  /** Isolate a tentative write, including undo and proposal state, until the host commits it. */
+  fork(): TimeEngine {
+    const next = new TimeEngine(this.registry);
+    next.ghostProposals = structuredClone(this.ghostProposals);
+    next.undoSnapshot = structuredClone(this.undoSnapshot);
+    next.seq = this.seq;
+    return next;
+  }
+
   getRegistry(): TimeRegistryFile {
     return structuredClone(this.registry);
   }
@@ -338,7 +348,7 @@ export class TimeEngine {
     const openTitles = this.registry.dayItems
       .filter((i) => i.state === "open" && i.date === date && i.slotId === slotId)
       .map((i) => i.title);
-    return buildSlotFrictionPrompt(slotId, openTitles);
+    return buildSlotFrictionPrompt(slotId, openTitles, date);
   }
 
   checkWeekFriction(weekKey: string, recommendedMax = 5): GentleFrictionInfo | null {
@@ -457,6 +467,8 @@ export class TimeEngine {
       areaId: input.areaId ?? linkedMove?.areaId ?? null,
       projectWorkKey: input.projectWorkKey ?? linkedMove?.projectWorkKey ?? null,
       ...(input.workRef ?? linkedMove?.workRef ? { workRef: (input.workRef ?? linkedMove?.workRef)! } : {}),
+      ...(linkedMove?.lastBlockUuid ? { lastBlockUuid: linkedMove.lastBlockUuid } : {}),
+      ...(linkedMove?.lastStopNote ? { lastStopNote: linkedMove.lastStopNote } : {}),
       state: "open",
       actualMinutes: 0,
       carryoverCount: 0,
@@ -1133,6 +1145,24 @@ export class TimeEngine {
       openMoveCount,
     });
 
+    // Calendar coverage is a fact, not a default. Older adapters have only the current week.
+    const issue = calendarIssue(calendarDiagnostics);
+    if (issue) {
+      weekCapacity.summary = issue;
+      for (const day of weekCapacity.dailyOverview) day.summary = issue;
+    }
+    const followingMonday = offsetDate(wk, 7);
+    const nextWeekMoves = this.registry.weekMoves
+      .filter((m) => m.weekKey === followingMonday && m.state !== "dropped")
+      .map((m) => structuredClone(m));
+    const nextWeekCapacity = !issue && validDate(calendarDiagnostics?.throughDate)
+      && calendarDiagnostics.throughDate >= offsetDate(followingMonday, 4)
+      ? computeWeekCapacitySummary({
+          today, weekKey: followingMonday, hardEvents,
+          openMoveCount: nextWeekMoves.filter((m) => m.state === "open").length,
+        })
+      : undefined;
+
     const buildSlotsForDate = (targetDate: string): SlotSnapshot[] => {
       const dateHardEvents = hardEvents.filter((e) => e.date === targetDate);
       return DEFAULT_SEMANTIC_SLOTS.map((spec) => {
@@ -1196,6 +1226,8 @@ export class TimeEngine {
       weekKey: wk,
       weekCapacity,
       weekMoves,
+      nextWeekMoves,
+      ...(nextWeekCapacity ? { nextWeekCapacity } : {}),
       todaySlots,
       tomorrowSlots,
       carryoverItems,

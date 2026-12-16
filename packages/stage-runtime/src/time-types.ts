@@ -30,6 +30,9 @@ export interface CalendarHardEvent {
 }
 
 export interface CalendarDiagnostics {
+  /** End of the actual calendar read, inclusive. Never infer future coverage from today's result. */
+  throughDate?: string;
+  availability?: "ok" | "unconnected" | "denied" | "error";
   status: "ok" | "permission-denied" | "unavailable" | "disabled" | "error";
   eventCount: number;
   footprintCalendarName: string;
@@ -205,6 +208,8 @@ export interface TimeSnapshot {
   tomorrowDate: string;
   weekKey: string;
   weekCapacity: WeekCapacitySummary;
+  nextWeekCapacity?: WeekCapacitySummary;
+  nextWeekMoves?: WeekMoveItem[];
   weekMoves: WeekMoveItem[];
   todaySlots: SlotSnapshot[];
   tomorrowSlots: SlotSnapshot[];

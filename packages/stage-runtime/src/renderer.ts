@@ -1,3 +1,5 @@
+import { createFieldDrafts, type DraftRevision } from "./field-drafts.ts";
+import { resolveWork, withWorkRef } from "./work-target.ts";
 import { DEFAULT_SWEEP_WINDOW_TIME, pocketLabel } from "./inbox-classifier.ts";
 import { areaDomainLabel, defaultAreaPositionForRole, focusRoleLabel } from "./pulse.ts";
 import {
@@ -10,6 +12,9 @@ import { REFLECTION_CSS, createReflectionView, type MountedReflectionView } from
 import { reflectToday } from "./reflection.ts";
 import {
   buildSlotFrictionPrompt,
+  calendarIssue,
+  destinationLabel,
+  offsetDate,
   compactHours,
   compactMinutes,
   dateKey,
@@ -21,6 +26,7 @@ import type {
   ActiveFocusSession,
   StageViewTab,
   TimeSlotId,
+  TimeUserAction,
 } from "./time-types.ts";
 import type {
   StageAdvancementItem,
@@ -41,6 +47,13 @@ import type {
 
 export interface StageViewPort {
   source: StageViewportSource;
+  retryConnection?(): Promise<void>;
+  onOpenJournal?(): boolean | Promise<boolean>;
+  /** In-memory, scoped by the host to the current graph. Never a persistence receipt. */
+  drafts?: Map<string, string>;
+  readProjectFreeNotes?(input: { graphId: string; date: string }): Promise<readonly {
+    blockUuid: string; text: string; at: number; title?: string;
+  }[]>;
   dispatch(action: StageUserAction): Promise<StageSnapshot | void> | StageSnapshot | void;
   onOpenWork?(project: StageProjectNode): void | Promise<void>;
   onOpenInLogseq?(project: StageProjectNode): void | Promise<void>;
@@ -1036,6 +1049,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ${port.showCloseButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-close title="关闭 / Esc">✕</button>` : ""}
       </div>
     </div>
+    <div class="tcs-connection" data-tcs-connection hidden role="status">
+      <span data-connection-message></span>
+      ${port.retryConnection ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-retry-connection>重新连接</button>` : ""}
+    </div>
     <div class="tcs-body">
       <div class="tcs-stage-wrap">
         <div class="tcs-legend" data-tcs-legend>
@@ -1050,7 +1067,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-stage" data-tcs-stage></div>
         <div class="tcs-radar" data-tcs-radar style="display:none"></div>
         <div class="tcs-change-pill" data-tcs-pill style="display:none"></div>
-        <div class="tcs-toast" data-tcs-toast style="display:none"></div>
+        <div class="tcs-toast" role="status" aria-live="polite" data-tcs-toast style="display:none"></div>
         <div class="tcs-l3-overlay" data-tcs-l3 style="display:none"></div>
         <div class="tcs-restart-overlay" data-tcs-restart style="display:none"></div>
       </div>
@@ -1095,6 +1112,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const tetherSvg = root.querySelector<SVGSVGElement>("[data-tcs-tether]")!;
   const bodyEl = root.querySelector<HTMLElement>(".tcs-body")!;
 
+  const connectionEl = root.querySelector<HTMLElement>("[data-tcs-connection]")!;
+  const connectionMessage = connectionEl.querySelector<HTMLElement>("[data-connection-message]")!;
+  const sessionDrafts = new Map<string, string>();
+  const drafts = createFieldDrafts(root, () => port.drafts ?? sessionDrafts);
   let snapshot: StageSnapshot | null = null;
   let pendingSnapshot: StageSnapshot | null = null;
   let userDispatchDepth = 0;
@@ -1121,6 +1142,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     areaId?: string | null;
     projectWorkKey?: string | null;
     inboxId?: string;
+    draft?: DraftRevision;
   } | null = null;
   let recentlySolidifiedIds = new Set<string>();
   let recentlyPlacedIds = new Set<string>();
@@ -1153,19 +1175,68 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     return (active as HTMLElement).isContentEditable === true;
   };
 
-  const runAction = async (action: StageUserAction, toast?: string) => {
+  const runAction = async (action: StageUserAction, toast?: string, draft?: DraftRevision) => {
+    if (disposed || drafts.composing || !drafts.begin(draft)) return false;
     userDispatchDepth += 1;
+    let confirmed = false;
     try {
-      const res = await port.dispatch(action);
-      if (res && !disposed) {
+      const res = await port.dispatch(withWorkRef(snapshot, action));
+      if (!res || (res.connection?.status === "offline" && action.type !== "set-viewport")) {
+        showToast("未收到保存确认，请先核对再重试");
+        return false;
+      }
+      confirmed = true;
+      drafts.finish(draft, true);
+      if (!disposed) {
         pendingSnapshot = null;
         update(res);
+        if (toast) showToast(toast);
       }
-      if (toast) showToast(toast);
+      return true;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败，请稍后重试");
+      if (!disposed) showToast(err instanceof Error ? err.message : "未能保存，请稍后重试");
+      return false;
     } finally {
+      if (!confirmed) drafts.finish(draft, false);
       userDispatchDepth = Math.max(0, userDispatchDepth - 1);
+    }
+  };
+  connectionEl.querySelector<HTMLButtonElement>("[data-retry-connection]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    try {
+      await port.retryConnection?.();
+    } catch {
+      showToast("仍未连接。输入还在，可以稍后再试。");
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  let starting = false;
+  const startTimer = async (action: Extract<TimeUserAction, { type: "start-focus" }>) => {
+    if (!snapshot || starting || drafts.composing) return;
+    if (snapshot.time?.activeFocus) {
+      showToast("已有一段计时，请先在安排里结束它。");
+      return;
+    }
+    starting = true;
+    try {
+      const res = await port.dispatch(withWorkRef(snapshot, { type: "time", action }));
+      if (disposed) return;
+      if (res) update(res);
+      const active = res?.time?.activeFocus;
+      if (!active || res?.connection?.status === "offline" || (action.dayItemId && active.dayItemId !== action.dayItemId)) {
+        showToast("计时未获确认，请先核对安排。");
+      } else if (port.onFocusStarted) {
+        await port.onFocusStarted(active);
+      } else {
+        showToast(`已开始计时：${active.title}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "未能开始计时");
+    } finally {
+      starting = false;
     }
   };
 
@@ -1984,6 +2055,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const renderInbox = (snap: StageSnapshot) => {
+    if (snap.connection?.status === "offline" && !snap.connection.lastSyncedAt) {
+      inboxCountEl.textContent = "";
+      inboxSubEl.textContent = "伴随服务未连接，暂时读不到收件。";
+      inboxTabsEl.replaceChildren();
+      inboxDiagEl.replaceChildren();
+      inboxListEl.replaceChildren();
+      return;
+    }
     const activeItems = snap.inbox.filter((i) => !i.cooled);
     const cooledItems = snap.inbox.filter((i) => i.cooled);
     const sweepItems = activeItems.filter((i) => i.pocket === "sweep");
@@ -2135,7 +2214,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         if (item.pocket === "sweep") {
           actionRow = `
             <button type="button" class="tcs-inbox-chip-btn is-primary" data-sweep-done="${esc(item.id)}">办完划掉</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-sweep-tomorrow="${esc(item.id)}">锁进明日</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-sweep-tomorrow="${esc(item.id)}">留到 ${destinationLabel(snap.time?.tomorrowDate ?? offsetDate(dateKey(), 1))}</button>
             <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
             <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
           `;
@@ -2321,11 +2400,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
     }
 
-    const calDiag = time.calendarDiagnostics;
-    const calNotice =
-      calDiag && calDiag.status === "permission-denied"
-        ? `<div class="tcs-diag-notice" style="margin:0 0 18px;"><strong>Apple 日历暂未授权</strong><div style="color:var(--tcs-muted);margin-top:2px;">${esc(calDiag.guidance ?? calDiag.message ?? "")}</div></div>`
-        : "";
+    const issue = calendarIssue(time.calendarDiagnostics);
+    const calNotice = issue
+      ? `<div class="tcs-cal-issue">${esc(issue)}${time.calendarDiagnostics?.guidance ? ` · ${esc(time.calendarDiagnostics.guidance)}` : ""}</div>`
+      : "";
 
     stageEl.innerHTML = `
       <div class="tcs-paper-wrap ${animCls}" data-drop-week="true">
@@ -2333,7 +2411,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           <div class="tcs-paper-date-group">
             <span class="tcs-paper-date">本周 · ${esc(dateLabel(cap.weekKey))} 起</span>
           </div>
-          <span class="tcs-paper-submeta">${esc(cap.summary)}</span>
+          <span class="tcs-paper-submeta">${issue ? "" : esc(cap.summary)}</span>
         </div>
 
         <div class="tcs-week-strip">
@@ -2343,12 +2421,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               const pct = d.busyMinutes > 0 ? Math.min(100, Math.max(12, Math.round((d.busyMinutes / 240) * 100))) : 0;
               const dayNum = Number(d.date.slice(8, 10));
               const dayHead = `${d.weekdayLabel} ${dayNum}${d.isToday ? " · 今" : isTomorrow ? " · 明" : ""}`;
-              const daySub = d.busyMinutes > 0 ? `${compactHours(d.busyMinutes)} 日程` : "留白";
+              const daySub = issue ? "未读取" : d.busyMinutes > 0 ? `${compactHours(d.busyMinutes)} 日程` : "无日程";
               return `
-                <div class="tcs-week-day ${d.isToday ? "is-today" : ""} ${isTomorrow ? "is-tomorrow" : ""}" title="${esc(d.summary)}">
+                <div class="tcs-week-day ${d.isToday ? "is-today" : ""} ${isTomorrow ? "is-tomorrow" : ""}" title="${esc(issue ?? d.summary)}">
                   <span>${esc(dayHead)}</span>
                   <span class="tcs-week-day-sub">${esc(daySub)}</span>
-                  <div class="tcs-week-bar"><div class="tcs-week-bar-fill" style="width:${pct}%"></div></div>
+                  ${issue ? "" : `<div class="tcs-week-bar"><div class="tcs-week-bar-fill" style="width:${pct}%"></div></div>`}
                 </div>`;
             })
             .join("")}
@@ -2411,9 +2489,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                           <span class="tcs-hover-acts">
                             ${
                               m.state === "open"
-                                ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-week-to-day="${esc(m.id)}|morning">今上</button>
-                                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-day="${esc(m.id)}|afternoon">今下</button>
-                                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-tomorrow="${esc(m.id)}|morning">排明日</button>`
+                                ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-week-to-day="${esc(m.id)}|morning" title="${destinationLabel(time.today,"morning")}">今上午</button>
+                                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-day="${esc(m.id)}|afternoon" title="${destinationLabel(time.today,"afternoon")}">今下午</button>
+                                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-tomorrow="${esc(m.id)}|morning">${destinationLabel(time.tomorrowDate,"morning")}</button>`
                                 : ""
                             }
                             <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-toggle="${esc(m.id)}">${m.state === "done" ? "重开" : "完成"}</button>
@@ -2425,7 +2503,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             }
 
             <form class="tcs-line-form" data-week-add-form style="margin-top:14px;">
-              <input class="tcs-line-input" type="text" name="title" placeholder="写一条本周推进块，回车装入..." maxlength="200" />
+              <input data-plan-draft="week:${esc(time.weekKey)}" class="tcs-line-input" type="text" name="title" placeholder="写一条本周推进块，回车装入..." maxlength="200" />
               <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-accent">装入</button>
             </form>
           </div>
@@ -2455,6 +2533,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         </div>
       </div>
     `;
+    drafts.restore();
     // Keep candidate list accessible for click handler
     stageEl.dataset.weekCandidates = JSON.stringify(candidates.slice(0, 14));
   };
@@ -2492,7 +2571,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           ${
             finishingFocusInline
               ? `<form class="tcs-line-form" data-focus-finish-form style="margin-top:0;">
-                  <input class="tcs-line-input" type="text" name="stopNote" placeholder="留一句停点便条，回车结束..." maxlength="240" style="min-width:200px;" />
+                  <input data-plan-draft="focus:${esc(activeFocus.id)}" class="tcs-line-input" type="text" name="stopNote" placeholder="留一句停点便条，回车结束..." maxlength="240" style="min-width:200px;" />
                   <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-primary">确认结束</button>
                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-focus-finish-cancel>取消</button>
                 </form>`
@@ -2519,7 +2598,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               </span>
             </div>
             <div style="display:flex;gap:2px;flex-shrink:0;">
-              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-carryover="${esc(c.id)}|to-today">放入今日</button>
+              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-carryover="${esc(c.id)}|to-today">放入 ${destinationLabel(time.today, c.slotId)}</button>
               <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|to-week">退回本周</button>
               <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|drop">撤掉</button>
             </div>
@@ -2535,7 +2614,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <span>${esc(pendingFriction.message)}</span>
         <div style="display:flex;gap:4px;flex-wrap:wrap;">
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-friction-resolve="replace">替换当前</button>
-          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延至明天</button>
+          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延到 ${destinationLabel(offsetDate(pendingFriction.date ?? activeDate, 1), pendingFriction.slotId)}</button>
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="stack">仍然叠加</button>
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="cancel">取消</button>
         </div>
@@ -2564,20 +2643,18 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             .join("")
         : "";
 
-    const calDiag = time.calendarDiagnostics;
-    const calNotice =
-      calDiag && calDiag.status === "permission-denied"
-        ? `<div class="tcs-diag-notice" style="margin:0 0 18px;"><strong>Apple 日历暂未授权</strong><div style="color:var(--tcs-muted);margin-top:2px;">${esc(calDiag.guidance ?? calDiag.message ?? "")}</div></div>`
-        : "";
+    const issue = calendarIssue(time.calendarDiagnostics);
+    const calNotice = issue
+      ? `<div class="tcs-cal-issue">${esc(issue)}${time.calendarDiagnostics?.guidance ? ` · ${esc(time.calendarDiagnostics.guidance)}` : ""}</div>`
+      : "";
 
     const slotsHtml = activeSlots
       .map((slot) => {
         const openCount = slot.items.filter((i) => i.state === "open").length;
         const isMorning = slot.spec.id === "morning";
-        const spaceText =
-          slot.busyMinutes > 0
-            ? `硬日程 ${compactHours(slot.busyMinutes)} · 剩 ${compactHours(slot.remainingMinutes)}`
-            : `约 ${slot.spec.nominalHours}h 可用`;
+        const spaceText = issue ? "" : slot.busyMinutes > 0
+          ? `固定日程 ${compactHours(slot.busyMinutes)}`
+          : "没有固定日程";
         return `
           <div class="tcs-paper-slot" data-drop-slot="${slot.spec.id}">
             <div class="tcs-slot-head">
@@ -2630,13 +2707,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                           : ""
                       }
                       ${
-                        !isTomorrow && isMorning && item.state === "open" && !item.calendarShield
+                        !issue && !isTomorrow && isMorning && item.state === "open" && !item.calendarShield
                           ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-shield="${esc(item.id)}">日历护盾</button>`
                           : ""
                       }
                       ${
                         isTomorrow && item.state === "open"
-                          ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-move-today="${esc(item.id)}|${slot.spec.id}">移到今天</button>`
+                          ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-move-today="${esc(item.id)}|${slot.spec.id}">移到 ${destinationLabel(time.today, slot.spec.id)}</button>`
                           : ""
                       }
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-toggle="${esc(item.id)}">${item.state === "done" ? "重开" : "完成"}</button>
@@ -2646,7 +2723,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               })
               .join("")}
             <form class="tcs-line-form" data-slot-add-form="${slot.spec.id}">
-              <input class="tcs-line-input" type="text" name="title" placeholder="放入「${esc(slot.spec.name)}」，回车确认..." maxlength="200" />
+              <input data-plan-draft="slot:${esc(activeDate)}:${slot.spec.id}" class="tcs-line-input" type="text" name="title" placeholder="放入「${esc(slot.spec.name)}」，回车确认..." maxlength="200" />
               <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-ghost">放入</button>
             </form>
           </div>`;
@@ -2682,7 +2759,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                     </div>
                     <span class="tcs-hover-acts">
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-sweep-done="${esc(item.id)}">办完划掉</button>
-                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sweep-tomorrow="${esc(item.id)}">锁进明日</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sweep-tomorrow="${esc(item.id)}">留到 ${destinationLabel(snap.time?.tomorrowDate ?? offsetDate(dateKey(), 1))}</button>
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
                     </span>
@@ -2713,9 +2790,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                           ${areaName ? `<div class="tcs-paper-row-meta"><span class="tcs-paper-row-area">${esc(areaName)}</span></div>` : ""}
                         </div>
                         <span class="tcs-hover-acts">
-                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="morning" data-week-to-tomorrow="${esc(m.id)}|morning">上</button>
-                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="afternoon" data-week-to-tomorrow="${esc(m.id)}|afternoon">下</button>
-                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="evening" data-week-to-tomorrow="${esc(m.id)}|evening">晚</button>
+                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="morning" data-week-to-tomorrow="${esc(m.id)}|morning">上午</button>
+                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="afternoon" data-week-to-tomorrow="${esc(m.id)}|afternoon">下午</button>
+                          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="evening" data-week-to-tomorrow="${esc(m.id)}|evening">晚上</button>
                         </span>
                       </div>`;
                   })
@@ -2770,6 +2847,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         }
       </div>
     `;
+    drafts.restore();
   };
 
   const renderOverlays = (snap: StageSnapshot) => {
@@ -2847,6 +2925,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const update = (next: StageSnapshot) => {
+    if (disposed) return;
+    const off = next.connection?.status === "offline";
+    const lastSync = next.connection?.lastSyncedAt;
+    const unknown = off && !lastSync;
+    connectionEl.hidden = !off;
+    connectionMessage.textContent = off ? (lastSync
+      ? `伴随服务未连接 · 只读，最后同步于 ${formatShortTime(lastSync)}`
+      : "伴随服务未连接，暂时读不到安排。") : "";
     const sig = stageRenderSignature(next);
     if (sig === lastRenderSignature) {
       snapshot = next;
@@ -2854,7 +2940,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     const nextTab: StageViewTab = next.viewport.activeTab ?? "season";
     const stayingInReflect = nextTab === "reflect" && lastActiveTab === "reflect" && Boolean(reflectionView && stageEl.contains(reflectionView.element));
-    if (userDispatchDepth === 0 && isEditingInsideStage() && !stayingInReflect) {
+    if (drafts.composing || (userDispatchDepth === 0 && isEditingInsideStage() && !stayingInReflect)) {
       pendingSnapshot = next;
       return;
     }
@@ -2932,8 +3018,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const sweepCnt = pockets?.sweepCount ?? next.inbox.filter((i) => !i.cooled && i.pocket === "sweep").length;
     const commitCnt = pockets?.commitCount ?? next.inbox.filter((i) => !i.cooled && i.pocket === "commit").length;
     const sparkCnt = pockets?.sparkCount ?? next.inbox.filter((i) => !i.cooled && i.pocket === "spark").length;
-    inboxToggleBtn.textContent = `三口袋 ${sweepCnt}·${commitCnt}·${sparkCnt}`;
-    inboxToggleBtn.title = `小尾巴 ${sweepCnt} · 别忘 ${commitCnt} · 想法 ${sparkCnt}`;
+    inboxToggleBtn.textContent = "收件";
+    inboxToggleBtn.title = unknown ? "收件未读取" : `小尾巴 ${sweepCnt} · 别忘 ${commitCnt} · 想法 ${sparkCnt}`;
     inboxToggleBtn.classList.toggle(
       "is-sweep-ready",
       isSweepWindowActive(pockets?.sweepWindowTime ?? DEFAULT_SWEEP_WINDOW_TIME) && sweepCnt > 0,
@@ -2984,6 +3070,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           ledger: next.flowLedger ?? [],
         });
       rf.update(rfSnap);
+    } else if (unknown && !next.time && !isSeason) {
+      stageEl.innerHTML = `<div class="tcs-empty">连上伴随服务后再看安排。</div>`;
     } else if (activeTab === "week") {
       renderWeekView(next, animCls);
     } else if (activeTab === "today") {
@@ -3001,6 +3089,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       stageEl.scrollTop = prevScrollTop;
     }
 
+    drafts.restore();
     renderInbox(next);
     renderOverlays(next);
     renderL3(next);
@@ -3061,19 +3150,22 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     areaId?: string | null;
     projectWorkKey?: string | null;
     inboxId?: string;
+    draft?: DraftRevision;
   }) => {
     if (!snapshot) return;
     const isTomorrowTarget = Boolean(input.date && snapshot.time?.tomorrowDate && input.date === snapshot.time.tomorrowDate);
     const targetSlots = isTomorrowTarget ? snapshot.time?.tomorrowSlots : snapshot.time?.todaySlots;
     const slotSnap = targetSlots?.find((s) => s.spec.id === input.slotId);
     const openTitles = (slotSnap?.items ?? []).filter((i) => i.state === "open").map((i) => i.title);
-    const friction = buildSlotFrictionPrompt(input.slotId, openTitles);
+    const baseDate = input.date ?? snapshot.time?.today ?? dateKey();
+    const friction = buildSlotFrictionPrompt(input.slotId, openTitles, baseDate);
     if (friction) {
       pendingFriction = {
         slotId: input.slotId,
         ...(input.date ? { date: input.date } : {}),
         title: input.title,
         message: friction.message,
+        ...(input.draft ? { draft: input.draft } : {}),
         ...(input.weekMoveId !== undefined ? { weekMoveId: input.weekMoveId } : {}),
         ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
         ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
@@ -3087,7 +3179,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
       return;
     }
-    const dayPrefix = isTomorrowTarget ? "明日 · " : "";
+    const destination = destinationLabel(baseDate, input.slotId);
     void runAction(
       {
         type: "time",
@@ -3101,9 +3193,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
         },
       },
-      `已放入「${dayPrefix}${slotDisplayLabel(input.slotId)}」`,
-    ).then(() => {
-      if (input.inboxId) {
+      `已放入 ${destination}`, input.draft,
+    ).then((saved) => {
+      if (saved && input.inboxId) {
         void runAction({ type: "archive-inbox-items", inboxIds: [input.inboxId] });
       }
     });
@@ -3156,13 +3248,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   root.addEventListener("submit", (event) => {
     const form = event.target as HTMLFormElement | null;
     if (!form || !snapshot) return;
+    if (drafts.composing) { event.preventDefault(); return; }
     if (form.hasAttribute("data-week-add-form")) {
       event.preventDefault();
       const input = form.querySelector<HTMLInputElement>('input[name="title"]');
       const title = input?.value.trim() ?? "";
       if (!title) return;
-      if (input) input.value = "";
-      void runAction({ type: "time", action: { type: "add-week-move", title } }, "已装入本周容器");
+      const weekKey = snapshot.time?.weekKey;
+      if (!input || !weekKey) return;
+      void runAction({ type: "time", action: { type: "add-week-move", weekKey, title } },
+        `已放入 ${destinationLabel(weekKey)}这一周`, drafts.remember(input));
       return;
     }
     const slotId = form.dataset.slotAddForm as TimeSlotId | undefined;
@@ -3171,20 +3266,23 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const input = form.querySelector<HTMLInputElement>('input[name="title"]');
       const title = input?.value.trim() ?? "";
       if (!title) return;
-      if (input) input.value = "";
+      if (!input) return;
+      const draft = drafts.remember(input);
       const targetDate = dayViewMode === "tomorrow" ? snapshot.time?.tomorrowDate : snapshot.time?.today;
-      requestPlaceIntoSlot({ slotId, ...(targetDate ? { date: targetDate } : {}), title });
+      requestPlaceIntoSlot({ slotId, ...(targetDate ? { date: targetDate } : {}), title, ...(draft ? { draft } : {}) });
       return;
     }
     if (form.hasAttribute("data-focus-finish-form")) {
       event.preventDefault();
       const input = form.querySelector<HTMLInputElement>('input[name="stopNote"]');
       const stopNote = input?.value.trim() ?? "";
-      finishingFocusInline = false;
+      const active = snapshot.time?.activeFocus;
+      if (!input || !active) return;
       void runAction(
-        { type: "time", action: { type: "finish-focus", ...(stopNote ? { stopNote } : {}) } },
-        stopNote ? "已结束专注并记录停点" : "已结束专注并累计投入时长",
-      );
+        { type: "time", action: { type: "finish-focus", sessionId: active.id, ...(stopNote ? { stopNote } : {}) } },
+        stopNote ? "本次计时已结束，已记下停点。清单未改动。" : "本次计时已结束，清单未改动。",
+        drafts.remember(input),
+      ).then((saved) => { if (saved) finishingFocusInline = false; });
     }
   });
 
@@ -3201,7 +3299,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   root.addEventListener("click", (event) => {
     const target = event.target as HTMLElement | null;
-    if (!target || !snapshot) return;
+    if (!target || !snapshot || drafts.composing) return;
 
     // Restart flip-card controls
     if (target.closest("[data-restart-skip]")) {
@@ -3286,32 +3384,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       activeRestartDeck = null;
       restartSlideIndex = 0;
       renderRestartDeck();
-      const launchFocus = async () => {
-        if (deck.kind === "workbench-gap") {
-          await port.dispatch({ type: "time", action: { type: "ack-workbench-restart" } });
-        }
-        const res = await port.dispatch({
-          type: "time",
-          action: {
-            type: "start-focus",
-            title: deck.suggestedActionTitle,
-            slotId: "morning",
-            areaId: deck.areaId ?? null,
-            projectWorkKey: deck.projectWorkKey ?? null,
-            workRef: deck.workRef ?? null,
-            ...(deck.focusRole ? { focusRole: deck.focusRole } : {}),
-            ...(deck.lastBlockUuid ? { lastBlockUuid: deck.lastBlockUuid } : {}),
-          },
-        });
-        if (res && !disposed) update(res);
-        const active = res?.time?.activeFocus ?? snapshot?.time?.activeFocus;
-        if (active && port.onFocusStarted) {
-          await port.onFocusStarted(active);
-        } else {
-          showToast(`已进入现场并开始专注：${deck.suggestedActionTitle}`);
-        }
-      };
-      void launchFocus().catch((e) => showToast(e instanceof Error ? e.message : "启动专注失败"));
+      void startTimer({
+        type: "start-focus",
+        title: deck.suggestedActionTitle,
+        slotId: "morning",
+        areaId: deck.areaId ?? null,
+        projectWorkKey: deck.projectWorkKey ?? null,
+        workRef: deck.workRef ?? null,
+        ...(deck.focusRole ? { focusRole: deck.focusRole } : {}),
+        ...(deck.lastBlockUuid ? { lastBlockUuid: deck.lastBlockUuid } : {}),
+      });
       return;
     }
     const l2RestartKey = target.closest<HTMLElement>("[data-l2-restart]")?.dataset.l2Restart;
@@ -3361,12 +3443,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         return;
       }
       const mode = frictionChoice as "replace" | "defer-tomorrow" | "stack";
-      const label =
-        mode === "replace"
-          ? `已替换「${slotDisplayLabel(req.slotId)}」当前项`
-          : mode === "defer-tomorrow"
-            ? `已顺延至明天「${slotDisplayLabel(req.slotId)}」`
-            : `已叠加放入「${slotDisplayLabel(req.slotId)}」`;
+      const base = req.date ?? snapshot.time?.today ?? dateKey();
+      const when = destinationLabel(mode === "defer-tomorrow" ? offsetDate(base, 1) : base, req.slotId);
+      const label = mode === "replace" ? `已替换 ${when}的安排`
+        : mode === "defer-tomorrow" ? `已顺延到 ${when}` : `已放入 ${when}`;
       void runAction(
         {
           type: "time",
@@ -3381,9 +3461,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             ...(req.projectWorkKey !== undefined ? { projectWorkKey: req.projectWorkKey } : {}),
           },
         },
-        label,
-      ).then(() => {
-        if (req.inboxId) void runAction({ type: "archive-inbox-items", inboxIds: [req.inboxId] });
+        label, req.draft,
+      ).then((saved) => {
+        if (!saved && snapshot && !disposed) {
+          pendingFriction = req;
+          renderTodayView(snapshot, "");
+        }
+        if (saved && req.inboxId) void runAction({ type: "archive-inbox-items", inboxIds: [req.inboxId] });
       });
       return;
     }
@@ -3455,7 +3539,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       if (itemId && (slotId === "morning" || slotId === "afternoon" || slotId === "evening")) {
         void runAction(
           { type: "time", action: { type: "move-day-item", itemId, date: snapshot.time.today, slotId } },
-          `已移入今日「${slotDisplayLabel(slotId)}」`,
+          `已移到 ${destinationLabel(snapshot.time.today, slotId)}`,
         );
       }
       return;
@@ -3474,7 +3558,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (carryover) {
       const [itemId, decision] = carryover.split("|");
       if (itemId && (decision === "to-today" || decision === "to-week" || decision === "drop")) {
-        const msg = decision === "to-today" ? "已放入今日" : decision === "to-week" ? "已退回本周容器" : "已撤掉该遗留项";
+        const slot = snapshot.time?.carryoverItems.find((item) => item.id === itemId)?.slotId;
+        const msg = decision === "to-today" ? `已放入 ${destinationLabel(snapshot.time?.today ?? dateKey(), slot)}`
+          : decision === "to-week" ? `已退回 ${destinationLabel(snapshot.time?.weekKey ?? dateKey())}这一周` : "已从先前安排移除";
         void runAction({ type: "time", action: { type: "triage-carryover", itemId, decision } }, msg);
       }
       return;
@@ -3484,23 +3570,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const found = snapshot.time.todaySlots.flatMap((s) => s.items).find((i) => i.id === dayFocus);
       if (found) {
         const area = found.areaId ? snapshot.areas.find((a) => a.id === found.areaId) : undefined;
-        void Promise.resolve(
-          port.dispatch({
-            type: "time",
-            action: {
-              type: "start-focus",
-              dayItemId: found.id,
-              ...(area ? { focusRole: area.focusRole } : {}),
-            },
-          }),
-        )
-          .then((res) => {
-            if (res && !disposed) update(res);
-            const active = res?.time?.activeFocus ?? snapshot?.time?.activeFocus;
-            if (active && port.onFocusStarted) void port.onFocusStarted(active);
-            else showToast(`已开始专注：${found.title}`);
-          })
-          .catch((e) => showToast(e instanceof Error ? e.message : "启动专注失败"));
+        const ref = resolveWork(snapshot, found);
+        void startTimer({ type: "start-focus", dayItemId: found.id,
+          ...(ref ? { workRef: ref.workRef } : {}),
+          ...(area ? { focusRole: area.focusRole } : {}) });
       }
       return;
     }
@@ -3674,7 +3747,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       void Promise.resolve(port.dispatch({ type: "refine-inbox-ai" }))
         .then((res) => {
           refiningAi = false;
-          if (res && !disposed) update(res);
+          if (!res || res.connection?.status === "offline") throw new Error("未收到建议，请稍后再试");
+          if (!disposed) update(res);
           showToast("AI 轻梳理完成（仅展示建议，未改动任何原笔记）");
         })
         .catch((err) => {
@@ -3693,7 +3767,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const sweepTomorrowId = target.closest<HTMLElement>("[data-sweep-tomorrow]")?.dataset.sweepTomorrow;
     if (sweepTomorrowId) {
       event.stopPropagation();
-      void runAction({ type: "sweep-complete", inboxId: sweepTomorrowId, disposition: "tomorrow" }, "已锁进明日小尾巴，不再在脑中挂念");
+      void runAction({ type: "sweep-complete", inboxId: sweepTomorrowId, disposition: "tomorrow" }, `已留到 ${destinationLabel(snapshot.time?.tomorrowDate ?? offsetDate(dateKey(), 1))}再看`);
       return;
     }
     const movePocketRaw = target.closest<HTMLElement>("[data-move-pocket]")?.dataset.movePocket;
@@ -3725,7 +3799,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             },
           },
           "已装入本周容器",
-        ).then(() => void runAction({ type: "archive-inbox-items", inboxIds: [inboxItem.id] }));
+        ).then((saved) => { if (saved) void runAction({ type: "archive-inbox-items", inboxIds: [inboxItem.id] }); });
       }
       return;
     }
@@ -4063,7 +4137,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             },
           },
           "已从 Inbox 装入本周容器",
-        ).then(() => void runAction({ type: "archive-inbox-items", inboxIds: [inboxItem.id] }));
+        ).then((saved) => { if (saved) void runAction({ type: "archive-inbox-items", inboxIds: [inboxItem.id] }); });
       }
       return;
     }
@@ -4114,7 +4188,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     drawTethers();
   };
   const onRestartKeyDown = (event: KeyboardEvent) => {
-    if (!activeRestartDeck) return;
+    if (!activeRestartDeck || event.isComposing || drafts.composing) return;
     const tag = (event.target as HTMLElement | null)?.tagName ?? "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (event.key === "Escape") {
@@ -4157,7 +4231,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   root.addEventListener("focusout", () => {
     setTimeout(() => {
-      if (disposed || !pendingSnapshot || isEditingInsideStage()) return;
+      if (disposed || !pendingSnapshot || drafts.composing || isEditingInsideStage()) return;
       const queued = pendingSnapshot;
       pendingSnapshot = null;
       update(queued);
