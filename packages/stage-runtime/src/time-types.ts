@@ -216,6 +216,10 @@ export interface TimeSnapshot {
   nextWeekConstraint?: Pick<CalendarHardEvent, "date" | "title" | "startTime" | "endTime">;
   previousWeekFocus?: { sessionCount: number; minutes: number; latest: CompletedFocusRecord };
   nextWeekMoves?: WeekMoveItem[];
+  /** Appointments already linked to a next-week move might be beyond tomorrow. */
+  nextWeekPlacements?: Array<{ weekMoveId: string; date: string; slotId: TimeSlotId }>;
+  /** Other days this week, excluding rows already sent in slots or carryover. */
+  otherWeekDays?: DaySlotItem[];
   weekMoves: WeekMoveItem[];
   todaySlots: SlotSnapshot[];
   tomorrowSlots: SlotSnapshot[];

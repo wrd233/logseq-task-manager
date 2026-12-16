@@ -1334,6 +1334,28 @@ export class TimeEngine {
 
     const repeatCarryoverItems = carryoverItems.filter((i) => i.carryoverCount >= 3);
 
+    // Add only the missing part of the current week. Never clone the entire
+    // day history or infer completion from a truncated list of focus records.
+    const otherWeekDays: DaySlotItem[] = [];
+    const nextIds = new Set(nextWeekMoves.map(move => move.id));
+    const nextWeekPlacements: NonNullable<TimeSnapshot["nextWeekPlacements"]> = [];
+    const placementKeys = new Set<string>();
+    for (const item of this.registry.dayItems) {
+      if (item.state === "dropped") continue;
+      if (item.weekMoveId && nextIds.has(item.weekMoveId)) {
+        // A linked item can be rescheduled outside that week. Removal still
+        // depends on the real link, not on the title or an assumed date range.
+        const slot = item.weekMoveId + ":" + item.date + ":" + item.slotId;
+        if (!placementKeys.has(slot)) {
+          placementKeys.add(slot);
+          nextWeekPlacements.push({ weekMoveId: item.weekMoveId, date: item.date, slotId: item.slotId });
+        }
+      }
+      if (item.date < wk || item.date >= followingMonday || item.date === today || item.date === tomorrowDate) continue;
+      if (item.date < today && item.state === "open") continue;
+      otherWeekDays.push(structuredClone(item));
+    }
+
     const weeklyAreaFocusMinutes: Record<string, number> = {};
     for (const rec of this.registry.focusHistory) {
       if (rec.weekKey !== wk || !rec.areaId) continue;
@@ -1361,6 +1383,8 @@ export class TimeEngine {
       weekCapacity,
       weekMoves,
       nextWeekMoves,
+      otherWeekDays,
+      nextWeekPlacements,
       ...(nextWeekCapacity ? { nextWeekCapacity } : {}),
       ...(partial ? { nextWeekKnownDays: partial } : {}),
       ...(meeting ? { nextWeekConstraint: {

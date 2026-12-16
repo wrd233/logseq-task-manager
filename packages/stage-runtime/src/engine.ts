@@ -1471,8 +1471,18 @@ export class StageEngine {
           !this.ghostProposals.some((g) => g.areaId === area.id || g.targetAreaId === area.id));
 
       if (isDormant) {
+        // A dormant area's goals still exist. Keep its compact view editable
+        // without publishing a second copy of its projects on every refresh.
+        const latest = projects.reduce<StageProjectNode | undefined>((found, project) =>
+          project.updatedAt > 0 && project.updatedAt <= now && (!found || project.updatedAt > found.updatedAt)
+            ? project : found, undefined);
         dormantAreas.push({
           id: area.id,
+          hasQuarterDetails: true,
+          ...(area.quarterGoal ? { quarterGoal: area.quarterGoal } : {}),
+          ...(area.antiGoal ? { antiGoal: area.antiGoal } : {}),
+          ...(area.weeklyMinimum ? { weeklyMinimum: area.weeklyMinimum } : {}),
+          ...(latest ? { lastProjectUpdate: { at: latest.updatedAt, title: latest.title } } : {}),
           name: area.name,
           focusRole: area.focusRole,
           domain: area.domain,
@@ -1529,6 +1539,7 @@ export class StageEngine {
         title: e.title,
         objectType: e.objectType,
         location: e.location,
+        ...(e.lifecycleState ? { lifecycleState: e.lifecycleState } : {}),
         updatedAt: e.updatedAt,
       }));
 

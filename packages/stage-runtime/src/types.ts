@@ -366,6 +366,12 @@ export interface StageAreaNode {
 }
 
 export interface StageDormantArea {
+  /** Older companions omitted these details. An absent projection is not an empty goal. */
+  hasQuarterDetails?: boolean;
+  quarterGoal?: string;
+  antiGoal?: string;
+  weeklyMinimum?: string;
+  lastProjectUpdate?: { at: number; title: string };
   id: string;
   name: string;
   focusRole: StageFocusRole;
@@ -378,6 +384,7 @@ export interface StageDormantArea {
 }
 
 export interface StageUnassignedWork {
+  lifecycleState?: string;
   workKey: string;
   workRef: WorkRef;
   title: string;

@@ -1,5 +1,5 @@
 import { workKey, type WorkRef } from "@task-copilot/contracts";
-import type { StageSnapshot, StageUserAction, StageWorkTarget } from "./types.ts";
+import type { StageProjectNode, StageSnapshot, StageUnassignedWork, StageUserAction, StageWorkTarget } from "./types.ts";
 
 export interface WorkHint {
   title: string;
@@ -25,11 +25,24 @@ export function workDestinationLabel(target?: StageWorkTarget): "回原段" | "�
   }
 }
 
+type WorkIndex = ReadonlyMap<string, StageProjectNode | StageUnassignedWork>;
+
+/** Build once per inventory. As in the single-row lookup, a primary
+ * assignment wins over an unassigned copy; snapshots are never cached. */
+export function workIndex(snap: StageSnapshot): WorkIndex {
+  const index = new Map<string, StageProjectNode | StageUnassignedWork>();
+  for (const area of snap.areas) {
+    for (const project of area.projects) if (!index.has(project.workKey)) index.set(project.workKey, project);
+  }
+  for (const work of snap.unassignedWorks) if (!index.has(work.workKey)) index.set(work.workKey, work);
+  return index;
+}
+
 /** No title matching: identical names occur across graphs and project copies. */
-export function resolveWork(snap: StageSnapshot, hint: WorkHint): StageWorkTarget | undefined {
+export function resolveWork(snap: StageSnapshot, hint: WorkHint, byKey?: WorkIndex): StageWorkTarget | undefined {
   const key = hint.projectWorkKey ?? (hint.workRef ? workKey(hint.workRef) : null);
   if (!key || (hint.workRef && workKey(hint.workRef) !== key)) return;
-  const project = snap.areas.flatMap((a) => a.projects).find((p) => p.workKey === key)
+  const project = byKey ? byKey.get(key) : snap.areas.flatMap((a) => a.projects).find((p) => p.workKey === key)
     ?? snap.unassignedWorks.find((p) => p.workKey === key);
   const ref = hint.workRef ?? project?.workRef;
   if (!ref || workKey(ref) !== key || (project && workKey(project.workRef) !== key)) return;

@@ -1,7 +1,7 @@
 import { workKey } from "@task-copilot/contracts";
 import { calendarIssue, dateKeyFromMs, destinationLabel, offsetDate, shortMonthDayLabel, slotShortLabel, validDate, weekKeyFor } from "./time-model.ts";
 import { stopText } from "./keyword-sculpt.ts";
-import { resolveWork, type WorkHint } from "./work-target.ts";
+import { resolveWork, workIndex, type WorkHint } from "./work-target.ts";
 import type { TimeSnapshot } from "./time-types.ts";
 import type { StageFocusRole, StageInboxViewItem, StageSnapshot, StageWorkTarget } from "./types.ts";
 
@@ -34,6 +34,7 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
   const choices: Choice[] = [];
   const seen = new Set<string>();
   const scheduledWeeks = new Set<string>();
+  const byKey = workIndex(snap);
   const catalog = new Map(snap.areas.flatMap(area => area.projects.map(project => [project.workKey, project] as const)));
   const add = (hint: WorkHint, id: string, provenance: string, note: string | undefined,
     areaId?: string | null, links: Pick<Choice, "dayItemId" | "weekMoveId"> = {}, updatedAt?: number) => {
@@ -54,7 +55,7 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
         (rec.projectWorkKey || rec.workRef) && (rec.stopNote || rec.lastBlockUuid))
       : undefined;
     const anchor = ownAnchor || previous?.lastBlockUuid;
-    const target = resolveWork(snap, { ...hint, ...(anchor ? { lastBlockUuid: anchor } : {}) });
+    const target = resolveWork(snap, { ...hint, ...(anchor ? { lastBlockUuid: anchor } : {}) }, byKey);
     if (!target && !links.dayItemId && !links.weekMoveId && time?.activeFocus?.id !== id) return;
     // Two dated actions can belong to the same project. Their IDs, not their
     // project, distinguish them. Don't offer the linked week row a second time.
@@ -97,14 +98,14 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
   for (const { project, area } of projects) add(project, project.workKey, area.name, undefined, area.id);
   if (!snap.areas.length) {
     for (const item of [...snap.unassignedWorks].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      if (/project|项目/iu.test(item.objectType)) add(item, item.workKey, "项目", undefined, undefined, {}, item.updatedAt);
+      if (/project|项目/iu.test(item.objectType) && !inactive(item.lifecycleState)) add(item, item.workKey, "项目", undefined, undefined, {}, item.updatedAt);
     }
   }
   return choices;
 }
 
-function inactive(state?: string) {
-  return /^(?:done|cancelled|archived|completed|paused|closed|已完成|暂停|归档)$/iu.test(state ?? "");
+export function inactive(state?: string) {
+  return /^(?:done|cancelled|canceled|archived|completed|paused|closed|已?完成|已?暂停|已?归档|已?取消|已?关闭)$/iu.test(state?.trim() ?? "");
 }
 
 /** Calendar absence is a different observation from looking and seeing no appointments. */
@@ -169,7 +170,7 @@ function clockOrder(text: string) {
 
 /** Keep a past date as evidence, never as proof that a promise is broken. */
 export function commitments(snap: StageSnapshot, today = snap.time?.today ?? dateKeyFromMs(snap.generatedAt)) {
-  const external = /承诺|答应|说好|约好|已约|交付|交给|发给|答复|回电|汇报给|确认给|回复|承接|交代|拜托|要给|负责把|约定|约了/u;
+  const external = /承诺|答应|说好|说过了|[跟和][^\s，。；,.;]{1,8}说过|约好|已约|交付|交给|发给|答复|回电|汇报给|确认给|回复|承接|交代|拜托|要给|负责把|约定|约了|确认边界|兜底|一起把|\[责任\]/u;
   const group = (date?: string) => !date ? 2 : date < today ? 1 : 0;
   return snap.inbox.filter((item) => !item.cooled && item.pocket === "commit"
     && (external.test(item.text) || external.test(item.prefixDetected ?? "")))
