@@ -4,6 +4,7 @@ import { workKey, type CatalogSnapshot, type WorkRef } from "@task-copilot/contr
 import { StageEngine, parseStageRegistry } from "../src/engine.ts";
 import { TimeEngine, parseTimeRegistry } from "../src/time-engine.ts";
 import { buildWorkbenchRestartDeck, buildWorkRestartDeck } from "../src/restart-deck.ts";
+import { captureText, sculpt } from "../src/keyword-sculpt.ts";
 import { areaScope } from "../src/return-sheet.ts";
 import { resolveWork, withWorkRef, workDestination, workDestinationLabel } from "../src/work-target.ts";
 import type { CompletedFocusRecord } from "../src/time-types.ts";
@@ -46,6 +47,14 @@ function gap(focus: CompletedFocusRecord, inbox: StageInboxRawItem[] = []): Stag
   clock.recentFocusRecords = [focus];
   return makeStage().buildSnapshot([catalog], inbox, now, undefined, undefined, clock);
 }
+
+test("Project the Logseq capture marker without interpreting body markup or changing its source", () => {
+  const raw = "**[承诺]** 给厂方回电话，\n确认 <窗口> **自行加粗**";
+  assert.equal(captureText(raw), "[承诺] 给厂方回电话，\n确认 <窗口> **自行加粗**");
+  assert.match(sculpt(captureText(raw)), /&lt;窗口&gt;/);
+  assert.equal(captureText("**[[资料]]** 页"), "**[[资料]]** 页");
+  assert.equal(raw.startsWith("**[承诺]**"), true);
+});
 
 test("L: a free title, no main and 155 works do not invent an original or silently select a weekly candidate", () => {
   const snap = gap(record);

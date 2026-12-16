@@ -3,6 +3,11 @@ export function escapeText(text: string): string {
     .replace(/"/gu, "&quot;").replace(/'/gu, "&#39;");
 }
 
+/** Render the bold recall marker as readable text. Never feed this projection back into a write. */
+export function captureText(text: string): string {
+  return text.replace(/^(\s*)\*\*(\[[^\][\n]{1,16}\])\*\*(?=\s|[:：]|$)/u, "$1$2");
+}
+
 type Tone = "focus" | "blocker" | "anchor";
 type Marks = Partial<Record<Tone, string>>;
 const cues: Record<Tone, RegExp> = {
