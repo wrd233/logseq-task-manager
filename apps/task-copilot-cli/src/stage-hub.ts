@@ -235,6 +235,7 @@ export class StageHub {
   private readonly waiters = new Set<Waiter>();
   private inboxRecovery: Promise<void> | undefined;
   private consumedInboxIds = new Set<string>();
+  private keptAdvancements = new Set<string>();
   private archivedInboxSignatures = new Set<string>();
   private readonly latestSignatureById = new Map<string, string>();
   private readonly trackOverrides = new Map<string, StageInboxPocket>();
@@ -400,9 +401,6 @@ export class StageHub {
             (!Array.isArray(file.advancements) || file.advancements.length !== parsed.advancements.length))) {
         throw new Error("invalid stage areas");
       }
-      for (const adv of parsed.advancements) {
-        if (adv.sourceInboxId) this.consumedInboxIds.add(adv.sourceInboxId);
-      }
       this.engine.replaceRegistry(parsed);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -415,6 +413,13 @@ export class StageHub {
       readJournalSignals(this.stateDirectory),
       readPendingJournalCaptures(this.stateDirectory),
     ]);
+    // Old area rows implied an archived card. An explicit "keep both"
+    // applies only to those exact rows, even after the 7-day ledger expires.
+    const kept = new Set(inboxState.keptAdvancementIds);
+    for (const row of this.engine.getRegistry().advancements) {
+      if (kept.has(row.id)) this.keptAdvancements.add(row.id);
+      else if (row.sourceInboxId) this.consumedInboxIds.add(row.sourceInboxId);
+    }
     for (const id of inboxState.archivedIds) this.consumedInboxIds.add(id);
     for (const sig of inboxState.archivedSignatures) this.archivedInboxSignatures.add(sig);
     for (const [k, v] of Object.entries(inboxState.trackOverrides ?? {})) this.trackOverrides.set(k, v);
@@ -502,6 +507,7 @@ export class StageHub {
     return {
       schemaVersion: 2,
       archivedIds: [...this.consumedInboxIds],
+      ...(this.keptAdvancements.size ? { keptAdvancementIds: [...this.keptAdvancements] } : {}),
       archivedSignatures: [...this.archivedInboxSignatures],
       trackOverrides: Object.fromEntries(this.trackOverrides.entries()),
       tomorrowCarryover: Object.fromEntries(this.tomorrowCarryover.entries()),
@@ -516,9 +522,12 @@ export class StageHub {
 
   private persistInboxState(): Promise<void> {
     this.invalidateInboxDiskCache();
-    const state = this.inboxState();
-    this.flowLedger = state.flowLedger ?? [];
-    const pending = this.writeQueue.then(() => writeStageInboxState(this.inboxStatePath, state));
+    // Do not enqueue a stale pre-transfer index while another save is pending.
+    const pending = this.writeQueue.then(async () => {
+      const state = this.inboxState();
+      this.flowLedger = state.flowLedger ?? [];
+      await writeStageInboxState(this.inboxStatePath, state);
+    });
     this.writeQueue = pending.catch(() => undefined);
     return pending;
   }
@@ -938,6 +947,11 @@ export class StageHub {
           const sig = this.latestSignatureById.get(id);
           if (sig) signatures.delete(sig);
         }
+        if (entry.destination === "area-advancement" && entry.keptDestination) {
+          next.keptAdvancementIds = this.engine.getRegistry().advancements.filter(row =>
+            this.keptAdvancements.has(row.id) || (row.sourceInboxId && aliases.includes(row.sourceInboxId))
+          ).map(row => row.id);
+        }
         if (entry.destination === "sweep-tomorrow") {
           for (const id of aliases) delete next.tomorrowCarryover?.[id];
         }
@@ -953,6 +967,7 @@ export class StageHub {
       next.archivedSignatures = [...signatures];
       await commitInboxFlow(this.inboxStatePath, next, file);
       this.consumedInboxIds = archived;
+      this.keptAdvancements = new Set(next.keptAdvancementIds);
       this.archivedInboxSignatures = signatures;
       this.tomorrowCarryover = new Map(Object.entries(next.tomorrowCarryover ?? {}));
       this.flowLedger = next.flowLedger;
@@ -991,11 +1006,14 @@ export class StageHub {
         const file = await undoWeeklyReview(await this.reviewDirectory(), entry);
         if (typeof file === "string") reason = file;
         else await save(file);
+      } else if (entry.destination === "area-advancement") {
+        reason = "这条收件曾放入领域。";
       } else if (["week-move", "day-slot", "released"].includes(entry.destination)) {
         reason = await this.timeHub.transferInbox(entry, aliases, now, scope, save);
       } else await save();
       if (reason) {
         const message = reason + (reason.startsWith("没找到") ? "只放回收件？" :
+          entry.destination === "area-advancement" ? "保留领域记录，只放回收件？" :
           entry.destination === "weekly-review" ? "保留复盘原文，只放回收件？" : "保留安排，只放回收件？");
         // Reply only to the caller. Never broadcast a confirmation to other tabs.
         return { snapshot: { ...await this.snapshot(), ledgerConflict: { entryId: entry.id, message } }, archivedInboxIds: [] };
@@ -1275,9 +1293,16 @@ export class StageHub {
       return { snapshot, archivedInboxIds: [] };
     }
 
+    if (action.type === "drop-inbox") {
+      const aliases = this.inboxAliases(action.inboxId);
+      if (this.engine.getRegistry().advancements.some(row => row.sourceInboxId && aliases.includes(row.sourceInboxId))) {
+        rejectFlow("领域里已有这条记录，没再放一份。");
+      }
+    }
     const prevAdvInboxIds =
       action.type === "undo"
-        ? new Set(this.engine.getRegistry().advancements.map((a) => a.sourceInboxId).filter((id): id is string => Boolean(id)))
+        ? new Set(this.engine.getRegistry().advancements.filter(a => !this.keptAdvancements.has(a.id))
+          .map(a => a.sourceInboxId).filter((id): id is string => Boolean(id)))
         : null;
     const result = this.engine.applyUserAction(action, {
       catalog,
@@ -1297,6 +1322,7 @@ export class StageHub {
         const cls = classifyInboxItem(rawItem, this.trackOverrides.get(id));
         if (action.type === "drop-inbox") {
           const areaName = areasById.get(action.areaId)?.name;
+          const target = this.engine.getRegistry().advancements.find(row => row.sourceInboxId === id);
           this.appendLedgerEntry({
             inboxId: id,
             text: rawItem.text,
@@ -1304,8 +1330,8 @@ export class StageHub {
             sourceLabel: rawItem.sourceLabel ?? "Inbox",
             fromPocket: cls.pocket,
             destination: "area-advancement",
-            destinationLabel: areaName ? `安放至「${areaName}」` : "已安放至星区",
-            targetId: action.areaId,
+            destinationLabel: areaName ? `已放入「${areaName}」` : "已放入领域",
+            ...(target ? { targetId: target.id } : {}),
             ...(areaName ? { targetTitle: areaName } : {}),
             ...(rawItem.originRef ? { originRef: rawItem.originRef } : {}),
             now,
@@ -1330,7 +1356,8 @@ export class StageHub {
 
     if (action.type === "undo" && prevAdvInboxIds) {
       const nextAdvInboxIds = new Set(
-        this.engine.getRegistry().advancements.map((a) => a.sourceInboxId).filter((id): id is string => Boolean(id)),
+        this.engine.getRegistry().advancements.filter(a => !this.keptAdvancements.has(a.id))
+          .map(a => a.sourceInboxId).filter((id): id is string => Boolean(id)),
       );
       for (const oldId of prevAdvInboxIds) {
         if (!nextAdvInboxIds.has(oldId)) {

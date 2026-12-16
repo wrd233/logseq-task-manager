@@ -53,6 +53,8 @@ export interface StageInboxStateFile {
   tomorrowCarryover?: Record<string, StageInboxCarryoverRecord>;
   captureToBlockMap?: Record<string, string>;
   flowLedger?: StageInboxFlowLedgerEntry[];
+  /** Explicitly kept advancements no longer imply the source was archived. */
+  keptAdvancementIds?: string[];
   calibrationLog?: StageInboxCalibrationRecord[];
   aiHints?: Record<string, StageInboxAiHint>;
   sweepWindowTime?: string;
@@ -221,6 +223,9 @@ export async function readStageInboxState(statePath: string): Promise<StageInbox
       tomorrowCarryover,
       captureToBlockMap,
       flowLedger: flowLedger.slice(0, 120),
+      ...(Array.isArray(raw.keptAdvancementIds) ? {
+        keptAdvancementIds: raw.keptAdvancementIds.filter((id): id is string => typeof id === "string" && !!id),
+      } : {}),
       calibrationLog: calibrationLog.slice(-200),
       aiHints,
       sweepWindowTime,

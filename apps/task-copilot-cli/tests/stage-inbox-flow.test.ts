@@ -420,3 +420,57 @@ test("发布后、清理临时名字前中止：保留完整复盘、补齐一�
   assert.equal((await fs.stat(path)).nlink, 1);
   for (const candidate of [marker, stage]) await assert.rejects(readFile(candidate), { code: "ENOENT" });
 });
+
+test("已拖入领域的原卡：只能明确保留领域记录后放回，去向过期也不会再次消失", async t => {
+  const { open, stateDirectory, inboxPath, inbox } = await fixture(t);
+  const areas = join(stateDirectory, "stage-areas.json");
+  await writeFile(areas, JSON.stringify({
+    schemaVersion: 1, areas: [{ id: "pier", name: "码头", workKeys: [] }], advancements: [], updatedAt: Date.now(),
+  }));
+  const drop = { type: "drop-inbox", inboxId: first, areaId: "pier" } as const;
+  const hub = open();
+  const placed = await hub.applyAction(drop);
+  const row = placed.snapshot.flowLedger![0]!;
+  const before = await readFile(areas, "utf8");
+  const recorded = await readFile(inboxPath, "utf8");
+  const conflict = await hub.applyAction(undo(row.id));
+  assert.match(conflict.snapshot.ledgerConflict?.message ?? "", /保留领域记录.*放回收件/u);
+  assert.equal(await readFile(inboxPath, "utf8"), recorded);
+  assert.equal(await readFile(areas, "utf8"), before);
+  await hub.applyAction(undo(row.id, true));
+  assert.deepEqual((await inbox()).archivedIds, []);
+  const afterExpiry = await inbox();
+  afterExpiry.flowLedger = [];
+  await writeFile(inboxPath, JSON.stringify(afterExpiry));
+  const restored = open();
+  assert.ok((await restored.snapshot()).inbox.some(item => item.id === first));
+  assert.equal(await readFile(areas, "utf8"), before);
+  await assert.rejects(restored.applyAction(drop));
+  assert.equal(await readFile(areas, "utf8"), before);
+});
+
+test("中止期间外部编辑器接管复盘路径：保留新文件和未核对标记，拒绝自动补写", async t => {
+  const { open, stageWorkspaceDirectory, stateDirectory, inboxPath, inbox } = await fixture(t);
+  const result = await open().applyAction(toReview());
+  const path = result.reviewFilePath!;
+  const proposed = await readFile(path, "utf8");
+  const nonce = randomUUID();
+  const marker = join(stateDirectory, "stage-inbox-transfer.json");
+  const stage = join(stageWorkspaceDirectory, ".flow-" + nonce + ".tmp");
+  const saved = join(stageWorkspaceDirectory, ".flow-" + nonce + ".previous");
+  const old = "原先的周记";
+  const foreign = "我先手动写下的周记";
+  const payload = JSON.stringify({
+    nonce, file: basename(path), pathHash: digest(path), oldTarget: digest(old), newTarget: digest(proposed),
+    oldInbox: null, nextInbox: await inbox(),
+  });
+  await writeFile(marker, payload);
+  await rm(inboxPath);
+  await fs.rename(path, stage);
+  await writeFile(saved, old);
+  await writeFile(path, foreign);
+  await assert.rejects(open().snapshot(), { code: "TIME_WRITE_FAILED" });
+  assert.equal(await readFile(path, "utf8"), foreign);
+  assert.equal(await readFile(marker, "utf8"), payload);
+  await assert.rejects(readFile(inboxPath), { code: "ENOENT" });
+});
