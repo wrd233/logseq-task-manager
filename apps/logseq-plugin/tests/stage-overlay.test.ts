@@ -60,7 +60,7 @@ function makeCatalog(): CatalogSnapshot {
   };
 }
 
-test("Logseq GlobalStageOverlay fails open offline, anchors zoom-out, and promotes Plan A TODO explicitly", async () => {
+test("Logseq GlobalStageOverlay keeps cold offline state read-only, anchors zoom-out, and promotes Plan A TODO explicitly", async () => {
   const restore = installDom();
   const catalog = makeCatalog();
   const obsKey = workKey(catalog.works[0]!.workRef);
@@ -69,7 +69,7 @@ test("Logseq GlobalStageOverlay fails open offline, anchors zoom-out, and promot
   const notices: string[] = [];
 
   try {
-    // 1. Offline fail-open mode (remote throws)
+    // 1. Offline: absence of a response is not an empty season to populate.
     const offlineOverlay = new GlobalStageOverlay({
       remote: {
         stageState: () => Promise.reject(new Error("COMPANION_OFFLINE")),
@@ -85,19 +85,13 @@ test("Logseq GlobalStageOverlay fails open offline, anchors zoom-out, and promot
 
     await offlineOverlay.open(obsKey);
     assert.equal(offlineOverlay.isOpen, true);
-    assert.match(document.body.textContent ?? "", /尚未建立季节领域星图/);
+    assert.match(document.body.textContent ?? "", /伴随服务未连接/);
+    assert.doesNotMatch(document.body.textContent ?? "", /尚未建立季节领域星图|0 条|固定日程 空|约 \d+h 可用/);
     assert.doesNotMatch(document.body.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u, "Stage overlay UI must stay zero-emoji");
-
-    // Trigger cold-start & solidify locally
-    const csBtn = document.querySelector<HTMLButtonElement>("[data-tcs-empty-coldstart]");
-    assert.ok(csBtn);
-    csBtn.click();
-    await new Promise((r) => setTimeout(r, 20));
-    const commitBtn = document.querySelector<HTMLButtonElement>("[data-cs-commit]");
-    assert.ok(commitBtn, "cold-start commit button should render");
-    commitBtn.click();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.match(document.body.textContent ?? "", /监控平台/);
+    assert.equal(document.querySelector("[data-tcs-empty-coldstart]"), null);
+    assert.ok(document.querySelector("[data-retry-connection]"));
+    await assert.rejects(offlineOverlay.dispatchAction({ type: "trigger-cold-start" }), /未保存/);
+    assert.equal(promoted.length, 0);
     offlineOverlay.dispose();
     assert.equal(offlineOverlay.isOpen, false);
 
@@ -250,7 +244,7 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
     morningForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 20));
     assert.match(document.body.textContent ?? "", /替换当前/);
-    assert.match(document.body.textContent ?? "", /顺延至明天/);
+    assert.match(document.body.textContent ?? "", /顺延到 \d+ 月 \d+ 日（周.）上午/);
 
     // 3. Click "开始专注" -> closes overlay, navigates Logseq work, and shows QuietFocusCapsule!
     const startFocusBtn = document.querySelector<HTMLButtonElement>("[data-day-focus]")!;
@@ -537,8 +531,13 @@ test("Restart Flip-Card Deck supports 2-slide/3-slide compression, Space/Arrow/E
       notify: () => undefined,
     });
 
-    // 1. Opening Stage triggers 2-slide workbench-gap deck
+    // 1. A gap offers (but must not force) a two-slide deck.
     await overlay.open();
+    assert.equal(document.querySelector(".tcs-restart-card"), null);
+    assert.equal(timeEngine.buildSnapshot(now).activeFocus, null);
+    const changes = document.querySelector<HTMLButtonElement>("[data-open-changes]");
+    assert.ok(changes, "The changes remain available on demand");
+    changes.click();
     const card1 = document.querySelector<HTMLElement>(".tcs-restart-card");
     assert.ok(card1, "Workbench >3d gap should open Restart Flip-Card");
     assert.equal(card1.dataset.restartKind, "workbench-gap");
@@ -561,10 +560,15 @@ test("Restart Flip-Card Deck supports 2-slide/3-slide compression, Space/Arrow/E
     assert.equal(overlay.isOpen, true, "Esc should only dismiss the restart deck, not close the whole Stage");
     assert.equal(timeEngine.buildSnapshot(now).restartDismissedToday, true);
 
-    // 2. Drill into L2 of the 9-day stale project -> triggers single-work >7d restart deck!
+    // 2. Stale project details are also opt-in, not a mandatory prelude to writing.
     const areaId = engine.getRegistry().areas[0]!.id;
     engine.setViewport({ zoomLevel: 2, areaId, projectWorkKey: staleKey });
     await overlay.open();
+    assert.equal(document.querySelector(".tcs-restart-card"), null);
+    assert.equal(timeEngine.buildSnapshot(now).activeFocus, null);
+    const inspect = document.querySelector<HTMLButtonElement>("[data-l2-restart]");
+    assert.ok(inspect);
+    inspect.click();
     const workCard = document.querySelector<HTMLElement>(".tcs-restart-card");
     assert.ok(workCard, "Stale >7d project should open work-resume flip-card");
     assert.equal(workCard.dataset.restartKind, "work-resume");
@@ -857,8 +861,13 @@ test("Phase 2 focus slip supports sweep check-off, controlled stop callback, das
 
     document.querySelector<HTMLButtonElement>("[data-fc-breathe]")!.click();
     await new Promise((r) => setTimeout(r, 20));
+    const breath = document.querySelector<HTMLElement>(".tcs-lsq-focus-slip")!;
+    assert.doesNotMatch(breath.textContent ?? "", /今日小尾巴|回一下测试群权限消息/);
+    assert.equal(breath.querySelector("[data-fc-sweep-done]"), null, "rest first, not an automatic feed");
+    breath.querySelector<HTMLButtonElement>("[data-fc-peek]")!.click();
     const sweepBtn = document.querySelector<HTMLButtonElement>('[data-fc-sweep-done="sw-1"]')!;
-    assert.ok(sweepBtn, "抬头换气 should list open sweep item with 1-click check-off");
+    assert.ok(sweepBtn, "explicit 看一件 should expose the single check-off action");
+    assert.equal(document.querySelectorAll("[data-fc-sweep-done]").length, 1);
     sweepBtn.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(inboxItems.length, 0);
@@ -913,14 +922,44 @@ test("Phase 4 reflection room preserves 3-pocket state across 4-tab switches, ke
   };
 
   const savedEveningNotes: string[] = [];
+  const { dateKeyFromMs, reflectToday, growIdea } = await import("@task-copilot/stage-runtime");
+  const date = dateKeyFromMs(now);
+  const engine = new StageEngine();
+  const time = new TimeEngine();
+  let ideas: ReturnType<typeof growIdea> = [];
+  let projectReads = 0;
+  const snap = () => engine.buildSnapshot([catalog], [], now, undefined, undefined, time.buildSnapshot(now), {
+    reflection: reflectToday({
+      date, graphId: gId, ideas,
+      journal: { graphId: gId, blocks: [{ blockUuid: "j-blk-1", text: "上午核对完灰度回滚边界", at: now }] },
+    }),
+  });
   const overlay = new GlobalStageOverlay({
+    remote: {
+      stageState: async () => snap(),
+      stageAnchor: async () => snap(),
+      stageAction: async (action) => {
+        if (action.type === "append-idea-note") {
+          ideas = growIdea(ideas, { date, id: action.entryId, text: action.text });
+          engine.touchVersion();
+        } else {
+          engine.applyUserAction(action, { catalog: [catalog], inbox: [], now });
+        }
+        return { snapshot: snap(), archivedInboxIds: [] };
+      },
+    },
+    readProjectFreeNotes: async (scope) => {
+      assert.deepEqual(scope, { date, graphId: gId });
+      projectReads++;
+      return [{ blockUuid: "project-note", text: "备机先演练", at: now, title: "降噪" }];
+    },
     readLocalCatalog: async () => catalog,
     openProject: async () => undefined,
     promoteTodo: async () => undefined,
     openExternalUrl: async () => undefined,
     readLocalTodayJournal: async () => ({
       graphId: gId,
-      date: new Date(now).toISOString().slice(0, 10),
+      date,
       blocks: [{ blockUuid: "j-blk-1", text: "上午核对完灰度回滚边界", at: now - 3600_000 }],
     }),
     saveLocalEveningNote: async (input) => {
@@ -933,7 +972,9 @@ test("Phase 4 reflection room preserves 3-pocket state across 4-tab switches, ke
     await overlay.open();
     const inboxPane = document.querySelector<HTMLElement>("[data-tcs-inbox-pane]")!;
     const inboxToggle = document.querySelector<HTMLButtonElement>("[data-tcs-toggle-inbox]")!;
-    assert.equal(inboxPane.classList.contains("is-collapsed"), false, "3-pocket starts expanded");
+    assert.equal(inboxPane.classList.contains("is-collapsed"), true, "3-pocket starts collapsed");
+    inboxToggle.click();
+    assert.equal(inboxPane.classList.contains("is-collapsed"), false, "manually expanded");
 
     // 1. Switch into 回望室 -> temporarily collapses 3-pocket and hides season-only controls
     document.querySelector<HTMLButtonElement>('[data-tcs-tab="reflect"]')!.click();
@@ -945,6 +986,13 @@ test("Phase 4 reflection room preserves 3-pocket state across 4-tab switches, ke
     assert.doesNotMatch(document.body.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
 
     // 2. Test 顺着写 companion highlight, 1-sentence question toggle, verbatim journal save, and growing ideas
+    assert.equal(document.querySelector("[data-rf-trace]"), null);
+    assert.equal(document.querySelector("[data-rf-idea]"), null);
+    assert.equal(projectReads, 0);
+    document.querySelector<HTMLButtonElement>("[data-rf-reveal]")!.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(projectReads, 1);
+    assert.ok(document.querySelector('[data-rf-follow="project:project-note"]'));
     const followBtn = document.querySelector<HTMLButtonElement>('[data-rf-follow="journal:j-blk-1"]')!;
     assert.ok(followBtn);
     followBtn.click();
@@ -970,7 +1018,10 @@ test("Phase 4 reflection room preserves 3-pocket state across 4-tab switches, ke
     assert.deepEqual(savedEveningNotes, ["今天把回滚边界彻底看透了，明天上午只推这一件事。"]);
     assert.equal(editor.value, "");
 
-    // Add a growing idea
+    // Keep growing ideas available but never as a second form on the writing surface.
+    assert.equal(document.querySelector<HTMLElement>(".tcs-reflection-traces")!.hidden, true);
+    document.querySelector<HTMLButtonElement>("[data-rf-reveal]")!.click();
+    document.querySelector<HTMLButtonElement>("[data-rf-show-ideas]")!.click();
     const ideaForm = document.querySelector<HTMLFormElement>('[data-rf-idea=""]')!;
     const ideaInput = ideaForm.querySelector<HTMLInputElement>('input[name="idea"]')!;
     ideaInput.value = "也许可以把慢查询归因和告警收敛放在同一张时间轴";
@@ -992,8 +1043,8 @@ test("Phase 4 reflection room preserves 3-pocket state across 4-tab switches, ke
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(inboxPane.classList.contains("is-collapsed"), true, "Manually collapsed 3-pocket state preserved");
 
-    overlay.dispose();
   } finally {
+    overlay.dispose();
     restore();
   }
 });

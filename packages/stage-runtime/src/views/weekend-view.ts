@@ -20,10 +20,10 @@ function weekStrip(time: TimeSnapshot, monday: string) {
   if (issue || !week || week.weekKey !== monday || !days.every((date) => week.dailyOverview.some((d) => d.date === date))) {
     return `<p class="tcs-cal-issue">${issue ?? "尚未读到下周的日程"}，暂不估算空闲。</p>`;
   }
-  return `<div class="tcs-week-mist" data-week-mist aria-label="下周已知日程占用">${days.map((date) => {
+  return `<div class="tcs-week-mist" data-week-mist aria-label="下周已知日程占用，横条以八小时为满格">${days.map((date) => {
     const day = week.dailyOverview.find((d) => d.date === date)!;
     const minutes = Math.max(0, day.busyMinutes);
-    const duration = minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时${minutes % 60 || ""}${minutes % 60 ? " 分" : ""}`;
+    const duration = minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ""}`;
     return `<div title="${esc(day.summary)}"><span>${weekdayShortLabel(date)}</span>
       <i aria-hidden="true"><b style="width:${Math.min(100, minutes / 4.8)}%"></b></i>
       <span>${minutes ? duration : day.eventCount ? `${day.eventCount} 项日程` : "无固定日程"}</span></div>`;
@@ -41,9 +41,12 @@ export function weekendView(snap: StageSnapshot) {
   const custom = `<form data-weekend-form="${esc(monday)}" class="tcs-next">
     <input class="tcs-line-input" name="title" aria-label="另写一件" placeholder="下周最想推进的一件事" maxlength="200" data-plan-draft="week:${esc(monday)}">
     <button type="submit" class="tcs-link">放到 ${destinationLabel(monday)} 这一周</button></form>`;
-  return `<div class="tcs-intro"><h1>下周，要给什么留位置？</h1></div>
-    ${past ? `<div class="tcs-recent"><span>上周 · ${destinationLabel(past.date)} 计时记录</span>
-      <p>${esc(past.title)}${past.stopNote ? ` · ${sculpt(stopText(past.stopNote))}` : ""}</p></div>` : ""}
+  return `<div class="tcs-intro"><h1>下周，要给什么留位置？</h1>
+      <button type="button" class="tcs-plain" data-close-paper>${booked.length ? "这些就够了" : "先空着"}</button></div>
+    ${past ? `<details class="tcs-recent"><summary>
+      <span>上周 · ${destinationLabel(past.date)} 计时</span>
+      <span class="tcs-thread-text">${esc(past.title)}</span></summary>
+      <p>${esc(past.title)}${past.stopNote ? ` · ${sculpt(stopText(past.stopNote))}` : ""}</p></details>` : ""}
     <section class="tcs-sheet">
       <p class="tcs-eyebrow"><span class="tcs-ink">${destinationLabel(monday)} 起</span> 已知日程</p>
       ${weekStrip(time, monday)}
@@ -55,7 +58,5 @@ export function weekendView(snap: StageSnapshot) {
         <button type="button" class="tcs-link" data-week-pick="${esc(choice.id)}" title="放到 ${destinationLabel(monday)} 这一周">放入下周</button>
       </div>`).join("")}
       ${candidates.length || booked.length ? `<details class="tcs-custom-week"><summary>另写一件</summary>${custom}</details>` : custom}
-    </section>
-    <div class="tcs-aside"><button type="button" class="tcs-plain" data-close-paper>${booked.length ? "这些就够了" : "先空着"}</button>
-      <button type="button" class="tcs-plain" data-tcs-tab="week">看本周安排</button></div>`;
+    </section>`;
 }

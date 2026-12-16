@@ -19,6 +19,15 @@ export const ATTENTION_CSS = `
 .tcs-root[data-cadence-view] .tcs-bar-left { display:none !important; }
 .tcs-root[data-cadence-view] .tcs-bar :is([data-tcs-discuss],[data-tcs-undo],[data-tcs-coldstart],[data-tcs-popout]) { display:none !important; }
 .tcs-root[data-cadence-view] .tcs-stage { padding:0 clamp(22px,5cqw,56px); }
+/* Keep confirmations out of the dock and never block a text field or a click. */
+.tcs-root .tcs-toast, .tcs-root .tcs-change-pill {
+  bottom:86px; max-width:calc(100% - 28px); white-space:normal; overflow-wrap:anywhere; min-width:0;
+}
+.tcs-root .tcs-toast { pointer-events:none; line-height:1.6; padding:8px 16px; border-radius:12px; }
+.tcs-root .tcs-change-pill { flex-wrap:wrap; }
+.tcs-root[data-active-tab="reflect"] .tcs-toast { bottom:12px; }
+.tcs-root .tcs-moment .tcs-line-input:focus-visible { outline:2px solid var(--tcs-primary); outline-offset:3px; }
+.tcs-root .tcs-moment .tcs-ruled:focus-visible { outline:none; border-bottom:2px solid var(--tcs-primary); padding-bottom:5px; }
 .tcs-root .tcs-connection:not([hidden]) {
   background:var(--tcs-primary-soft); color:var(--tcs-fg);
   display:flex; align-items:center; justify-content:center; gap:14px;
@@ -104,7 +113,7 @@ export const ATTENTION_CSS = `
 .tcs-root .tcs-paper-carry-row > div { flex-wrap:wrap; }
 .tcs-root .tcs-paper-row { min-width:0; flex-wrap:wrap; row-gap:3px; }
 .tcs-root .tcs-hover-acts { flex-wrap:wrap; max-width:100%; position:static; padding:0 !important; background:none; }
-.tcs-root .tcs-hover-acts:not(.is-pinned) { opacity:1; }
+.tcs-root .tcs-hover-acts:not(.is-pinned) { opacity:1; pointer-events:auto; }
 .tcs-root .tcs-hover-acts:not(.is-pinned) > .tcs-btn { color:var(--tcs-muted); }
 .tcs-root .tcs-inbox-card { background:none; border-radius:0; border:none; border-bottom:1px solid var(--tcs-hair); }
 .tcs-root .tcs-paper-row-stop { font-size:14px; color:var(--tcs-fg); line-height:1.75; border-color:var(--tcs-border); }
@@ -114,7 +123,7 @@ export const ATTENTION_CSS = `
 .tcs-root .tcs-paper-row .tcs-hover-acts { pointer-events:auto; }
 .tcs-root .tcs-paper-wrap > .tcs-promise { margin:4px 0 18px; }
 .tcs-root .tcs-inbox-list .tcs-inbox-actions { border:0; padding:0; }
-.tcs-root .tcs-row-tools { display:flex; gap:4px; align-items:center; }
+.tcs-root .tcs-row-tools { display:flex; gap:4px; align-items:center; max-width:100%; }
 .tcs-root .tcs-row-tools button { min-height:30px; font-size:12px; color:var(--tcs-muted); background:none; border-color:transparent; }
 .tcs-root .tcs-row-tools button:hover { background:var(--tcs-subtle); color:var(--tcs-heading); }
 .tcs-root .tcs-row-tools:not(.is-revealed) > button:not([data-more-tools]):not(:first-child) { display:none; }
@@ -128,7 +137,11 @@ export const ATTENTION_CSS = `
 }
 @container tcs-desk (max-width:860px) {
   .tcs-root:not([data-cadence-view]) .tcs-bar { height:auto; flex-wrap:wrap; padding:8px 12px; }
+  /* A 100%-high child in each wrapped flex line used the *whole* header as
+     its reference, putting line two on top of the first day action in Logseq. */
+  .tcs-root:not([data-cadence-view]) :is(.tcs-bar-left,.tcs-bar-right) { height:auto; min-height:32px; }
   .tcs-root:not([data-cadence-view]) .tcs-bar-left { flex:1 0 100%; }
+  .tcs-root .tcs-stage { scroll-padding:12px; }
   .tcs-root:not([data-cadence-view]) .tcs-bar-right { flex:1; justify-content:flex-end; row-gap:0; flex-wrap:wrap; }
   .tcs-root .tcs-inbox-pane { width:min(340px,100%); position:absolute; inset:0 0 0 auto; z-index:6; box-shadow:var(--tcs-shadow-lg); }
   .tcs-root .tcs-cadence { margin:10px auto 12px; }
@@ -136,6 +149,9 @@ export const ATTENTION_CSS = `
 }
 @container tcs-desk (max-width:620px) {
   .tcs-root .tcs-bar { padding-inline:9px !important; }
+  .tcs-root[data-cadence-view] .tcs-bar { min-height:52px; height:auto; row-gap:0; flex-wrap:wrap; }
+  .tcs-root[data-cadence-view] .tcs-bar-right { height:auto; flex-wrap:wrap; }
+  .tcs-root[data-cadence-view] [data-time-caption] { letter-spacing:0; }
   .tcs-root .tcs-bar .tcs-btn { padding-inline:6px; min-height:38px; }
   .tcs-root .tcs-stage { padding-inline:15px !important; }
   .tcs-root .tcs-cadence { gap:0; max-width:calc(100% - 16px); }

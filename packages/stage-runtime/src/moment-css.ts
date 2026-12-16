@@ -1,5 +1,14 @@
 export const MOMENT_CSS = `
-.tcs-root [hidden] { display:none !important; }
+.tcs-root .tcs-light-line { padding:0; margin-top:4px; }
+.tcs-root .tcs-light-line h2 { font-size:19px; }
+.tcs-root .tcs-light-line .tcs-next { margin-top:15px; }
+.tcs-root .tcs-paper-lead { background:none; border:0; font-size:14px; font-weight:600; color:var(--tcs-primary);
+  cursor:pointer; min-height:34px; padding:5px 0; display:inline-flex; align-items:center; gap:8px; text-align:start; }
+.tcs-root .tcs-paper-lead::after { content:""; width:5px; height:5px; border-top:1px solid; border-right:1px solid; transform:rotate(45deg); }
+.tcs-root .tcs-paper-lead:hover { text-decoration:underline; text-underline-offset:5px; }
+.tcs-root [data-shutdown-form] button[type=submit]:disabled { background:var(--tcs-subtle); color:var(--tcs-muted);
+  border-color:transparent; opacity:1; cursor:default; }
+.tcs-root [data-shutdown-form] button[disabled] + .tcs-plain { color:var(--tcs-primary); }
 .tcs-root .tcs-footnotes { margin-top:18px; display:grid; gap:4px; color:var(--tcs-muted); font-size:13px; }
 .tcs-root .tcs-moment .tcs-ruled {
   width:100%; font:inherit; font-size:16px; line-height:1.9; padding:2px 0 6px; display:block;
@@ -11,8 +20,13 @@ export const MOMENT_CSS = `
 }
 .tcs-root .tcs-moment :is(textarea,input)::placeholder { color:var(--tcs-muted); opacity:1; }
 .tcs-root .tcs-moment .tcs-held { font-size:16px; margin-bottom:14px; }
-.tcs-root .tcs-held > span,.tcs-root .tcs-recent span,.tcs-root .tcs-booked > span { font-size:13px; color:var(--tcs-muted); }
-.tcs-root .tcs-recent { margin:0 0 24px; border-left:2px solid var(--tcs-border); line-height:1.8; padding-inline-start:14px; }
+.tcs-root .tcs-held > span,.tcs-root .tcs-recent summary > span:first-child,.tcs-root .tcs-booked > span { font-size:13px; color:var(--tcs-muted); }
+.tcs-root .tcs-recent { margin:0 0 18px; min-width:0; line-height:1.75; }
+.tcs-root .tcs-recent > summary { display:flex; align-items:center; gap:14px; min-height:32px; cursor:pointer; }
+.tcs-root .tcs-recent > summary::after { content:"看记录"; color:var(--tcs-sky); font-size:13px; }
+.tcs-root .tcs-recent[open] > summary::after { content:"收起"; }
+.tcs-root .tcs-recent .tcs-thread-text { color:var(--tcs-fg); font-size:14px; }
+.tcs-root .tcs-recent p { margin:6px 0; font-size:14px; padding-left:12px; border-left:2px solid var(--tcs-border); }
 .tcs-root .tcs-week-mist { display:grid; gap:16px; grid-template-columns:repeat(5,minmax(0,1fr)); margin:0 0 24px; }
 .tcs-root .tcs-week-mist > div { display:grid; gap:7px; font-size:13px; line-height:1.45; }
 .tcs-root .tcs-week-mist > div > :last-child { font-size:12px; color:var(--tcs-muted); }
@@ -53,6 +67,10 @@ export const MOMENT_CSS = `
 .tcs-root .tcs-quarter-impact:not(:empty) { margin-top:18px; font-size:14px; color:var(--tcs-primary); }
 @container (max-width:540px) {
   .tcs-root .tcs-week-mist { gap:6px; }
+  .tcs-root .tcs-recent > summary { gap:4px 8px; flex-wrap:wrap; }
+  .tcs-root .tcs-recent .tcs-thread-text { order:3; flex:1 0 100%; }
+  .tcs-root .tcs-moment .tcs-paper-lead { margin-right:6px; }
+  .tcs-root .tcs-intro { margin-bottom:12px; }
   .tcs-root .tcs-quarter-columns { grid-template-columns:1fr; gap:14px; }
   .tcs-root .tcs-quarter-columns textarea { max-height:72px; }
   .tcs-root .tcs-week-choice { flex-wrap:wrap; gap:6px; }

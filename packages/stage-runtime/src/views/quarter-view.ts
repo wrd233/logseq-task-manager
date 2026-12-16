@@ -43,7 +43,7 @@ export function quarterView(snap: StageSnapshot, selected?: string, edits?: Quar
           placeholder="哪件事先不接？">${esc(area.antiGoal ?? "")}</textarea></label>
     </div>
     <div class="tcs-maintain">
-      <button type="button" class="tcs-link" data-quarter-domain title="当前归在${domainText(current.domain)}，点击改为${current.domain === "life" ? "工作" : "生活"}">${domainText(current.domain)} ⇄</button>
+      <button type="button" class="tcs-link" data-quarter-domain title="当前归在${domainText(current.domain)}，点击改为${current.domain === "life" ? "工作" : "生活"}">${domainText(current.domain)} · 改为${current.domain === "life" ? "工作" : "生活"}</button>
       <label>每周至少<input type="text" class="tcs-line-input" name="weeklyMinimum" data-plan-draft="quarter:${id}:minimum"
         placeholder="保留一件小事" maxlength="160" value="${esc(area.weeklyMinimum ?? "")}"></label>
     </div>

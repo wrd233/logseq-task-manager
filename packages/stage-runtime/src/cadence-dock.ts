@@ -9,6 +9,17 @@ export const CADENCES = [
 export type Cadence = (typeof CADENCES)[number]["id"];
 export type PaperCadence = Exclude<Cadence, "reflect">;
 
+/** Only used on an intentional opening without a stronger route. There is no
+ * interval, forced evening reflection or mid-session switch. */
+export function openingCadence(now: number, hasFocus: boolean): PaperCadence {
+  if (hasFocus) return "morning";
+  const local = new Date(now);
+  const minutes = local.getHours() * 60 + local.getMinutes();
+  if (minutes >= 17 * 60 + 30 && minutes < 22 * 60) return "shutdown";
+  if ([0, 6].includes(local.getDay()) && minutes >= 8 * 60 && minutes < 17 * 60 + 30) return "weekend";
+  return "morning";
+}
+
 export function nextCadenceIndex(current: number, key: string): number | null {
   const n = CADENCES.length;
   if (key === "ArrowRight") return (current + 1) % n;

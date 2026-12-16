@@ -122,9 +122,7 @@ export const PLANNING_CSS = `
 }
 .tcs-pocket-tab.is-alert { color: var(--tcs-warning); }
 .tcs-btn.is-sweep-ready {
-  border-color: color-mix(in srgb, var(--tcs-warning) 55%, var(--tcs-card-border));
-  background: color-mix(in srgb, var(--tcs-warning) 10%, var(--tcs-card));
-  color: var(--tcs-fg);
+  color: var(--tcs-muted);
 }
 .tcs-inbox-list { flex: 1; overflow-y: auto; padding: 9px; display: flex; flex-direction: column; gap: 8px; }
 .tcs-inbox-card {
@@ -782,7 +780,6 @@ export const PLANNING_CSS = `
   50% { transform: scale(1.02); box-shadow: 0 0 0 7px color-mix(in srgb, var(--tcs-success) 0%, transparent); }
   100% { transform: scale(1); box-shadow: none; }
 }
-@keyframes tcsPulse { 0%, 100% { opacity: 0.45; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.2); } }
 @keyframes tcsDash { to { stroke-dashoffset: -18; } }
 @keyframes tcsBeacon {
   0% { background-color: var(--tcs-primary-soft); }
@@ -794,8 +791,7 @@ export const PLANNING_CSS = `
 .tcs-anim-out { animation: tcsZoomOut 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .tcs-anim-sprout { opacity: 0; animation: tcsSprout 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .tcs-anim-solidify { animation: tcsSolidify 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-.tcs-pulse { animation: tcsPulse 2s ease-in-out infinite; }
-.tcs-dash-flow { stroke-dasharray: 5 4; animation: tcsDash 1.15s linear infinite; }
+.tcs-dash-flow { stroke-dasharray: 5 4; animation: tcsDash .36s linear 1; }
 
 @media (prefers-reduced-motion: reduce) {
   .tcs-root *, .tcs-root *::before, .tcs-root *::after {

@@ -1,5 +1,6 @@
-import { bindDock, renderDock, type Cadence } from "./cadence-dock.ts";
+import { bindDock, openingCadence, renderDock, type Cadence } from "./cadence-dock.ts";
 import { createAttentionPapers } from "./views/attention.ts";
+import { syncShutdownForm } from "./views/shutdown-view.ts";
 import { createFieldDrafts, type DraftRevision } from "./field-drafts.ts";
 import { escapeText as esc } from "./keyword-sculpt.ts";
 import { THEME_CSS } from "./theme-tokens.ts";
@@ -169,14 +170,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           <button type="button" class="tcs-tab" role="tab" data-tcs-tab="today">今日</button>
           <button type="button" class="tcs-tab" role="tab" data-tcs-tab="reflect" hidden>手记</button>
         </div>
-        <button type="button" class="tcs-btn" data-tcs-zoom-out disabled>拉远</button>
+        <button type="button" class="tcs-btn" data-tcs-zoom-out disabled>返回</button>
         <div class="tcs-bc" data-tcs-bc></div>
       </div>
       <div class="tcs-bar-right">
         <button type="button" class="tcs-btn tcs-btn-ghost" data-open-planning hidden>安排</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-open-changes hidden>看变化</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-discuss title="${port.onDiscussInDsh ? "在 DSH 讨论当前画面" : "向 Agent 讨论当前画面"}">${port.onDiscussInDsh ? "在 DSH 讨论" : "向 Agent 讨论"}</button>
-        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-coldstart title="生成初始领域星图">初始星图</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-coldstart title="按现有工作重新分组，确认之前不改变原分类">重新分组</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-undo style="display:none">撤销</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox title="收件">收件</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-surface-toggle>${root.dataset.theme === "dark" ? "暖炭" : "浅纸"}</button>
@@ -193,9 +194,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-legend" data-tcs-legend>
           <div class="tcs-legend-group">
             <span class="tcs-legend-item"><span class="tcs-dot" style="background:var(--tcs-primary)"></span>本季主线</span>
-            <span class="tcs-legend-item"><span class="tcs-dot" style="background:var(--tcs-error)"></span>主线错配</span>
+            <span class="tcs-legend-item"><span aria-hidden="true" style="height:2px;width:9px;background:var(--tcs-dusk)"></span>主线待调整</span>
             <span class="tcs-legend-item"><span class="tcs-dot" style="background:var(--tcs-success)"></span>近期活跃</span>
-            <span class="tcs-legend-item"><span class="tcs-dot" style="border:1.5px dashed var(--tcs-primary);background:color-mix(in srgb, var(--tcs-primary) 24%, transparent)"></span>虚态推演</span>
+            <span class="tcs-legend-item"><span class="tcs-dot" style="border:1.5px dashed var(--tcs-primary);background:color-mix(in srgb, var(--tcs-primary) 24%, transparent)"></span>建议</span>
           </div>
           <span data-tcs-hint style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
         </div>
@@ -257,6 +258,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const connectionMessage = connectionEl.querySelector<HTMLElement>("[data-connection-message]")!;
   const sessionDrafts = new Map<string, string>();
   const drafts = createFieldDrafts(root, () => port.drafts ?? sessionDrafts);
+  for (const type of ["input", "compositionstart", "compositionend"]) {
+    root.addEventListener(type, () => syncShutdownForm(root, drafts.composing));
+  }
   const markCadence = bindDock(root);
   const timeCaption = root.querySelector<HTMLTimeElement>("[data-time-caption]")!;
   const planningBtn = root.querySelector<HTMLButtonElement>("[data-open-planning]")!;
@@ -289,6 +293,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let areaDrag: { areaId: string; startX: number; startY: number; origX: number; origY: number } | null = null;
   let disposed = false;
 
+  const clearFeedback = () => {
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = null;
+    toastEl.style.display = "none";
+    toastEl.textContent = "";
+  };
+
   const showToast = (msg: string) => {
     toastEl.textContent = msg;
     toastEl.style.display = "flex";
@@ -312,6 +323,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   const runAction = async (action: StageUserAction, toast?: string, draft?: DraftRevision) => {
     if (disposed || drafts.composing || !drafts.begin(draft)) return false;
+    const owner = cadence;
     userDispatchDepth += 1;
     let confirmed = false;
     try {
@@ -329,7 +341,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       if (!disposed) {
         pendingSnapshot = null;
         update(res);
-        if (toast) showToast(toast);
+        if (toast && cadence === owner) showToast(toast);
       }
       return true;
     } catch (err) {
@@ -608,7 +620,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const p = snapshot.presence.find((x) => x.targetId === targetId);
     if (!p) return "";
     const label = p.status === "thinking" ? `${p.agent} 正在看这里并思考…` : `${p.agent} 正在看这里`;
-    return `<div class="tcs-presence"><span class="tcs-dot tcs-pulse" style="background:currentColor"></span><span>${esc(label)}</span></div>`;
+    return `<div class="tcs-presence"><span class="tcs-dot" style="background:currentColor"></span><span>${esc(label)}</span></div>`;
   };
 
   const badgeClassForTone = (tone: StageAreaNode["tone"]): string => {
@@ -629,17 +641,19 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const drafts = proposal.proposedAreas ?? [];
     const dormantDrafts = proposal.proposedDormantAreas ?? [];
     const unassigned = proposal.unassignedTitles ?? [];
-    hintEl.textContent = "冷启动防乱护栏：硬控 4–7 主领域 + 四态分流 · 微调后一键凝固";
+    hintEl.textContent = "确认之前，原来的分类不变。";
     stageEl.innerHTML = `
       <div class="tcs-l1-wrap tcs-anim-out">
         <div class="tcs-tone-ghost" style="border-radius:13px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <div>
-            <div style="font-weight:600;color:var(--tcs-primary)">${esc(proposal.agent)} 提议初始领域星图（${drafts.length} 个主领域）</div>
-            <div style="font-size:12px;color:var(--tcs-muted);margin-top:2px;">${esc(proposal.reason)}</div>
+            <div style="font-weight:600;color:var(--tcs-primary)">先分成 ${drafts.length} 个领域</div>
+            <div style="font-size:12px;color:var(--tcs-muted);margin-top:2px;">${snapshot?.areas.length || snapshot?.dormantAreas.length
+              ? "确认后将替换现有的领域、归类和季度设置。日记原文不变。"
+              : "按现有工作整理。可以先合并相近的领域，日记原文不变。"}</div>
           </div>
           <div style="display:flex;gap:7px;">
             <button type="button" class="tcs-btn tcs-btn-sm" data-cs-dismiss="${esc(proposal.id)}">放弃</button>
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-cs-commit="${esc(proposal.id)}">✓ 一键凝固星图</button>
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-cs-commit="${esc(proposal.id)}">确认这些领域</button>
           </div>
         </div>
         <div class="tcs-grid">
@@ -667,7 +681,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                 ${
                   idx > 0 && drafts[idx - 1]
                     ? `<button type="button" class="tcs-btn-ghost" style="border:none;background:none;color:var(--tcs-primary);cursor:pointer;padding:0;" data-cs-merge="${esc(proposal.id)}|${esc(d.id)}|${esc(drafts[idx - 1]!.id)}">合并进「${esc(drafts[idx - 1]!.name.slice(0, 6))}」</button>`
-                    : `<span style="color:var(--tcs-muted)">主骨架领域</span>`
+                    : `<span style="color:var(--tcs-muted)"></span>`
                 }
                 <button type="button" style="border:none;background:none;color:var(--tcs-muted);cursor:pointer;padding:0;" data-cs-drop="${esc(proposal.id)}|${esc(d.id)}">移入暂放</button>
               </div>
@@ -678,7 +692,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ${
           dormantDrafts.length > 0
             ? `<div style="border-radius:11px;border:1px solid var(--tcs-card-border);background:color-mix(in srgb,var(--tcs-card) 86%,transparent);padding:12px;">
-                <div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:7px;">其余 Logseq 显式领域（凝固后暂放底栏休眠区，可随时一键唤醒）：</div>
+                <div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:7px;">暂放的领域，之后可以再拿回来：</div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
                   ${dormantDrafts.map((d) => `<span style="font-size:11.5px;padding:3px 8px;border-radius:7px;background:var(--tcs-bg);border:1px solid var(--tcs-card-border);color:var(--tcs-fg)">${esc(d.name)}${d.domain === "life" ? " · 生活" : ""}（${d.workKeys.length} 项）</span>`).join("")}
                 </div>
@@ -688,7 +702,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ${
           unassigned.length > 0
             ? `<div style="border-radius:11px;border:1px solid var(--tcs-card-border);background:color-mix(in srgb,var(--tcs-card) 80%,transparent);padding:12px;">
-                <div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:7px;">边缘「暂放 / 未归类」池（不硬塞进牵强领域）：</div>
+                <div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:7px;">先不分类：</div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
                   ${unassigned.map((t) => `<span style="font-size:11.5px;padding:3px 8px;border-radius:7px;background:var(--tcs-bg);border:1px solid var(--tcs-card-border);color:var(--tcs-muted)">${esc(t)}</span>`).join("")}
                 </div>
@@ -700,13 +714,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const renderL0 = (snap: StageSnapshot, animCls: string) => {
-    hintEl.textContent = "点击领域推近 L1 · 拖动「⋮⋮」固定空间方位 · 悬停右侧 Inbox 照亮归属";
+    hintEl.textContent = "点开看项目，拖动左上角可以换位置。";
     if (snap.areas.length === 0 && snap.dormantAreas.length === 0) {
       stageEl.innerHTML = `
         <div class="tcs-empty ${animCls}">
-          <div style="font-size:15px;font-weight:600">尚未建立季节领域星图</div>
-          <div style="font-size:12px;color:var(--tcs-muted)">已发现 ${snap.catalogCount} 项工作目录与 ${snap.inbox.length} 条 Inbox 线索。可先向 Agent 口述当下全景，再结合目录生成 4–7 个四态领域虚态初稿。</div>
-          <button type="button" class="tcs-btn tcs-btn-primary" data-tcs-empty-coldstart>生成初始虚态星图</button>
+          <div style="font-size:20px;font-weight:600">先给常做的事分个组</div>
+          <div style="font-size:12px;color:var(--tcs-muted)">${snap.catalogCount ? `找到 ${snap.catalogCount} 项工作。先看看怎么分，合适再确认。` : "还没有发现项目，先回日记写点东西也好。"}</div>
+          ${snap.catalogCount ? '<button type="button" class="tcs-btn tcs-btn-primary" data-tcs-empty-coldstart>按现有工作分一分</button>'
+            : port.onOpenJournal ? '<button type="button" class="tcs-link" data-journal>只写日记</button>' : ""}
         </div>
       `;
       return;
@@ -770,17 +785,17 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               ${
                 roleProposal
                   ? `<div class="tcs-tone-ghost" data-ghost-id="${esc(roleProposal.id)}" style="margin-top:7px;padding:6px 8px;border-radius:7px;font-size:11.5px;">
-                      <div style="font-weight:600;color:var(--tcs-primary)">虚态角色提议</div>
+                      <div style="font-weight:600;color:var(--tcs-primary)">建议调整</div>
                       <div style="color:var(--tcs-fg);margin-top:2px;">${esc(roleProposal.title)}</div>
                       <div style="color:var(--tcs-muted);margin-top:2px;">${esc(roleProposal.reason)}</div>
                       <div style="display:flex;justify-content:flex-end;gap:5px;margin-top:6px;">
-                        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(roleProposal.id)}">× 散去</button>
+                        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(roleProposal.id)}">先不用</button>
                         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-accept-ghost="${esc(roleProposal.id)}">✓ 确认</button>
                       </div>
                     </div>`
                   : areaGhosts.length > 0
                     ? `<div class="tcs-tone-ghost" style="margin-top:7px;padding:4px 8px;border-radius:7px;font-size:11.5px;color:var(--tcs-primary);display:flex;justify-content:space-between;">
-                        <span>${areaGhosts.length} 条虚态推演待定</span><span>进入</span>
+                        <span>${areaGhosts.length} 条建议待定</span><span>进入</span>
                       </div>`
                     : ""
               }
@@ -841,7 +856,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       renderL0(snap, animCls);
       return;
     }
-    hintEl.textContent = "点击项目推近 L2 结构树 · 右侧 Inbox 已自动上浮本领域共振条";
+    hintEl.textContent = "点开项目，查看原文和下一步。";
     const highlightSet = new Set(snap.highlights.map((h) => h.targetId));
     const neighbors = snap.areas.filter((a) => a.id !== area.id);
     const areaGhosts = snap.ghostProposals.filter((g) => g.areaId === area.id && !g.projectWorkKey && g.kind !== "propose-area-role");
@@ -866,7 +881,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-l1-hero ${area.domain === "life" ? "tcs-domain-life" : ""} ${highlightSet.has(area.id) ? "tcs-highlight-ring" : ""}" data-node-id="${esc(area.id)}">
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
             <div>
-              <div style="font-size:11.5px;color:var(--tcs-muted)">L1 领域切面 · ${esc(areaDomainLabel(area.domain))}</div>
+              <div style="font-size:11.5px;color:var(--tcs-muted)">领域 · ${esc(areaDomainLabel(area.domain))}</div>
               <div style="font-size:17px;font-weight:600;margin-top:2px;">${esc(area.name)}</div>
               <div style="font-size:12px;color:var(--tcs-muted);margin-top:3px;">${esc(area.pulseLabel)} · ${area.projects.length} 项工作</div>
             </div>
@@ -906,7 +921,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                 <div style="font-size:12px;font-weight:600;color:var(--tcs-primary)">${esc(g.agent)} 提议调整：${esc(g.title)}</div>
                 <div style="font-size:11.5px;color:var(--tcs-muted);margin-top:3px;">${esc(g.reason)}</div>
                 <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:7px;">
-                  <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(g.id)}">× 散去</button>
+                  <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(g.id)}">先不用</button>
                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-accept-ghost="${esc(g.id)}">✓ 确认调整</button>
                 </div>
               </div>`,
@@ -983,12 +998,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               (g, idx) => `
               <div class="tcs-tone-ghost tcs-anim-sprout" data-ghost-id="${esc(g.id)}" style="animation-delay:${idx * 120}ms;border-radius:13px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
                 <div>
-                  <span class="tcs-badge tcs-badge-ghost" style="margin-bottom:6px;">${esc(g.agent)} 虚态推演</span>
+                  <span class="tcs-badge tcs-badge-ghost" style="margin-bottom:6px;">${esc(g.agent)} 建议</span>
                   <div style="font-weight:600;font-size:13.5px;">${esc(g.title)}</div>
                   <div style="font-size:12px;color:var(--tcs-muted);margin-top:4px;">${esc(g.reason)}</div>
                 </div>
                 <div style="display:flex;justify-content:flex-end;gap:6px;padding-top:8px;border-top:1px solid var(--tcs-card-border);">
-                  <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(g.id)}">× 散去</button>
+                  <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(g.id)}">先不用</button>
                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-accept-ghost="${esc(g.id)}">✓ 留下</button>
                 </div>
               </div>`,
@@ -1037,7 +1052,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       renderL1(snap, animCls);
       return;
     }
-    hintEl.textContent = "人机共编黄金层：展示原生嵌套子对象与 Agent 虚态推演 · 可直接跳入对应工作目录";
+    hintEl.textContent = "选一项工作，可以回到原文。";
     const highlightSet = new Set(snap.highlights.map((h) => h.targetId));
     const ghosts = snap.ghostProposals.filter((g) => g.projectWorkKey === proj.workKey);
     const showSeparateDshBtn = Boolean(port.onOpenInDsh && port.source !== "dsh");
@@ -1084,7 +1099,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             data-tcs-l2-parent
             data-node-id="${esc(proj.workKey)}"
             data-drop-project="${esc(area.id)}|${esc(proj.workKey)}">
-            <div style="font-size:11px;color:var(--tcs-muted);margin-bottom:4px;">${esc(area.name)} · L2 结构</div>
+            <div style="font-size:11px;color:var(--tcs-muted);margin-bottom:4px;">${esc(area.name)} · 项目</div>
             <div style="font-size:15px;font-weight:600;">${esc(proj.title)}</div>
             <div class="tcs-card-sub" style="margin-top:5px;margin-bottom:0;">${esc(proj.subtitle)}</div>
             ${secHtml}
@@ -1124,7 +1139,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             }
             ${
               proj.childWorks.length > 0 && (proj.advancements.length > 0 || ghosts.length > 0)
-                ? `<div class="tcs-branch-section" style="margin-top:6px;"><span>轻量推进与虚态推演</span></div>`
+                ? `<div class="tcs-branch-section" style="margin-top:6px;"><span>下一步</span></div>`
                 : ""
             }
             ${proj.advancements
@@ -1154,20 +1169,20 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                 <div class="tcs-l2-node tcs-tone-ghost tcs-anim-sprout" data-tcs-l2-branch data-tcs-ghost="true" data-ghost-id="${esc(g.id)}" style="animation-delay:${idx * 130}ms;">
                   <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:4px;">
                     <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                      <span class="tcs-dot tcs-pulse" style="background:var(--tcs-primary)"></span>
+                      <span class="tcs-dot" style="background:var(--tcs-primary)"></span>
                       <strong style="font-size:12.5px;">${esc(g.title)}</strong>
                     </div>
-                    <span class="tcs-badge tcs-badge-ghost">${esc(g.agent)} 虚态推演</span>
+                    <span class="tcs-badge tcs-badge-ghost">${esc(g.agent)} 建议</span>
                   </div>
                   <div style="padding-left:14px;font-size:11.5px;color:var(--tcs-muted);margin-bottom:9px;">${esc(g.reason)}</div>
                   <div style="padding-left:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                     ${
                       g.sourceInboxText
                         ? `<span class="tcs-badge tcs-badge-amber">源自 Inbox：${esc(g.sourceInboxText.slice(0, 14))}…</span>`
-                        : `<span style="font-size:11px;color:var(--tcs-muted)">虚态草稿 · 尚未落盘</span>`
+                        : `<span style="font-size:11px;color:var(--tcs-muted)">草稿 · 尚未采用</span>`
                     }
                     <div style="display:flex;gap:5px;">
-                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(g.id)}">× 散去</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss-ghost="${esc(g.id)}">先不用</button>
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-accept-ghost="${esc(g.id)}">✓ 留下</button>
                     </div>
                   </div>
@@ -1530,8 +1545,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const firstAgent = nonColdGhosts[0]?.agent ?? "Agent";
       pillEl.style.display = "flex";
       pillEl.innerHTML = `
-        <span class="tcs-dot tcs-pulse" style="background:var(--tcs-primary)"></span>
-        <span style="font-weight:600">${esc(firstAgent)} 刚提议：+${nonColdGhosts.length} 条虚态推演</span>
+        <span class="tcs-dot" style="background:var(--tcs-primary)"></span>
+        <span style="font-weight:600">${esc(firstAgent)} 刚提议：+${nonColdGhosts.length} 条建议</span>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-pill tcs-btn-primary" data-pill-accept-all>全部留下</button>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-pill tcs-btn-ghost" data-pill-dismiss-all>全部散去</button>
       `;
@@ -1539,7 +1554,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const firstAgent = timeGhosts[0]?.agent ?? "Agent";
       pillEl.style.display = "flex";
       pillEl.innerHTML = `
-        <span class="tcs-dot tcs-pulse" style="background:var(--tcs-primary)"></span>
+        <span class="tcs-dot" style="background:var(--tcs-primary)"></span>
         <span style="font-weight:600">${esc(firstAgent)} 提议排期：+${timeGhosts.length} 条虚态提案</span>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-pill tcs-btn-primary" data-time-accept-all>全部落盘</button>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-pill tcs-btn-ghost" data-time-dismiss-all>全部散去</button>
@@ -1560,6 +1575,17 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           userDispatchDepth += 1;
           try {
             const res = await port.dispatch(action);
+            if (action.type === "save-evening-note") {
+              const result = res?.reflection;
+              if (!result) throw new Error("未能确认日记写入");
+              if (!action.graphId || result.graphId !== action.graphId) throw new Error("图谱已切换");
+              const confirmed = result.acknowledgedNoteIds?.includes(action.requestId) ||
+                (result.date === action.date && result.traces.some((trace) =>
+                  trace.id === "journal:" + action.requestId && trace.original === action.text));
+              if (!confirmed && !result.pendingNoteIds?.includes(action.requestId)) {
+                throw new Error("未能确认日记写入");
+              }
+            }
             if (res && !disposed) {
               pendingSnapshot = null;
               update(res);
@@ -1600,6 +1626,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   });
 
   const chooseCadence = (mode: Cadence | null) => {
+    clearFeedback();
     cadence = mode;
     inboxCollapsed = true;
     pendingFriction = null;
@@ -1607,6 +1634,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const openPlan = (activeTab: StageViewTab) => {
+    clearFeedback();
     const previous = cadence;
     cadence = null;
     pendingFriction = null;
@@ -1635,7 +1663,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     if (!snapshot && port.source === "logseq" && next.viewport.zoomLevel === 0 &&
       (next.viewport.activeTab ?? "season") === "season" && (next.time || off) &&
-      !next.ghostProposals.some((p) => p.kind === "propose-areas")) cadence = "morning";
+      !next.ghostProposals.some((p) => p.kind === "propose-areas")) {
+      cadence = openingCadence(next.generatedAt, Boolean(next.time?.activeFocus));
+    }
     // Explicit external navigation to a project wins over any local reading posture.
     if (snapshot && next.viewport.zoomLevel > 0 && !isEditingInsideStage() &&
       (next.viewport.areaId !== snapshot.viewport.areaId || next.viewport.projectWorkKey !== snapshot.viewport.projectWorkKey)) {
@@ -1746,32 +1776,33 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     inboxPaneEl.classList.toggle("is-collapsed", isReflect || inboxCollapsed);
 
     // Header contextual controls
-    zoomOutBtn.style.display = isSeason ? "inline-flex" : "none";
+    const hasAreas = next.areas.length + next.dormantAreas.length > 0;
+    zoomOutBtn.style.display = isSeason && next.viewport.zoomLevel > 0 ? "inline-flex" : "none";
     zoomOutBtn.disabled = next.viewport.zoomLevel === 0 && !coldProposal && !port.onRequestClose;
-    coldStartBtn.style.display = isSeason ? "inline-flex" : "none";
+    coldStartBtn.style.display = isSeason && hasAreas && !coldProposal ? "inline-flex" : "none";
     discussBtn.style.display = isReflect ? "none" : "inline-flex";
     inboxToggleBtn.style.display = isReflect ? "none" : "inline-flex";
-    legendEl.style.display = isSeason ? "flex" : "none";
+    legendEl.style.display = isSeason && hasAreas && !coldProposal ? "flex" : "none";
     undoBtn.style.display = !isReflect && (isSeason ? next.canUndo : Boolean(next.time?.canUndo)) ? "inline-flex" : "none";
     if (popoutBtn) popoutBtn.style.display = next.appUrl ? "inline-flex" : "none";
 
     if (isSeason) {
       const bcParts: string[] = [
-        `<button type="button" class="tcs-bc-btn ${next.viewport.zoomLevel === 0 && !coldProposal ? "is-current" : ""}" data-bc-l0>L0 季节星区</button>`,
+        `<button type="button" class="tcs-bc-btn ${next.viewport.zoomLevel === 0 && !coldProposal ? "is-current" : ""}" data-bc-l0>全部领域</button>`,
       ];
       if (coldProposal) {
-        bcParts.push(`<span style="color:var(--tcs-muted)">/</span><span class="tcs-badge tcs-badge-ghost">冷启动虚态初稿</span>`);
+        bcParts.push(`<span style="color:var(--tcs-muted)">/</span><span class="tcs-badge tcs-badge-ghost">分组草稿</span>`);
       } else {
         const area = findArea(next.viewport.areaId);
         if (next.viewport.zoomLevel >= 1 && area) {
-          bcParts.push(`<span style="color:var(--tcs-muted)">/</span><button type="button" class="tcs-bc-btn ${next.viewport.zoomLevel === 1 ? "is-current" : ""}" data-area-open="${esc(area.id)}">L1 ${esc(area.name)}</button>`);
+          bcParts.push(`<span style="color:var(--tcs-muted)">/</span><button type="button" class="tcs-bc-btn ${next.viewport.zoomLevel === 1 ? "is-current" : ""}" data-area-open="${esc(area.id)}">${esc(area.name)}</button>`);
         }
         const proj = findProject(next.viewport.areaId, next.viewport.projectWorkKey);
         if (next.viewport.zoomLevel >= 2 && area && proj) {
-          bcParts.push(`<span style="color:var(--tcs-muted)">/</span><button type="button" class="tcs-bc-btn ${next.viewport.zoomLevel === 2 ? "is-current" : ""}" data-project-open="${esc(area.id)}|${esc(proj.workKey)}">L2 ${esc(proj.title)}</button>`);
+          bcParts.push(`<span style="color:var(--tcs-muted)">/</span><button type="button" class="tcs-bc-btn ${next.viewport.zoomLevel === 2 ? "is-current" : ""}" data-project-open="${esc(area.id)}|${esc(proj.workKey)}">${esc(proj.title)}</button>`);
         }
       }
-      bcEl.innerHTML = bcParts.join("");
+      bcEl.innerHTML = coldProposal || next.viewport.zoomLevel > 0 ? bcParts.join("") : "";
     } else {
       bcEl.innerHTML = "";
     }
@@ -1808,11 +1839,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     } else {
       renderL2(next, animCls);
     }
-    if (!viewChanged) {
-      stageEl.scrollTop = prevScrollTop;
-    }
+    stageEl.scrollTop = viewChanged ? 0 : prevScrollTop;
 
     drafts.restore();
+    if (cadence === "shutdown") syncShutdownForm(stageEl, drafts.composing);
     if (!inboxCollapsed && !isReflect) renderInbox(next);
     else {
       inboxListEl.replaceChildren();
@@ -2362,7 +2392,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (timeAccept) {
       void runAction(
         { type: "time", action: { type: "resolve-time-proposals", decisions: [{ proposalId: timeAccept, action: "accept" }] } },
-        "已凝固该条时间排期",
+        "已采用这条建议",
       );
       return;
     }
@@ -2375,12 +2405,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const decisions = snapshot.time.ghostProposals.map((g) => ({ proposalId: g.id, action: "accept" as const }));
       void runAction(
         { type: "time", action: { type: "resolve-time-proposals", decisions } },
-        `已凝固 ${decisions.length} 条排期`,
+        `已采用 ${decisions.length} 条排期`,
       );
       return;
     }
     if (target.closest("[data-time-dismiss-all]")) {
-      void runAction({ type: "time", action: { type: "dismiss-all-time-proposals" } }, "已散去本轮虚态排期");
+      void runAction({ type: "time", action: { type: "dismiss-all-time-proposals" } }, "已收起这些安排建议");
       return;
     }
     if (target.closest("[data-tcs-empty-coldstart]")) {
@@ -2389,7 +2419,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     const csCommit = target.closest<HTMLElement>("[data-cs-commit]")?.dataset.csCommit;
     if (csCommit) {
-      void runAction({ type: "resolve-proposals", decisions: [{ proposalId: csCommit, action: "accept" }] }, "初始领域星图已凝固落盘");
+      void runAction({ type: "resolve-proposals", decisions: [{ proposalId: csCommit, action: "accept" }] }, "领域已保存");
       return;
     }
     const csDismiss = target.closest<HTMLElement>("[data-cs-dismiss]")?.dataset.csDismiss;
@@ -2401,7 +2431,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (csMerge) {
       const [proposalId, sourceAreaId, targetAreaId] = csMerge.split("|");
       if (proposalId && sourceAreaId && targetAreaId) {
-        void runAction({ type: "merge-cold-start-area", proposalId, sourceAreaId, targetAreaId }, "已合并虚态领域");
+        void runAction({ type: "merge-cold-start-area", proposalId, sourceAreaId, targetAreaId }, "已合并这两组，尚未确认");
       }
       return;
     }
@@ -2427,11 +2457,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const decisions = snapshot.ghostProposals
         .filter((g) => g.kind !== "propose-areas")
         .map((g) => ({ proposalId: g.id, action: "accept" as const }));
-      void runAction({ type: "resolve-proposals", decisions }, `已凝固落盘 ${decisions.length} 项`);
+      void runAction({ type: "resolve-proposals", decisions }, `已采用 ${decisions.length} 项`);
       return;
     }
     if (target.closest("[data-pill-dismiss-all]")) {
-      void runAction({ type: "dismiss-all-proposals" }, "已散去本轮虚态推演");
+      void runAction({ type: "dismiss-all-proposals" }, "已散去本轮建议");
       return;
     }
     const radarGo = target.closest<HTMLElement>("[data-radar-go]")?.dataset.radarGo;
@@ -2509,7 +2539,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const sweepDoneId = target.closest<HTMLElement>("[data-sweep-done]")?.dataset.sweepDone;
     if (sweepDoneId) {
       event.stopPropagation();
-      void runAction({ type: "sweep-complete", inboxId: sweepDoneId, disposition: "done" }, "已记入台账，日记原文保留");
+      void runAction({ type: "sweep-complete", inboxId: sweepDoneId, disposition: "done" }, "已处理，日记原文保留");
       return;
     }
     const sweepTomorrowId = target.closest<HTMLElement>("[data-sweep-tomorrow]")?.dataset.sweepTomorrow;
@@ -2569,7 +2599,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const archiveOneId = target.closest<HTMLElement>("[data-archive-one]")?.dataset.archiveOne;
     if (archiveOneId) {
       event.stopPropagation();
-      void runAction({ type: "archive-inbox-items", inboxIds: [archiveOneId] }, "已释怀归档（原文安全保留，可在台账一键撤回）");
+      void runAction({ type: "archive-inbox-items", inboxIds: [archiveOneId] }, "已归档，原文保留，可在记录中撤回");
       return;
     }
     const undoLedgerId = target.closest<HTMLElement>("[data-undo-ledger]")?.dataset.undoLedger;

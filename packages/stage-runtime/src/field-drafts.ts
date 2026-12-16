@@ -1,3 +1,4 @@
+import { offsetDate } from "./time-model.ts";
 import type { TimeSnapshot, TimeUserAction } from "./time-types.ts";
 
 type Write = Extract<TimeUserAction, { type: "add-week-move" | "place-day-item" }>;
@@ -76,11 +77,13 @@ export function createFieldDrafts(root: HTMLElement, values: () => Map<string, s
         if (!action || inFlight.has(key)) continue;
         const text = saved.get(key);
         if (!text || text.trim() !== action.title) continue;
+        const expectedDate = action.type === "place-day-item" && action.date
+          ? action.overflowMode === "defer-tomorrow" ? offsetDate(action.date, 1) : action.date : undefined;
         const match = action.type === "add-week-move"
           ? [...time.weekMoves, ...(time.nextWeekMoves ?? [])].some((m) =>
             m.id === `wmove-${identity.requestId}` && m.weekKey === action.weekKey && m.title === action.title)
           : [...time.todaySlots, ...time.tomorrowSlots].some((s) => s.items.some((item) =>
-            item.id === `ditem-${identity.requestId}` && item.date === action.date &&
+            item.id === `ditem-${identity.requestId}` && item.date === expectedDate &&
             item.slotId === action.slotId && item.title === action.title));
         if (match) {
           this.finish({ key, identity, saved, text }, true);

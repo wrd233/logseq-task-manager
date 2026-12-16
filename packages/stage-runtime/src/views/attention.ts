@@ -107,6 +107,7 @@ export function createAttentionPapers(host: PaperHost) {
             return morningView(snap, choice, {
               alternatives: choices.length > 1,
               journal: Boolean(port.onOpenJournal), opensOriginal: Boolean(port.onOpenTargetInLogseq),
+              timerOpensSource: Boolean(port.onFocusStarted),
             });
           }
           case "shutdown": return shutdownView(snap);

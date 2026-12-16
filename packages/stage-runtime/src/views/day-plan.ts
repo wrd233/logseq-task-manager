@@ -31,7 +31,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
   const { dayViewMode, finishingFocusInline, pendingFriction, recentlyPlacedIds, canOpenOriginal } = options;
   const time = snap.time;
   if (!time) {
-    stageEl.innerHTML = `<div class="tcs-empty ${animCls}"><strong>今日容器尚未就绪</strong><div style="font-size:12px;color:var(--tcs-muted)">当前运行在离线降级视图，未连接到 Companion 时间服务。</div></div>`;
+    stageEl.innerHTML = `<div class="tcs-empty ${animCls}"><strong>暂时读不到今日的安排</strong><div style="font-size:12px;color:var(--tcs-muted)">伴随服务连上后，安排会在这里出现。</div></div>`;
     return;
   }
 
@@ -271,7 +271,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
         <div class="tcs-r-label">本周推进块 · 可排入明日（${openWeekMoves.length}）</div>
         ${
           openWeekMoves.length === 0
-            ? `<div class="tcs-paper-empty">本周暂无待排推进块，可在「本周容器」装入。</div>`
+            ? `<div class="tcs-paper-empty">暂时没有要排的事。</div>`
             : openWeekMoves
                 .map((m) => {
                   const areaName = m.areaId ? areaNameById.get(m.areaId) : undefined;
@@ -302,7 +302,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
     ? `
       <div class="tcs-paper-foot-link">
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" style="padding-left:0;" data-day-mode="tomorrow">
-          去「明日 · 前晚构思」预排明天${commitCount > 0 ? `（别忘 ${commitCount}）` : ""} ->
+          去「明天」预排明天${commitCount > 0 ? `（别忘 ${commitCount}）` : ""} ->
         </button>
         <label style="font-size:11.5px;color:var(--tcs-faint);display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
           <input type="checkbox" data-toggle-footprint ${time.footprintCalendarEnabled ? "checked" : ""} />
@@ -317,8 +317,8 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
         <div class="tcs-paper-date-group">
           <span class="tcs-paper-date">${esc(dateLabel(activeDate))}</span>
           <div class="tcs-seg-text" role="tablist" aria-label="今日与明日视角">
-            <button type="button" class="${!isTomorrow ? "is-active" : ""}" data-day-mode="today">今日 · 早间拍板</button>
-            <button type="button" class="${isTomorrow ? "is-active" : ""}" data-day-mode="tomorrow">明日 · 前晚构思</button>
+            <button type="button" class="${!isTomorrow ? "is-active" : ""}" data-day-mode="today">今天</button>
+            <button type="button" class="${isTomorrow ? "is-active" : ""}" data-day-mode="tomorrow">明天</button>
           </div>
         </div>
         ${

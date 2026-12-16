@@ -7,7 +7,7 @@ import { renderCapDots } from "./plan-marks.ts";
 export function renderWeekPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls: string) {
   const time = snap.time;
   if (!time) {
-    stageEl.innerHTML = `<div class="tcs-empty ${animCls}"><strong>本周容器尚未就绪</strong><div style="font-size:12px;color:var(--tcs-muted)">当前运行在离线降级视图，未连接到 Companion 时间服务。</div></div>`;
+    stageEl.innerHTML = `<div class="tcs-empty ${animCls}"><strong>暂时读不到本周的安排</strong><div style="font-size:12px;color:var(--tcs-muted)">伴随服务连上后，安排会在这里出现。</div></div>`;
     return;
   }
   const cap = time.weekCapacity;
@@ -123,7 +123,7 @@ export function renderWeekPlan(stageEl: HTMLElement, snap: StageSnapshot, animCl
 
           ${
             time.weekMoves.length === 0
-              ? `<div class="tcs-paper-empty">尚未装入推进块，可从右侧拉入或在下方输入。</div>`
+              ? `<div class="tcs-paper-empty">还没有安排。可以直接写下一件事。</div>`
               : time.weekMoves
                   .map((m, idx) => {
                     const areaName = m.areaId ? areaNameById.get(m.areaId) : undefined;
@@ -154,7 +154,7 @@ export function renderWeekPlan(stageEl: HTMLElement, snap: StageSnapshot, animCl
           }
 
           <form class="tcs-line-form" data-week-add-form style="margin-top:14px;">
-            <input data-plan-draft="week:${esc(time.weekKey)}" class="tcs-line-input" type="text" name="title" placeholder="写一条本周推进块，回车装入..." maxlength="200" />
+            <input data-plan-draft="week:${esc(time.weekKey)}" class="tcs-line-input" type="text" name="title" placeholder="写下这周想做的事，回车确认" maxlength="200" />
             <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-accent">装入</button>
           </form>
         </div>

@@ -232,3 +232,117 @@ test("quarter edits use real area metadata and do not rewrite the source or lose
   assert.equal(d.data().areas[0]?.weeklyMinimum, "周五回一封信");
   assert.equal(d.data().areas[0]?.projects[0]?.title, "退款条件");
 });
+
+test("a one-line task has no heavy card, timer stays secondary, and unknown calendar is said once", async (t) => {
+  const d = desk(t, "today", { onOpenJournal: () => true });
+  d.plan.placeDayItem({ title: "交接：把栈桥验收表发给叶班长", date: "2026-12-14", slotId: "morning" }, NOW);
+  d.view.update(d.data());
+  await d.click('[data-cadence="morning"]');
+  assert.equal(document.querySelector("[data-morning-choice].tcs-sheet"), null);
+  assert.equal(d.get("[data-start-attention]").classList.contains("tcs-btn-primary"), false);
+  assert.match(d.get("[data-journal]").textContent ?? "", /日记/u);
+  assert.equal(d.get("[data-constraint]").textContent?.trim(), "日历未连接");
+});
+
+test("blank shutdown remains quiet through input composition, and re-entering restores save eligibility", async (t) => {
+  const d = desk(t, "today");
+  await d.click('[data-cadence="shutdown"]');
+  const disabled = () => d.get("[data-shutdown-form] button[type=submit]").disabled;
+  assert.ok(disabled());
+  const field = d.input("[data-shutdown-form] textarea", "   ");
+  assert.ok(disabled());
+  field.dispatchEvent(new window.Event("compositionstart", { bubbles: true }));
+  d.input("[data-shutdown-form] textarea", "回来先对账");
+  assert.ok(disabled());
+  field.dispatchEvent(new window.Event("compositionend", { bubbles: true }));
+  assert.equal(disabled(), false);
+  await d.click('[data-cadence="weekend"]');
+  await d.click('[data-cadence="shutdown"]');
+  assert.equal(disabled(), false);
+  await d.submit("[data-shutdown-form]");
+  assert.ok(disabled());
+});
+
+test("the same draft identity survives uncertain replies; a genuine retype is a new request even with the same text", async (t) => {
+  const d = desk(t, "week");
+  const title = "交接：把栈桥验收表发给叶班长";
+  d.fail(true);
+  const input = "[data-week-add-form] input";
+  d.input(input, title);
+  const request = async () => {
+    await d.submit("[data-week-add-form]");
+    const a = d.sent.at(-1);
+    assert.ok(a?.type === "time" && a.action.type === "add-week-move");
+    assert.ok(a.action.requestId);
+    return a.action;
+  };
+  const first = await request();
+  await d.click('[data-cadence="quarter"]');
+  await d.click('[data-tcs-tab="week"]');
+  const second = await request();
+  assert.equal(first.requestId, second.requestId);
+  d.input(input, "");
+  d.input(input, title);
+  const fresh = await request();
+  assert.notEqual(first.requestId, fresh.requestId);
+  d.plan.applyAction(first, NOW);
+  d.view.update(d.data());
+  assert.equal(d.get<HTMLInputElement>(input).value, title, "equal title is not proof of a second save");
+  d.plan.applyAction(fresh, NOW);
+  d.view.update(d.data());
+  assert.equal(d.get<HTMLInputElement>(input).value, "");
+  assert.equal(d.data().time?.weekMoves.length, 2);
+});
+
+test("empty acknowledgements, a wrong graph and another operation do not clear standalone Journal text", async (t) => {
+  let attempts = 0;
+  const d = desk(t, "today", { source: "standalone", dispatch: async (action) => {
+    assert.ok(action.type === "save-evening-note");
+    attempts++;
+    assert.ok(current.reflection);
+    const reflection = {
+      ...current.reflection, graphId: attempts === 2 ? "wrong" : ORIGINAL.graphId,
+      acknowledgedNoteIds: attempts === 1 ? [] : attempts === 3 ? ["someone-else"] : [action.requestId],
+    };
+    return { ...current, reflection };
+  } });
+  const { reflectToday } = await import("@task-copilot/stage-runtime");
+  const current: StageSnapshot = { ...d.data(), reflection: reflectToday({ graphId: ORIGINAL.graphId, date: "2026-12-14" }) };
+  d.view.update(current);
+  await d.click('[data-cadence="reflect"]');
+  const raw = "我  想慢一点。\n 不抹掉原来的间隔。";
+  const editor = d.input("[data-rf-note] textarea", raw);
+  for (let i = 0; i < 3; i++) {
+    await d.submit("[data-rf-note]");
+    assert.equal(editor.value, raw);
+    assert.doesNotMatch(d.get("[data-rf-receipt]").textContent ?? "", /已存进/u);
+  }
+  await d.submit("[data-rf-note]");
+  assert.equal(attempts, 4);
+  assert.equal(editor.value, "");
+});
+
+test("switching posture dismisses stale confirmations without changing planning data", async (t) => {
+  const d = desk(t, "today");
+  d.input('[data-slot-add-form="morning"] input', "核对船班");
+  await d.submit('[data-slot-add-form="morning"]');
+  assert.equal(d.get("[data-tcs-toast]").style.display, "flex");
+  await d.click('[data-cadence="shutdown"]');
+  assert.equal(d.get("[data-tcs-toast]").style.display, "none");
+  assert.equal(d.data().time?.todaySlots[0]?.items[0]?.title, "核对船班");
+});
+
+test("weekend uses exactly five verified weekdays, with real busy time and no synthetic empty bars", async (t) => {
+  const d = desk(t, "today");
+  await d.click('[data-cadence="weekend"]');
+  assert.equal(Boolean(document.querySelector("[data-week-mist]")), false);
+  const days = d.plan.buildSnapshot(NOW, [{
+    id: "calendar-test", title: "交接", calendarName: "测试", date: "2026-12-21", startTime: "10:00", endTime: "10:30",
+    startAt: "2026-12-21T10:00", endAt: "2026-12-21T10:30", durationMinutes: 30, slotId: "morning",
+  }], { status: "ok", throughDate: "2026-12-25", eventCount: 1, checkedAt: NOW, footprintCalendarEnabled: false, footprintCalendarName: "测试" });
+  d.view.update({ ...d.data(), time: days });
+  const bars = d.get("[data-week-mist]");
+  assert.equal(bars.childElementCount, 5);
+  assert.match(bars.firstElementChild?.textContent ?? "", /30 分钟/u);
+  assert.equal(bars.querySelectorAll("b").length, 5);
+});

@@ -6,7 +6,7 @@ import { calendarIssue, destinationLabel } from "../src/time-model.ts";
 import { resolveWork } from "../src/work-target.ts";
 import { buildMorningChoices, commitments, nextConstraint } from "../src/attention-facts.ts";
 import { escapeText, sculpt } from "../src/keyword-sculpt.ts";
-import { CADENCES, nextCadenceIndex } from "../src/cadence-dock.ts";
+import { CADENCES, nextCadenceIndex, openingCadence } from "../src/cadence-dock.ts";
 
 const now = new Date(2026, 11, 14, 10).getTime();
 const time = new TimeEngine();
@@ -90,4 +90,13 @@ test("stable dock order, wraparound, Home / End, leave unrelated keys alone", ()
   assert.equal(nextCadenceIndex(1, "Home"), 0);
   assert.equal(nextCadenceIndex(1, "End"), 4);
   assert.equal(nextCadenceIndex(1, "Enter"), null);
+});
+
+test("clock only picks an unanchored entry, never opens the personal Journal or replaces active focus", () => {
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+  assert.equal(openingCadence(at(16, 17, 29), false), "morning");
+  assert.equal(openingCadence(at(16, 17, 30), false), "shutdown");
+  assert.equal(openingCadence(at(16, 18), true), "morning");
+  assert.equal(openingCadence(at(19, 9), false), "weekend");
+  assert.equal(openingCadence(at(19, 22), false), "morning");
 });
