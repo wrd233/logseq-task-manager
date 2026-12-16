@@ -349,7 +349,7 @@ const TIDY_CHECKS = [
 ];
 
 const MCP_CHECKS = [
-  { id: "m1-catalog", title: "M1. 标准 MCP tools/list + workbench_list_works 目录发现", desc: "真实 stdio JSON-RPC 2.0 枚举全部 6 个工具；工作目录清单不含任何正文或密钥。" },
+  { id: "m1-catalog", title: "M1. 标准 MCP tools/list + workbench_list_works 目录发现", desc: "逐项核对工作台 6 个、全局视图 10 个、时间安排 4 个工具的名称与顺序；目录清单不含正文或密钥。" },
   { id: "m2-handoff-scope", title: "M2. 多目标交接（Codex）+ 单工作强边界越界拦截", desc: "暂存结构化交接上下文（不扩权）→ MCP 读取交接请求与本工作块 → 尝试读取工作 B 块被 Fail Closed 拒绝。" },
   { id: "m3-sensitive-privacy", title: "M3. 材料分页查证（QPA-9472）+ .env 敏感拦截 + 仅本地隐私保护", desc: "分页读取长附件与关联笔记，默认硬拦截 .env.production 正文，并验证开启「仅本地模型」后拦截外部读取。" },
   { id: "m4-candidate-stale", title: "M4. 外部 Agent 提交渐进式候选修订 + 过时版本拒绝", desc: "通过 workbench_submit_reading_candidate 经 readingTask 强引文核验入队待采用，同时验证旧版本提交被拒绝。" },

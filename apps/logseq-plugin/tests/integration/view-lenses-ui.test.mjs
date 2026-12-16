@@ -71,7 +71,10 @@ test('manual UI and registered current-block commands apply a real subtree witho
   try {
     node(f, 'a').querySelector('.wb-body').click();
     assert.equal(f.work.snapshot().view.selected, 'a');
-    f.browser.document.querySelector('[data-action-label="只读选中部分"]').click();
+    node(f, 'a').querySelector('summary[aria-label="条目操作"]').click();
+    const range = Array.from(node(f, 'a').querySelectorAll('button')).find(button => button.textContent === '只看此处');
+    assert.ok(range, 'the selected row offers the native range action');
+    range.click();
     await settle(() => f.work.lensesAPI.read().phase === 'focused');
     assert.deepEqual(visible(f), ['root', 's1', 'a']); assert.equal(f.work.lensesAPI.read().plan.question, '选定范围');
     f.commands.get('workbench-exit-lens')(); assert.equal(f.work.lensesAPI.read().phase, 'reading');

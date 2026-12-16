@@ -345,18 +345,31 @@ async function getMcpDashboardState() {
   };
 }
 
+// Independent contract, matching the stdio integration test. Do not derive the
+// expected names from the server under test: a replacement tool would go unnoticed.
+const EXPECTED_MCP_TOOLS = [
+  "workbench_list_works", "workbench_get_active_work", "workbench_read_sources",
+  "workbench_read_material", "workbench_submit_reading_candidate", "workbench_propose_writeback",
+  "stage_get_view", "stage_get_pulse", "stage_highlight", "stage_annotate",
+  "stage_propose_areas", "stage_propose_area_role", "stage_sprout_branches",
+  "stage_propose_move", "stage_capture_inbox", "stage_resolve_proposals",
+  "time_get_overview", "time_propose_plan", "time_resolve_proposals", "time_focus_control",
+];
+
 async function runMcpCheck(id) {
   const started = Date.now();
   if (id === "m1-catalog") {
     const toolsRes = await mcpClient.request("tools/list");
     const names = toolsRes.result.tools.map((t) => t.name);
+    const contractMatches = names.length === EXPECTED_MCP_TOOLS.length &&
+      EXPECTED_MCP_TOOLS.every((name, index) => names[index] === name);
     const listRes = await mcpClient.callTool("workbench_list_works", {});
     const raw = JSON.stringify(listRes.data);
     const clean = !raw.includes("FAKE_SECRET_DO_NOT_LEAK_999") && !raw.includes("登录态迁移") && !raw.includes(companion.descriptor.token);
     return {
-      ok: names.length === 6 && !listRes.isError && listRes.data.total === 2 && clean,
+      ok: contractMatches && !listRes.isError && listRes.data.total === 2 && clean,
       durationMs: Date.now() - started,
-      summary: `标准 MCP tools/list 返回 ${names.length} 个工具 · 目录发现 ${listRes.data.total} 份工作 · 零正文/零密钥泄露=${clean ? "是" : "否"}`,
+      summary: `标准 MCP tools/list 返回 ${names.length} 个工具（名称与顺序${contractMatches ? "一致" : "不符"}） · 目录发现 ${listRes.data.total} 份工作 · 零正文/零密钥泄露=${clean ? "是" : "否"}`,
       meta: { tools: names, catalog: listRes.data },
     };
   }

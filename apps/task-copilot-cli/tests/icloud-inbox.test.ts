@@ -115,7 +115,11 @@ test("scanIcloudInbox fails open on macOS TCC EPERM and ENOENT with readable gui
   assert.equal(missing.diagnostic.errorCode, "ENOENT");
 });
 
-test("Companion StageHub integrates iCloud Inbox, cools >14d fragments, archives safely without deleting backups, and exposes /stage/inbox-status", async () => {
+test("Companion StageHub integrates iCloud Inbox, cools >14d fragments, archives safely without deleting backups, and exposes /stage/inbox-status", async (t) => {
+  // The two Shortcut filenames represent Oct 1 (cooled) and Nov 21 (tonight).
+  // Pin the same local evening as the scanner fixture; never age "tonight" in CI.
+  const fixtureNow = new Date(2026, 10, 21, 22).getTime();
+  t.mock.method(Date, "now", () => fixtureNow);
   const root = await realpath(await mkdtemp(join(tmpdir(), "tc-icloud-hub-")));
   const stateDir = join(root, "state");
   const personalInboxDir = join(root, "personal-inbox");
