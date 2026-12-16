@@ -53,6 +53,7 @@ test("writeEveningJournalBlock writes verbatim user text and is idempotent on re
 test("appendEveningNote resolves native journal title after creation on file graphs and rejects graph switch", async () => {
   const previous = globalThis.logseq;
   let created = false;
+  let stored = false;
   const input = {
     uuid: "note-1",
     text: "第一段\n\n第二段",
@@ -77,10 +78,11 @@ test("appendEveningNote resolves native journal title after creation on file gra
         created
           ? [{ id: 1, name: "nov 26th, 2026", originalName: "Nov 26th, 2026", "journal?": true, journalDay: 20261126 }]
           : [],
-      getBlock: async () => null,
+      getBlock: async () => stored ? { uuid: input.uuid, content: input.text, page: { id: 1 } } : null,
       appendBlockInPage: async (name: string, text: string) => {
         assert.equal(name, "Nov 26th, 2026");
         assert.equal(text, input.text);
+        stored = true;
         return { uuid: input.uuid };
       },
     },
@@ -99,4 +101,89 @@ test("appendEveningNote resolves native journal title after creation on file gra
   } finally {
     globalThis.logseq = previous;
   }
+});
+
+test("a matching UUID alone is not evidence of the same note, nor proof the write survived", async () => {
+  const input = { uuid: "old-id", text: "  本人写下的一句\n\n第二句  ", fileGraph: true, page: { id: 7, name: "日记" } as PageEntity };
+  let saved: { uuid: string; content: string; page: {id: number} } | null = null;
+  let writes = 0;
+  const host = {
+    read: async () => saved,
+    append: async () => { writes++; return { uuid: "old-id" }; },
+  };
+  await assert.rejects(() => writeEveningJournalBlock(input, host), /核对|读回|没有写入/);
+  saved = { uuid: "old-id", content: "另一句话", page: { id: 7 } };
+  await assert.rejects(() => writeEveningJournalBlock(input, host), /原文|内容/);
+  saved = { ...saved, content: input.text + "\nid:: old-id" };
+  assert.equal(await writeEveningJournalBlock(input, host), "old-id");
+  saved = { ...saved, page: { id: 8 } };
+  await assert.rejects(() => writeEveningJournalBlock(input, host), /其他日记/);
+  assert.equal(writes, 1);
+});
+
+test("evening note rejects an invalid calendar day, blank text, absent page or a graph changing mid-read", async () => {
+  const previous = globalThis.logseq;
+  let graph = "A";
+  let creations = 0;
+  let appends = 0;
+  const input = { uuid: "id", graphId: "A:/g", text: "想留的一句", journalDate: "2026-11-30", pages: [] as PageEntity[] };
+  globalThis.logseq = {
+    App: { getCurrentGraph: async () => ({ name: graph, url: "/g", path: "/g" }) },
+    Editor: {
+      createPage: async () => { creations++; return null; },
+      getAllPages: async () => [],
+      getBlock: async () => { graph = "B"; return null; },
+      appendBlockInPage: async () => { appends++; return { uuid: "id" }; },
+    },
+  } as unknown as typeof logseq;
+  try {
+    await assert.rejects(() => appendEveningNote({ ...input, journalDate: "2026-02-29" }), /日期/);
+    await assert.rejects(() => appendEveningNote({ ...input, text: "\n  " }), /空/);
+    assert.equal(creations, 0);
+    await assert.rejects(() => appendEveningNote(input), /日记/);
+    assert.equal(creations, 1);
+    const page = { id: 3, name: "11月30日", "journal?": true, "journal-day": 20261130 } as unknown as PageEntity;
+    await assert.rejects(() => appendEveningNote({ ...input, pages: [page] }), /图谱/);
+    assert.equal(creations, 1);
+    assert.equal(appends, 0);
+  } finally { globalThis.logseq = previous; }
+});
+
+test("project notes use native local-day child blocks, not journal items or adjacent loose text; recheck the graph", async () => {
+  const previous = globalThis.logseq;
+  const { readProjectFreeNotes } = await import("../src/features/stage/evening-journal.ts");
+  const start = new Date("2026-11-30T00:00:00").getTime();
+  const end = new Date("2026-12-01T00:00:00").getTime();
+  let graph = "A";
+  let change = false;
+  const input = { graphId: "A:/g", date: "2026-11-30" };
+  const item = {
+    uuid: "ptr", content: "先在备机演练\nid:: ptr", "updated-at": start,
+    page: { "original-name": "切换方案" }, parent: { content: "自由随记\nagent-ready:: true" },
+  };
+  globalThis.logseq = {
+    App: { getCurrentGraph: async () => ({ name: graph, url: "/g" }) },
+    DB: {
+      datascriptQuery: async (query: string) => {
+        if (change) graph = "B";
+        assert.ok(query.includes(String(start)) && query.includes(String(end)) && query.includes(":block/parent"));
+        return [
+          [item], [item],
+          [{ ...item, uuid: "next", "updated-at": end }],
+          [{ ...item, uuid: "prev", "updated-at": start - 1 }],
+          [{ ...item, uuid: "other", parent: { content: "自由随记的草稿" } }],
+          [{ ...item, uuid: "journal", page: { "journal?": true } }],
+          [{ ...item, uuid: "end", content: "  保留缩进", "updated-at": end - 1 }],
+        ];
+      },
+    },
+  } as unknown as typeof logseq;
+  try {
+    assert.deepEqual(await readProjectFreeNotes(input), [
+      { blockUuid: "end", text: "  保留缩进", title: "切换方案", at: end - 1 },
+      { blockUuid: "ptr", text: "先在备机演练", title: "切换方案", at: start },
+    ]);
+    change = true;
+    await assert.rejects(() => readProjectFreeNotes(input), /图谱/);
+  } finally { globalThis.logseq = previous; }
 });

@@ -1,5 +1,5 @@
 import type { PageEntity } from "@logseq/libs/dist/LSPlugin";
-import { dateKeyFromMs, type JournalTraceSource } from "@task-copilot/stage-runtime";
+import { dateKeyFromMs, offsetDate, validDate, type JournalTraceSource } from "@task-copilot/stage-runtime";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { currentGraphIsDb } from "../../source-identity.ts";
 import { journalDayFromMs, type JournalBlockCandidate } from "../agent-workspace/journal-inbox.ts";
@@ -42,14 +42,81 @@ export function collectJournalFootprints(
   };
 }
 
-/**
- * Writes a user's verbatim evening note to today's Logseq Journal idempotently using `customUUID`.
- * Never modifies the user's string and never appends AI opinions or summaries.
- */
+async function checkGraph(graphId: string): Promise<void> {
+  const graph = await logseq.App.getCurrentGraph();
+  if (!graph || !graphId || graphIdentity(graph) !== graphId) throw new Error("图谱已切换");
+}
+
+interface ProjectNoteRow {
+  uuid?: string;
+  content?: string;
+  "updated-at"?: number;
+  updatedAt?: number;
+  parent?: { content?: string };
+  page?: { name?: string; "original-name"?: string; originalName?: string; "journal?"?: boolean };
+}
+
+/** On-demand only. The references stay inside Logseq, never in a shared catalog or Journal write. */
+export async function readProjectFreeNotes(input: { graphId: string; date: string }): Promise<
+  Array<{ blockUuid: string; text: string; at: number; title?: string }>
+> {
+  if (!validDate(input.date)) throw new Error("请确认手记日期");
+  await checkGraph(input.graphId);
+  const start = Date.parse(input.date + "T00:00:00");
+  const end = Date.parse(offsetDate(input.date, 1) + "T00:00:00");
+  const query = `[:find (pull ?b [:block/uuid :block/content :block/updated-at
+    {:block/parent [:block/content]}
+    {:block/page [:block/name :block/original-name :block/journal?]}])
+    :where [?b :block/updated-at ?at] [(>= ?at ${start})] [(< ?at ${end})]
+    [?b :block/parent ?parent] [?parent :block/content ?heading]
+    [(clojure.string/starts-with? ?heading "自由随记")]
+    [?b :block/page ?page] (not [?page :block/journal? true])]`;
+  const rows = await logseq.DB.datascriptQuery<Array<[ProjectNoteRow]>>(query);
+  await checkGraph(input.graphId);
+  if (!Array.isArray(rows)) throw new Error("项目随记暂时读不到");
+  const seen = new Set<string>();
+  const notes: Array<{ blockUuid: string; text: string; at: number; title?: string }> = [];
+  for (const [item] of rows) {
+    const at = item?.["updated-at"] ?? item?.updatedAt;
+    if (!item?.uuid || !item.content || !item.page || item.page["journal?"] || seen.has(item.uuid)
+      || item.parent?.content?.split("\n", 1)[0]?.trim() !== "自由随记"
+      || typeof at !== "number" || !Number.isFinite(at) || at < start || at >= end) continue;
+    const text = item.content.split("\n").filter((line) => line.trim() !== `id:: ${item.uuid}`).join("\n");
+    if (!text.trim()) continue;
+    seen.add(item.uuid);
+    const title = item.page["original-name"] ?? item.page.originalName ?? item.page.name;
+    notes.push({ blockUuid: item.uuid, text, at, ...(title ? { title } : {}) });
+  }
+  return notes.sort((a, b) => b.at - a.at || a.blockUuid.localeCompare(b.blockUuid));
+}
+
+interface JournalReadback {
+  uuid: string;
+  content?: string;
+  page?: { id: number };
+}
+
+/** Preserve all user whitespace. A file graph may materialise exactly one native id property. */
+function confirmJournalBlock(
+  input: { uuid: string; text: string; page: PageEntity; fileGraph: boolean },
+  block: JournalReadback | null,
+): string {
+  if (!block || block.uuid !== input.uuid || !input.page.id) throw new Error("暂时无法读回手记，请稍后重试");
+  if (block.page?.id !== input.page.id) throw new Error("手记已绑定其他日记");
+  if (block.content !== undefined && block.content !== input.text) {
+    const lines = block.content.split("\n");
+    const property = lines.findIndex((line) => line.trim() === `id:: ${input.uuid}`);
+    if (input.fileGraph && property !== -1) lines.splice(property, 1);
+    if (lines.join("\n") !== input.text) throw new Error("日记内容与原文不同，请核对原文");
+  }
+  return block.uuid;
+}
+
+/** A replay can only acknowledge the same block in the intended Journal. Never edit it. */
 export async function writeEveningJournalBlock(
   input: { uuid: string; text: string; page: PageEntity; fileGraph: boolean },
   host: {
-    read(uuid: string): Promise<{ uuid: string; page?: { id: number } } | null>;
+    read(uuid: string): Promise<JournalReadback | null>;
     append(
       pageName: string,
       text: string,
@@ -57,22 +124,16 @@ export async function writeEveningJournalBlock(
     ): Promise<{ uuid: string } | null>;
   },
 ): Promise<string> {
+  if (!input.uuid.trim() || !input.text.trim()) throw new Error("手记不能为空");
   const existing = await host.read(input.uuid);
-  if (existing) {
-    if (existing.page?.id !== input.page.id) {
-      throw new Error("手记已绑定其他日记");
-    }
-    return existing.uuid;
-  }
+  if (existing) return confirmJournalBlock(input, existing);
   const written = await host.append(input.page.originalName ?? input.page.name, input.text, {
     customUUID: input.uuid,
     properties: input.fileGraph ? { id: input.uuid } : {},
     focus: false,
   });
-  if (written?.uuid !== input.uuid) {
-    throw new Error("Logseq 未保存手记标识");
-  }
-  return written.uuid;
+  if (written?.uuid !== input.uuid) throw new Error("Logseq 未保存手记标识");
+  return confirmJournalBlock(input, await host.read(input.uuid));
 }
 
 export async function appendEveningNote(input: {
@@ -81,55 +142,52 @@ export async function appendEveningNote(input: {
   journalDate: string;
   graphId: string;
   pages: readonly PageEntity[];
-}): Promise<{ blockUuid: string; pageName: string; journalDate: string } | null> {
-  const checkGraph = async () => {
-    const graph = await logseq.App.getCurrentGraph();
-    if (!graph || graphIdentity(graph) !== input.graphId) {
-      throw new Error("图谱已切换");
-    }
-  };
-  await checkGraph();
-
+}): Promise<{ blockUuid: string; pageName: string; journalDate: string }> {
+  if (!validDate(input.journalDate)) throw new Error("请确认手记日期");
+  if (!input.uuid.trim() || !input.text.trim()) throw new Error("手记不能为空");
+  await checkGraph(input.graphId);
   const day = Number(input.journalDate.replaceAll("-", ""));
-  const matchesDate = (item: PageEntity) => Boolean(item["journal?"]) && item.journalDay === day;
+  const matchesDate = (item: PageEntity & { "journal-day"?: number }) =>
+    item["journal?"] === true && (item.journalDay ?? item["journal-day"]) === day;
   let page = input.pages.find(matchesDate);
   if (!page) {
-    const date = new Date(`${input.journalDate}T12:00:00`);
+    const date = new Date(input.journalDate + "T12:00:00");
     const editorApi = logseq.Editor as typeof logseq.Editor & {
       createJournalPage?: (d: Date) => Promise<PageEntity | null>;
     };
-    const created = await editorApi.createJournalPage?.(date).catch(() => null);
+    const created = await editorApi.createJournalPage?.(date).catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes("Not existed method #createJournalPage")) return null;
+      throw error;
+    });
     if (created && matchesDate(created)) {
       page = created;
     } else {
-      await checkGraph();
+      await checkGraph(input.graphId);
       await logseq.Editor.createPage(
-        input.journalDate,
-        {},
-        { redirect: false, createFirstBlock: false, journal: true },
+        input.journalDate, {}, { redirect: false, createFirstBlock: false, journal: true },
       );
+      await checkGraph(input.graphId);
       page = ((await logseq.Editor.getAllPages()) ?? []).find(matchesDate);
     }
   }
-  if (!page) return null;
-
+  if (!page?.id || !page.name) throw new Error("找不到对应日期的日记，请稍后重试");
+  await checkGraph(input.graphId);
   const fileGraph = !(await currentGraphIsDb(logseq.App));
   const blockUuid = await writeEveningJournalBlock(
     { uuid: input.uuid, text: input.text, page, fileGraph },
     {
       read: async (uuid) => {
-        await checkGraph();
-        return logseq.Editor.getBlock(uuid);
+        await checkGraph(input.graphId);
+        const block = await logseq.Editor.getBlock(uuid);
+        await checkGraph(input.graphId);
+        if (block && typeof block.content !== "string") throw new Error("暂时无法核对手记原文");
+        return block;
       },
       append: async (pageName, text, options) => {
-        await checkGraph();
-        return logseq.Editor.appendBlockInPage(pageName, text, options as never);
+        await checkGraph(input.graphId);
+        return logseq.Editor.appendBlockInPage(pageName, text, options);
       },
     },
   );
-  return {
-    blockUuid,
-    pageName: page.originalName ?? page.name,
-    journalDate: input.journalDate,
-  };
+  return { blockUuid, pageName: page.originalName ?? page.name, journalDate: input.journalDate };
 }

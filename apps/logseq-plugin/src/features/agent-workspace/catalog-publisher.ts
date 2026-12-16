@@ -304,6 +304,7 @@ export function installCatalogPublisher(
     for (const cap of captures) {
       if (disposed || processedCaptureIds.has(cap.captureId)) continue;
       if (cap.graphId && cap.graphId !== liveGraphId) continue;
+      if (cap.kind === "evening-note" && (!cap.graphId || !cap.text?.trim())) continue;
       processedCaptureIds.add(cap.captureId);
       try {
         let pagesForCap = preloadedPages;
@@ -331,7 +332,7 @@ export function installCatalogPublisher(
           processedCaptureIds.delete(cap.captureId);
           continue;
         }
-        await fetch(`${descriptor.baseUrl}/plugin/stage/pending-captures/ack`, {
+        const ack = await fetch(`${descriptor.baseUrl}/plugin/stage/pending-captures/ack`, {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -347,6 +348,11 @@ export function installCatalogPublisher(
           }),
           signal: AbortSignal.timeout(8000),
         });
+        if (cap.kind === "evening-note") {
+          // Re-read the same UUID before retrying; never append the words as another capture.
+          const receipt = ack.ok ? await ack.json() as { value?: { acknowledged?: boolean } } : null;
+          if (receipt?.value?.acknowledged !== true) processedCaptureIds.delete(cap.captureId);
+        }
       } catch {
         processedCaptureIds.delete(cap.captureId);
       }
