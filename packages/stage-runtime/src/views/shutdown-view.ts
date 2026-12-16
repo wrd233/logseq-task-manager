@@ -43,6 +43,10 @@ export function shutdownView(snap: StageSnapshot) {
   const placed = morningRows(time);
   const first = placed[0];
   const promises = commitments(snap);
+  // An explicit later date is useful context, not a constraint on tomorrow.
+  // Ambiguous and past promises remain visible for the person to check.
+  const near = promises.filter(p => !p.date || p.date <= time.tomorrowDate);
+  const later = promises.filter(p => p.date && p.date > time.tomorrowDate);
   const voices = snap.inbox.filter(item =>
     item.sourceType === "ios-shortcut" && !item.cooled && recordedDate(item) === time.today &&
     !promises.some(p => p.item.id === item.id));
@@ -58,7 +62,7 @@ export function shutdownView(snap: StageSnapshot) {
         ${first ? "改先做这件" : "定为明早第一件"}</button>` : ""}
         <button type="button" class="tcs-link" data-shutdown-week="${esc(time.weekKey)}" disabled>${week}</button></div>`;
   return `<div class="tcs-intro"><h1>${target}</h1></div>
-    <div class="tcs-thread">${calendarThread(snap, "tomorrow")}${promiseLine(snap, promises)}</div>
+    <div class="tcs-thread">${calendarThread(snap, "tomorrow")}${promiseLine(snap, near)}</div>
     <form data-shutdown-form="${esc(time.tomorrowDate)}" data-morning-preview="${esc(JSON.stringify(morningPreview(placed)))}" class="tcs-sheet">
       ${first ? `<p class="tcs-eyebrow"><span class="tcs-ink">明早先做</span>${placed.length > 1 ? `已排 ${placed.length} 件` : ""}</p>
         <h2 data-first-step>${sculpt(captureText(first.title))}</h2>
@@ -67,6 +71,7 @@ export function shutdownView(snap: StageSnapshot) {
         <details class="tcs-fold" data-change-first><summary>${next ? "调整第一件" : "另写一件留在本周"}</summary>${form}</details>` : form}
       <button type="button" class="tcs-plain" data-close-paper>${first ? "仍照原定" : "收工"}</button>
     </form>
+    ${promiseLine(snap, later, "later")}
     ${voices.length ? `<div class="tcs-footnotes">${voices.length === 1 ? captureLine(voices[0]!, "随口记", time.today)
       : `<details class="tcs-fold"><summary>今天的 ${voices.length} 条随口记</summary>
         ${voices.map(v => `<p data-capture-id="${esc(v.id)}">${sculpt(captureText(v.text))}</p>`).join("")}</details>`}</div>` : ""}`;

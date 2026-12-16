@@ -19,7 +19,7 @@ export function captureLine(item: StageInboxViewItem, label: string, today: stri
       <div class="tcs-source-line">${source(item, today, label)}</div></details>`;
 }
 
-export function promiseLine(snap: StageSnapshot, promises = commitments(snap)): string {
+export function promiseLine(snap: StageSnapshot, promises = commitments(snap), placement: "pinned" | "later" = "pinned"): string {
   const first = promises[0];
   if (!first) return "";
   const today = snap.time?.today ?? dateKeyFromMs(snap.generatedAt);
@@ -32,6 +32,12 @@ export function promiseLine(snap: StageSnapshot, promises = commitments(snap)): 
       <div class="tcs-source-line">${source(item, today)}</div>
     </details>`;
   };
+  if (placement === "later") {
+    return `<details class="tcs-fold" data-later-promises>
+      <summary>之后的约定 · ${promises.length}</summary>
+      ${promises.map(row => `<div class="tcs-promise">${entry(row)}</div>`).join("")}
+    </details>`;
+  }
   return `<div class="tcs-promise" data-pinned-commitment="${esc(first.item.id)}">
     ${entry(first)}
     ${promises.length > 1 ? `<details class="tcs-others" data-more-promises>

@@ -160,3 +160,23 @@ test("controlled capture prefixes are readable while literal markup in the user'
   }
   assert.equal(snap.inbox[0]?.text, text);
 });
+
+test("dusk keeps later promises below the decision, with one copy and its source, not in tomorrow's constraints", () => {
+  const future = inbox("明年 1 月 3 日答应叶班长交复核图", "later");
+  for (const others of [[], [
+    inbox("答应厂方今天确认", "today"),
+    inbox("答应阿舟明天回电，确认潮时", "near"),
+    inbox("答应阿青回电", "unknown"),
+    inbox("答应老邓明天送回图纸", "review", "2026-12-10"),
+  ]]) {
+    const html = shutdownView(make([future, ...others]));
+    const decision = html.indexOf("data-shutdown-form");
+    const later = html.indexOf("data-later-promises");
+    assert.ok(decision > 0 && later > html.indexOf("</form>"), "a separate fold after tomorrow's decision");
+    assert.doesNotMatch(html.slice(0, decision), /1 月 3 日|叶班长|之后的约定/u);
+    assert.match(html.slice(later), /之后的约定[^<]*1<.*2027 年 1 月 3 日（周日）.*叶班长.*12月16日记/su);
+    assert.equal(html.match(/叶班长/gu)?.length, 1);
+    for (const item of others) assert.ok(html.slice(0, decision).includes(item.text), item.id);
+  }
+  assert.doesNotMatch(shutdownView(make([])), /之后的约定/u);
+});
