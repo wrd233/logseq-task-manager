@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ServerResponse } from "node:http";
@@ -44,9 +44,13 @@ import {
   type IcloudInboxFsOps,
   type StageInboxCalibrationRecord,
   type StageInboxCarryoverRecord,
+  type StageInboxStateFile,
 } from "./icloud-inbox.ts";
 import {
-  appendToWeeklyReview,
+  prepareWeeklyReview,
+  undoWeeklyReview,
+  isoWeekKeyFromMs,
+  resolveStageReviewsDirectory,
   formatJournalCaptureLine,
   readJournalSignals,
   readPendingJournalCaptures,
@@ -60,6 +64,10 @@ import {
 import { readCatalog } from "./work-catalog.ts";
 import { atomicJson } from "./workspace-files.ts";
 import { TimeHub, type TimeHubOptions } from "./time-hub.ts";
+import {
+  commitInboxFlow, recoverInboxFlow, rejectFlow,
+  type FlowFileChange, type InboxPlacement, type PlacementTarget, type StoredFlow,
+} from "./stage-inbox-flow.ts";
 import { resolveStageWorkspace, stageGraphLocation, type StageGraphLocation, type StageWorkspaceInfo } from "./stage-workspace.ts";
 
 export interface StageHubOptions {
@@ -225,14 +233,15 @@ export class StageHub {
   private readonly engine = new StageEngine();
   private readonly sseClients = new Set<ServerResponse>();
   private readonly waiters = new Set<Waiter>();
-  private readonly consumedInboxIds = new Set<string>();
-  private readonly archivedInboxSignatures = new Set<string>();
+  private consumedInboxIds = new Set<string>();
+  private archivedInboxSignatures = new Set<string>();
   private readonly latestSignatureById = new Map<string, string>();
   private readonly trackOverrides = new Map<string, StageInboxPocket>();
-  private readonly tomorrowCarryover = new Map<string, StageInboxCarryoverRecord>();
+  private tomorrowCarryover = new Map<string, StageInboxCarryoverRecord>();
   private readonly captureToBlockMap = new Map<string, string>();
   private readonly aiHints = new Map<string, StageInboxAiHint>();
-  private flowLedger: StageInboxFlowLedgerEntry[] = [];
+  private flowLedger: StoredFlow[] = [];
+  private inboxQueue: Promise<unknown> = Promise.resolve();
   private calibrationLog: StageInboxCalibrationRecord[] = [];
   private sweepWindowTime = DEFAULT_SWEEP_WINDOW_TIME;
   private journalSignals: JournalSignalsFile | null = null;
@@ -388,6 +397,8 @@ export class StageHub {
         throw new WorkspaceError("STAGE_DATA_UNREADABLE", "暂时无法读取季度安排，原文件未改动。请检查后重试。");
       }
     }
+    await recoverInboxFlow(this.inboxStatePath, async () =>
+      this.reviewDirectory((await readJournalSignals(this.stateDirectory))?.graphPath));
     const [inboxState, journalSignals, pendingCaptures] = await Promise.all([
       readStageInboxState(this.inboxStatePath),
       readJournalSignals(this.stateDirectory),
@@ -475,25 +486,27 @@ export class StageHub {
     return pending;
   }
 
-  private persistInboxState(): Promise<void> {
-    this.invalidateInboxDiskCache();
+  private inboxState(): StageInboxStateFile {
     const cutoff = Date.now() - FLOW_LEDGER_RETENTION_MS;
-    this.flowLedger = this.flowLedger
-      .filter((entry) => entry.at >= cutoff)
-      .slice(0, FLOW_LEDGER_MAX_ENTRIES);
-    const state = {
-      schemaVersion: 2 as const,
+    return {
+      schemaVersion: 2,
       archivedIds: [...this.consumedInboxIds],
       archivedSignatures: [...this.archivedInboxSignatures],
       trackOverrides: Object.fromEntries(this.trackOverrides.entries()),
       tomorrowCarryover: Object.fromEntries(this.tomorrowCarryover.entries()),
       captureToBlockMap: Object.fromEntries(this.captureToBlockMap.entries()),
-      flowLedger: this.flowLedger,
+      flowLedger: this.flowLedger.filter(row => row.at >= cutoff).slice(0, FLOW_LEDGER_MAX_ENTRIES),
       calibrationLog: this.calibrationLog.slice(-200),
       aiHints: Object.fromEntries(this.aiHints.entries()),
       sweepWindowTime: this.sweepWindowTime,
       updatedAt: Date.now(),
     };
+  }
+
+  private persistInboxState(): Promise<void> {
+    this.invalidateInboxDiskCache();
+    const state = this.inboxState();
+    this.flowLedger = state.flowLedger ?? [];
     const pending = this.writeQueue.then(() => writeStageInboxState(this.inboxStatePath, state));
     this.writeQueue = pending.catch(() => undefined);
     return pending;
@@ -760,7 +773,11 @@ export class StageHub {
       this.readActiveGraph(),
     ]);
     const cutoff = now - FLOW_LEDGER_RETENTION_MS;
-    const recentLedger = this.flowLedger.filter((entry) => entry.at >= cutoff).slice(0, 50);
+    const recentLedger = this.flowLedger.filter((entry) => entry.at >= cutoff).slice(0, 50).map(entry => {
+      const copy = { ...entry };
+      delete copy.proof;
+      return copy;
+    });
     const activeGraphId = activeGraph.graphId || this.journalSignals?.graphId || catalog[0]?.graphId;
     const todayJournal = activeGraphId ? this.todayJournalByGraph.get(activeGraphId) : undefined;
     const pendingNoteIds = this.pendingCaptures
@@ -863,7 +880,196 @@ export class StageHub {
     });
   }
 
+  private reviewDirectory(graphPath = this.journalSignals?.graphPath): Promise<string> {
+    return resolveStageReviewsDirectory({
+      stateDirectory: this.stateDirectory, graphPath, configuredDir: this.stageWorkspaceDirectory,
+    }).then(path => realpath(path));
+  }
+
+  private inboxAliases(id: string): string[] {
+    const ids = new Set([id]);
+    for (const [capture, block] of this.captureToBlockMap) {
+      if (id === "capture:" + capture || id === "logseq-block:" + block) {
+        ids.add("capture:" + capture);
+        ids.add("logseq-block:" + block);
+      }
+    }
+    return [...ids];
+  }
+
+  // The received card is a view over the original source. Do not remove a
+  // destination if returning the card would merely unhide a now missing source.
+  private async canRestoreCard(ids: readonly string[], now: number): Promise<boolean> {
+    if (ids.some(id => id.startsWith("logseq-block:") || id.startsWith("capture:"))) {
+      return Boolean(this.journalSignals?.signals.some(row => ids.includes("logseq-block:" + row.blockUuid)) ||
+        this.pendingCaptures.some(row => row.kind !== "evening-note" && ids.includes("capture:" + row.captureId)));
+    }
+    if (ids.some(id => id.startsWith("icloud:"))) {
+      const current = await scanIcloudInbox({
+        directory: this.icloudInboxDirectory, archivedIds: new Set(), archivedSignatures: new Set(), now,
+        ...(this.icloudFsOps ? { fsOps: this.icloudFsOps } : {}),
+      });
+      return ids.some(id => current.signatureById.has(id));
+    }
+    const personal = await readPersonalInboxReadOnly(this.inboxDirectory, new Set(), now);
+    return personal.items.some(item => ids.includes(item.id));
+  }
+
+  private storeTransfer(entry: StoredFlow, aliases: readonly string[], file?: FlowFileChange): Promise<void> {
+    const pending = this.writeQueue.then(async () => {
+      const next = this.inboxState();
+      const archived = new Set(next.archivedIds);
+      const signatures = new Set(next.archivedSignatures);
+      const ledger = next.flowLedger ?? [];
+      if (entry.undone) {
+        for (const id of aliases) {
+          archived.delete(id);
+          const sig = this.latestSignatureById.get(id);
+          if (sig) signatures.delete(sig);
+        }
+        if (entry.destination === "sweep-tomorrow") {
+          for (const id of aliases) delete next.tomorrowCarryover?.[id];
+        }
+        next.flowLedger = ledger.map(row => row.id === entry.id ? entry : row);
+      } else {
+        archived.add(entry.inboxId);
+        const sig = this.latestSignatureById.get(entry.inboxId);
+        if (sig) signatures.add(sig);
+        delete next.tomorrowCarryover?.[entry.inboxId];
+        next.flowLedger = [entry, ...ledger].slice(0, FLOW_LEDGER_MAX_ENTRIES);
+      }
+      next.archivedIds = [...archived];
+      next.archivedSignatures = [...signatures];
+      await commitInboxFlow(this.inboxStatePath, next, file);
+      this.consumedInboxIds = archived;
+      this.archivedInboxSignatures = signatures;
+      this.tomorrowCarryover = new Map(Object.entries(next.tomorrowCarryover ?? {}));
+      this.flowLedger = next.flowLedger;
+      this.invalidateInboxDiskCache();
+    });
+    this.writeQueue = pending.catch(() => undefined);
+    return pending;
+  }
+
+  private async transfer(
+    action: InboxPlacement | Extract<StageUserAction, { type: "undo-ledger-entry" | "archive-to-review" }>,
+    principal: "logseq" | "standalone",
+  ) {
+    const now = Date.now();
+    const { inbox } = await this.loadSources(now, true);
+    const graphId = (await this.readActiveGraph()).graphId || this.journalSignals?.graphId || "";
+    const scope = { principal, graphId };
+    if (action.type === "undo-ledger-entry") {
+      const entry = this.flowLedger.find(row => row.id === action.entryId);
+      if (!entry || entry.undone || entry.at < now - FLOW_LEDGER_RETENTION_MS) rejectFlow("已撤回或找不到这条记录。");
+      const aliases = this.inboxAliases(entry.inboxId);
+      if (this.flowLedger.find(row => !row.undone && aliases.includes(row.inboxId))?.id !== entry.id) {
+        rejectFlow("这条收件后来又有变化，请先查看最近一次去向。");
+      }
+      if (entry.proof?.graphId && entry.proof.graphId !== graphId) {
+        throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "已切换图谱，请回到原图谱再撤回。");
+      }
+      if (!await this.canRestoreCard(aliases, now)) rejectFlow("暂时找不到原卡，未改动收件和去向。");
+      const keep = action.keepDestination === true;
+      const save = (file?: FlowFileChange) => this.storeTransfer({
+        ...entry, undone: true, ...(keep ? { keptDestination: true } : {}),
+      }, aliases, file);
+      let changed = false;
+      if (keep) await save();
+      else if (entry.destination === "weekly-review") {
+        const file = await undoWeeklyReview(await this.reviewDirectory(), entry);
+        if (file) await save(file);
+        else changed = true;
+      } else if (["week-move", "day-slot", "released"].includes(entry.destination)) {
+        changed = !await this.timeHub.transferInbox(entry, aliases, now, scope, save);
+      } else await save();
+      if (changed) {
+        const what = entry.destination === "weekly-review" ? "复盘" : "安排";
+        const message = entry.proof
+          ? what + "已改动、被引用或找不到原处。仅放回收件，不改" + what + "？"
+          : "旧记录无法核实" + what + "。仅放回收件，保留原处？";
+        // Reply only to the caller. Never broadcast a confirmation to other tabs.
+        return { snapshot: { ...await this.snapshot(), ledgerConflict: { entryId: entry.id, message } }, archivedInboxIds: [] };
+      }
+      this.engine.touchVersion();
+      return { snapshot: await this.broadcast(), archivedInboxIds: [] };
+    }
+
+    const id = action.type === "archive-to-review" ? action.inboxId : action.sourceInboxId;
+    const target = inbox.find(row => row.id === id);
+    if (!target) {
+      const previous = this.flowLedger.find(row => row.inboxId === id && !row.undone);
+      if (previous) rejectFlow("这条收件已经处理过：" + previous.destinationLabel + "。");
+      rejectFlow("未找到这条收件，请刷新后再试。");
+    }
+    const aliases = this.inboxAliases(target.id);
+    const source = {
+      id: "flow-" + randomUUID(), inboxId: target.id,
+      text: target.text.slice(0, 200), sourceType: target.sourceType ?? "manual",
+      sourceLabel: target.sourceLabel ?? "收件", at: now,
+      fromPocket: classifyInboxItem(target, this.trackOverrides.get(target.id)).pocket,
+      ...(target.originRef ? { originRef: target.originRef } : {}),
+    };
+    const save = (file?: FlowFileChange, destination?: PlacementTarget & { reviewFilePath?: string }) => {
+      if (!destination?.proof || !file) rejectFlow("没有找到真实去向，未移走收件。");
+      return this.storeTransfer({
+        ...source, ...destination, proof: { ...destination.proof, ...(graphId ? { graphId } : {}) },
+      }, aliases, file);
+    };
+    let reviewFilePath: string | undefined;
+    if (action.type === "archive-to-review") {
+      if (this.flowLedger.some(row => aliases.includes(row.inboxId) && row.destination === "weekly-review" &&
+          (row.keptDestination || (row.undone && !row.proof)) && isoWeekKeyFromMs(row.at) === isoWeekKeyFromMs(now))) {
+        rejectFlow("本周复盘里已保留原记录，没再写一份。");
+      }
+      const snap = await this.snapshot();
+      const item = snap.inbox.find(row => row.id === target.id);
+      const area = snap.areas.find(row => row.id === (action.areaId ?? item?.matchAreaIds[0]));
+      const project = snap.areas.flatMap(row => row.projects).find(row =>
+        row.workKey === (action.projectWorkKey ?? item?.matchProjectWorkKeys[0]));
+      const written = await prepareWeeklyReview({
+        directory: await this.reviewDirectory(), inboxId: target.id, aliases,
+        summary: action.summary?.trim() || target.text, sourceLabel: source.sourceLabel,
+        areaName: area?.name, projectTitle: project?.title, now,
+      });
+      reviewFilePath = written.file.path;
+      await save(written.file, {
+        destination: "weekly-review", destinationLabel: "已写入 " + written.title,
+        targetId: written.id, targetTitle: written.title, proof: written.proof, reviewFilePath,
+      });
+    } else {
+      await this.timeHub.transferInbox(action, aliases, now, scope, save);
+    }
+    this.engine.touchVersion();
+    return { snapshot: await this.broadcast(), archivedInboxIds: [target.id], ...(reviewFilePath ? { reviewFilePath } : {}) };
+  }
+
+  private withInbox<T>(operation: () => Promise<T>): Promise<T> {
+    const pending = this.inboxQueue.then(operation);
+    this.inboxQueue = pending.catch(() => undefined);
+    return pending;
+  }
+
   async applyAction(action: StageUserAction, principal: "logseq" | "standalone" = "standalone"): Promise<{
+    snapshot: StageSnapshot;
+    archivedInboxIds: string[];
+    warning?: string;
+    reviewFilePath?: string;
+    activatedLogseq?: { activated: boolean; appPath: string | null; pid: number | null };
+  }> {
+    const command = action.type === "time" ? action.action : action;
+    if (command.type === "archive-to-review" || command.type === "undo-ledger-entry" ||
+        ((command.type === "add-week-move" || command.type === "place-day-item") && command.sourceInboxId !== undefined)) {
+      return this.withInbox(() => this.withWorkspace(() => this.transfer(command, principal)));
+    }
+    if (["archive-inbox-items", "archive-cooled-inbox", "drop-inbox", "sweep-complete",
+         "set-inbox-pocket", "undo", "resolve-proposals"].includes(action.type)) {
+      return this.withInbox(() => this.applyStageAction(action, principal));
+    }
+    return this.applyStageAction(action, principal);
+  }
+
+  private async applyStageAction(action: StageUserAction, principal: "logseq" | "standalone"): Promise<{
     snapshot: StageSnapshot;
     archivedInboxIds: string[];
     warning?: string;
@@ -1036,69 +1242,6 @@ export class StageHub {
       return { snapshot, archivedInboxIds: [] };
     }
 
-    if (action.type === "archive-to-review") {
-      const target = inbox.find((i) => i.id === action.inboxId);
-      if (!target) {
-        return { snapshot: await this.snapshot(), archivedInboxIds: [], warning: "未找到对应的随想条目。" };
-      }
-      const cls = classifyInboxItem(target, this.trackOverrides.get(target.id));
-      const snap = await this.snapshot();
-      const matchedArea = action.areaId
-        ? snap.areas.find((a) => a.id === action.areaId)
-        : snap.inbox.find((i) => i.id === target.id)?.matchAreaIds[0]
-          ? snap.areas.find((a) => a.id === snap.inbox.find((i) => i.id === target.id)?.matchAreaIds[0])
-          : undefined;
-      const matchedProj = action.projectWorkKey
-        ? snap.areas.flatMap((a) => a.projects).find((p) => p.workKey === action.projectWorkKey)
-        : undefined;
-
-      const written = await appendToWeeklyReview({
-        stateDirectory: this.stateDirectory,
-        graphPath: this.journalSignals?.graphPath,
-        configuredDir: this.stageWorkspaceDirectory,
-        summary: action.summary?.trim() || target.text,
-        sourceLabel: target.sourceLabel ?? "Inbox",
-        areaName: matchedArea?.name,
-        projectTitle: matchedProj?.title,
-        now,
-      });
-      this.recordArchivedInboxIds([target.id]);
-      this.appendLedgerEntry({
-        inboxId: target.id,
-        text: target.text,
-        sourceType: target.sourceType ?? "manual",
-        sourceLabel: target.sourceLabel ?? "Inbox",
-        fromPocket: cls.pocket,
-        destination: "weekly-review",
-        destinationLabel: `沉淀至 ${written.pageTitle}`,
-        ...(matchedArea ? { targetId: matchedArea.id, targetTitle: matchedArea.name } : {}),
-        reviewFilePath: written.filePath,
-        ...(target.originRef ? { originRef: target.originRef } : {}),
-        now,
-      });
-      await this.persistInboxState();
-      this.engine.touchVersion();
-      const nextSnap = await this.broadcast();
-      return { snapshot: nextSnap, archivedInboxIds: [target.id], reviewFilePath: written.filePath };
-    }
-
-    if (action.type === "undo-ledger-entry") {
-      const entry = this.flowLedger.find((e) => e.id === action.entryId && !e.undone);
-      if (!entry) {
-        return { snapshot: await this.snapshot(), archivedInboxIds: [], warning: "未找到可撤销的流转记录。" };
-      }
-      entry.undone = true;
-      this.consumedInboxIds.delete(entry.inboxId);
-      const sig = this.latestSignatureById.get(entry.inboxId);
-      if (sig) this.archivedInboxSignatures.delete(sig);
-      if (entry.destination === "sweep-tomorrow") {
-        this.tomorrowCarryover.delete(entry.inboxId);
-      }
-      await this.persistInboxState();
-      this.engine.touchVersion();
-      const snapshot = await this.broadcast();
-      return { snapshot, archivedInboxIds: [] };
-    }
 
     if (action.type === "refine-inbox-ai") {
       const currentSnap = await this.snapshot();
@@ -1168,7 +1311,7 @@ export class StageHub {
             sourceLabel: rawItem.sourceLabel ?? "Inbox",
             fromPocket: cls.pocket,
             destination: "released",
-            destinationLabel: action.type === "archive-cooled-inbox" ? "已释怀冷却项" : "已归档释怀",
+            destinationLabel: "已从收件归档",
             ...(rawItem.originRef ? { originRef: rawItem.originRef } : {}),
             now,
           });

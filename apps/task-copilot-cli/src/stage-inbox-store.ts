@@ -1,4 +1,5 @@
-import { access, appendFile, mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
+import { digest, readFlowFile, rejectFlow, type FlowFileChange, type StoredFlow } from "./stage-inbox-flow.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -241,48 +242,67 @@ export async function resolveStageReviewsDirectory(options: {
   return fallback;
 }
 
-export async function appendToWeeklyReview(options: {
-  stateDirectory: string;
-  graphPath?: string | undefined;
-  configuredDir?: string | undefined;
+// A native Logseq block ID, private to this source and review week. Even when
+// an old ledger is pruned or two unrelated cards have identical text, the
+// actual Markdown still distinguishes the two. Never match by title.
+function reviewBlockId(week: string, source: string): string {
+  const hash = digest(JSON.stringify(["task-copilot-review", week, source]));
+  return [hash.slice(0, 8), hash.slice(8, 12), "8" + hash.slice(13, 16), "a" + hash.slice(17, 20), hash.slice(20, 32)].join("-");
+}
+
+export async function prepareWeeklyReview(options: {
+  directory: string;
+  inboxId: string;
+  aliases: readonly string[];
   summary: string;
   sourceLabel: string;
   areaName?: string | undefined;
   projectTitle?: string | undefined;
-  now?: number;
-}): Promise<{ filePath: string; weekKey: string; pageTitle: string }> {
-  const now = options.now ?? Date.now();
-  const dir = await resolveStageReviewsDirectory({
-    stateDirectory: options.stateDirectory,
-    graphPath: options.graphPath,
-    configuredDir: options.configuredDir,
-  });
-  const weekKey = isoWeekKeyFromMs(now);
-  const filePath = join(dir, `复盘___${weekKey}.md`);
-  const pageTitle = `复盘/${weekKey}`;
-  const dateStr = dateKeyFromMs(now);
-
-  let exists = true;
-  try {
-    await access(filePath);
-  } catch {
-    exists = false;
+  now: number;
+}) {
+  const week = isoWeekKeyFromMs(options.now);
+  const path = join(options.directory, "复盘___" + week + ".md");
+  const before = await readFlowFile(path);
+  const id = reviewBlockId(week, options.inboxId);
+  if (options.aliases.some(alias => before?.includes(reviewBlockId(week, alias)))) {
+    rejectFlow("本周复盘里已有这一条，没再写一份。");
   }
-
+  const line = (text: string) => text.replace(/\s+/gu, " ").trim();
   const links: string[] = [];
-  if (options.areaName) links.push(`[[Area/${options.areaName.replace(/[[\]]/gu, "")}]]`);
-  if (options.projectTitle) links.push(`[[${options.projectTitle.replace(/[[\]]/gu, "")}]]`);
-  const cleanSummary = options.summary.replace(/\r?\n/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 280);
-  const line = `- ${cleanSummary}${links.length > 0 ? ` ${links.join(" ")}` : ""}（来源：${options.sourceLabel}，${dateStr}）\n`;
+  if (options.areaName) links.push("[[Area/" + line(options.areaName).replace(/[[\]]/gu, "") + "]]");
+  if (options.projectTitle) links.push("[[" + line(options.projectTitle).replace(/[[\]]/gu, "") + "]]");
+  const text = [line(options.summary).slice(0, 280), ...links].join(" ");
+  const row = "  - " + text + "（来源：" + line(options.sourceLabel) + "，" + dateKeyFromMs(options.now) + "）";
+  const eol = before?.includes("\r\n") ? "\r\n" : "\n";
+  const block = row + eol + "    id:: " + id + eol;
+  const insertedLineBreak = Boolean(before && !before.endsWith("\n"));
+  const content = before || "type:: 周复盘\nweek:: " + week + "\n\n- ## 本周随想沉淀\n";
+  const file: FlowFileChange = { path, before, after: content + (insertedLineBreak ? eol : "") + block };
+  return { file, id, title: "复盘/" + week, proof: { digest: digest(block), insertedLineBreak } };
+}
 
-  if (!exists) {
-    const header = `type:: 周复盘\nweek:: ${weekKey}\n\n- ## 本周随想沉淀\n  ${line}`;
-    await appendFile(filePath, header, "utf8");
-  } else {
-    await appendFile(filePath, `  ${line}`, "utf8");
-  }
-
-  return { filePath, weekKey, pageTitle };
+export async function undoWeeklyReview(directory: string, entry: StoredFlow): Promise<FlowFileChange | null> {
+  const week = isoWeekKeyFromMs(entry.at);
+  const path = join(directory, "复盘___" + week + ".md");
+  const id = reviewBlockId(week, entry.inboxId);
+  // Recompute the path; an old row, switched graph or changed setting is
+  // never authority to write to an arbitrary saved absolute path.
+  if (entry.reviewFilePath !== path || entry.targetId !== id || !entry.proof) return null;
+  const before = await readFlowFile(path);
+  if (!before || before.split(id).length !== 2) return null;
+  const marker = before.indexOf("\n    id:: " + id);
+  if (marker < 0) return null;
+  const start = before.lastIndexOf("\n", marker - 1) + 1;
+  const end = before.indexOf("\n", marker + 1) + 1;
+  const block = before.slice(start, end);
+  if (!end || !block.startsWith("  - ") || digest(block) !== entry.proof.digest) return null;
+  const rest = before.slice(end);
+  // A child, continuation or extra property belongs to the user, even if
+  // the first line is untouched. Only remove the block before a peer or EOF.
+  if (!/^(?:[ \t]*\r?\n)*(?: {0,2}(?:- |\* |#)|\s*$)/u.test(rest)) return null;
+  let prefix = before.slice(0, start);
+  if (!rest && entry.proof.insertedLineBreak) prefix = prefix.replace(/\r?\n$/u, "");
+  return { path, before, after: prefix + rest };
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {

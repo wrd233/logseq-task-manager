@@ -24,6 +24,10 @@ import {
 import { AppleCalendarBridge, type AppleCalendarBridgeOptions } from "./apple-calendar.ts";
 import { activateRunningLogseq } from "./macos-focus.ts";
 import { atomicJson } from "./workspace-files.ts";
+import {
+  digest, planInboxPlacement, readFlowFile, rejectFlow, withdrawInboxPlacement,
+  type FlowFileChange, type InboxPlacement, type PlacementTarget, type StoredFlow,
+} from "./stage-inbox-flow.ts";
 
 interface PlacementScope { principal: "logseq" | "standalone"; graphId: string }
 type PlacementReceipt = [requestId: string, digest: string];
@@ -70,6 +74,7 @@ export class TimeHub {
   private stateQueue: Promise<void> = Promise.resolve();
   private checkpoint: TimeEngine | undefined;
   private placementDigests = new Map<string, string>();
+  private registryDigest: string | null = null;
 
   constructor(options: TimeHubOptions) {
     this.stateDirectory = resolve(options.stateDirectory);
@@ -88,7 +93,9 @@ export class TimeHub {
 
   private async loadRegistry(): Promise<void> {
     try {
-      const raw = JSON.parse(await readFile(this.registryPath, "utf8")) as unknown;
+      const bytes = await readFile(this.registryPath, "utf8");
+      this.registryDigest = digest(bytes);
+      const raw = JSON.parse(bytes) as unknown;
       const next = parseTimeRegistry(raw);
       const file = raw as Record<string, unknown> | null;
       if (
@@ -143,15 +150,53 @@ export class TimeHub {
       const receipts = [...this.placementDigests];
       if (receipt) receipts.push(receipt);
       const placementDigests = receipts.slice(-MAX_PLACEMENT_RECEIPTS);
-      await atomicJson(this.registryPath, {
-        ...this.engine.getRegistry(),
-        ...(placementDigests.length ? { placementDigests } : {}),
-      });
+      const file = { ...this.engine.getRegistry(), ...(placementDigests.length ? { placementDigests } : {}) };
+      await atomicJson(this.registryPath, file);
+      this.registryDigest = digest(JSON.stringify(file));
       if (receipt) this.placementDigests = new Map(placementDigests);
       this.checkpoint = undefined;
     } catch {
       throw new WorkspaceError("TIME_WRITE_FAILED", "未能保存这次安排，请检查磁盘后重试。");
     }
+  }
+
+  // Same exclusion as every other time write, including MCP. The StageHub
+  // callback publishes the two files together before this candidate goes live.
+  async transferInbox(
+    request: InboxPlacement | StoredFlow, aliases: readonly string[], now: number, scope: PlacementScope,
+    commit: (file?: FlowFileChange, destination?: PlacementTarget) => Promise<void>,
+  ): Promise<boolean> {
+    return this.withState(async () => {
+      const before = await readFlowFile(this.registryPath);
+      if ((before === null ? null : digest(before)) !== this.registryDigest) {
+        if ("destination" in request) return false;
+        rejectFlow("原安排已在别处改动，请重新打开后核对。");
+      }
+      const candidate = this.engine.fork();
+      let destination: PlacementTarget | undefined;
+      let receipt: PlacementReceipt | undefined;
+      if ("destination" in request) {
+        if (!withdrawInboxPlacement(candidate, request, aliases, now, before)) return false;
+        if (request.destination === "released") {
+          await commit();
+          return true;
+        }
+      } else {
+        receipt = placementReceipt(request, scope);
+        if (receipt && this.placementDigests.has(receipt[0])) rejectFlow("这笔安排已经处理过，请先核对原处。");
+        destination = planInboxPlacement(candidate, request, aliases, now);
+      }
+      candidate.clearUndo();
+      const placements = new Map(this.placementDigests);
+      if (receipt) placements.set(...receipt);
+      const placementDigests = [...placements].slice(-MAX_PLACEMENT_RECEIPTS);
+      const after = JSON.stringify({ ...candidate.getRegistry(), ...(placementDigests.length ? { placementDigests } : {}) });
+      await commit({ path: this.registryPath, before, after }, destination);
+      this.engine = candidate;
+      this.registryDigest = digest(after);
+      this.placementDigests = new Map(placementDigests);
+      return true;
+    });
   }
 
   private async readWeekCalendar(now: number, forceRefresh = false) {
@@ -268,7 +313,7 @@ export class TimeHub {
     }
 
     const res = this.engine.applyAction(action, now);
-    if (!res.mutatedRegistry && !["dismiss-all-time-proposals", "resolve-time-proposals", "ack-focus-navigation", "ack-workbench-restart"].includes(action.type)) {
+    if (!res.mutatedRegistry && !["dismiss-all-time-proposals", "resolve-time-proposals", "ack-focus-navigation"].includes(action.type)) {
       throw new WorkspaceError("TIME_ACTION_REJECTED", "这项安排已变化，未能保存。请刷新后再试。");
     }
     // Only a durable transition may activate another app or write a calendar footprint.
