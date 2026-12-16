@@ -190,7 +190,7 @@ export class StageEngine {
   private edgeRadar: StageEdgeRadar | null = null;
   private presence: Map<string, StageAgentPresence> = new Map();
   private projectAnnotations: Map<string, string> = new Map();
-  private undoSnapshot: { registry: StageRegistryFile; restoredProposals: StageGhostProposal[] } | null = null;
+  private undoSnapshot: { token: string; origin?: string; registry: StageRegistryFile; restoredProposals: StageGhostProposal[] } | null = null;
   private version = 1;
   private seq = 1;
 
@@ -223,6 +223,7 @@ export class StageEngine {
   }
 
   replaceRegistry(next: StageRegistryFile): void {
+    this.undoSnapshot = null;
     this.registry = structuredClone(next);
     this.version++;
   }
@@ -355,6 +356,7 @@ export class StageEngine {
   annotate(input: { targetId: string; insight: string | null }, now = Date.now()): { updated: boolean; persisted: boolean } {
     const area = this.registry.areas.find((a) => a.id === input.targetId);
     if (area) {
+      this.undoSnapshot = null; // A full-registry undo would erase this later annotation.
       if (input.insight && input.insight.trim()) {
         area.annotation = input.insight.trim().slice(0, 280);
       } else {
@@ -708,14 +710,18 @@ export class StageEngine {
 
   // ==================== LAYER 3: COMMITTED OPERATIONAL STATE (Plan A + 1-Step Undo) ====================
 
-  private captureUndo(restoredProposals: StageGhostProposal[] = []): void {
+  private captureUndo(restoredProposals: StageGhostProposal[] = [], origin?: string): void {
+    const token = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, "0")).join("");
     this.undoSnapshot = {
+      token,
+      ...(typeof origin === "string" && origin.length <= 128 ? { origin } : {}),
       registry: structuredClone(this.registry),
       restoredProposals: structuredClone(restoredProposals),
     };
   }
 
-  resolveProposals(decisions: readonly StageResolveDecision[], now = Date.now()): StageResolveResult {
+  resolveProposals(decisions: readonly StageResolveDecision[], now = Date.now(), undoOrigin?: string): StageResolveResult {
     const committedIds: string[] = [];
     const dismissedIds: string[] = [];
     const archivedInboxIds: string[] = [];
@@ -727,7 +733,7 @@ export class StageEngine {
       if (p) affectedProposals.push(p);
     }
     if (affectedProposals.some((p) => decisions.find((d) => d.proposalId === p.id)?.action === "accept")) {
-      this.captureUndo(affectedProposals);
+      this.captureUndo(affectedProposals, undoOrigin);
     }
 
     for (const decision of decisions) {
@@ -905,6 +911,7 @@ export class StageEngine {
   moveAreaPosition(areaId: string, pos: StagePoint, now = Date.now()): boolean {
     const area = this.registry.areas.find((a) => a.id === areaId);
     if (!area) return false;
+    this.undoSnapshot = null;
     area.pos = { x: Math.max(8, Math.round(pos.x)), y: Math.max(8, Math.round(pos.y)) };
     area.updatedAt = now;
     this.registry.updatedAt = now;
@@ -995,9 +1002,10 @@ export class StageEngine {
       demoteCurrentMainTo?: "side" | "maintenance" | "parked";
     },
     now = Date.now(),
+    undoOrigin?: string,
   ): boolean {
     if (!this.registry.areas.some((a) => a.id === input.areaId)) return false;
-    this.captureUndo();
+    this.captureUndo([], undoOrigin);
     const ok = this.applyAreaMetaPatch(input, now);
     if (ok) this.version++;
     return ok;
@@ -1045,6 +1053,7 @@ export class StageEngine {
   markAdvancementPromoted(advancementId: string, now = Date.now()): boolean {
     const item = this.registry.advancements.find((a) => a.id === advancementId);
     if (!item) return false;
+    this.undoSnapshot = null; // An external Logseq TODO cannot be removed by restoring our registry.
     item.promotedToLogseqAt = now;
     item.updatedAt = now;
     this.registry.updatedAt = now;
@@ -1107,6 +1116,7 @@ export class StageEngine {
               ...(action.demoteCurrentMainTo !== undefined ? { demoteCurrentMainTo: action.demoteCurrentMainTo } : {}),
             },
             now,
+            action.undoOrigin,
           ),
           archivedInboxIds: [],
         };
@@ -1120,7 +1130,11 @@ export class StageEngine {
         this.dropColdStartArea(action.proposalId, action.areaId);
         return { mutatedRegistry: false, archivedInboxIds: [] };
       case "resolve-proposals": {
-        const resolved = this.resolveProposals(action.decisions, now);
+        if (action.expectedVersion !== undefined && (this.version !== action.expectedVersion ||
+          this.findMissingProposalIds(action.decisions).length)) {
+          throw new Error("建议或范围已变，请重新核对。");
+        }
+        const resolved = this.resolveProposals(action.decisions, now, action.undoOrigin);
         return { mutatedRegistry: resolved.committedIds.length > 0, archivedInboxIds: resolved.archivedInboxIds, resolved };
       }
       case "dismiss-all-proposals":
@@ -1183,6 +1197,9 @@ export class StageEngine {
       case "append-idea-note":
         return { mutatedRegistry: false, archivedInboxIds: [] };
       case "undo":
+        if (action.expectedUndoToken !== undefined && action.expectedUndoToken !== this.undoSnapshot?.token) {
+          throw new Error("安排已有变化，不能撤销其他改动。");
+        }
         return { mutatedRegistry: this.undoLastCommit(), archivedInboxIds: [] };
     }
   }
@@ -1545,6 +1562,10 @@ export class StageEngine {
       edgeRadar: this.edgeRadar ? structuredClone(this.edgeRadar) : null,
       presence: [...this.presence.values()].map((p) => structuredClone(p)),
       canUndo: this.undoSnapshot !== null,
+      ...(this.undoSnapshot ? {
+        undoToken: this.undoSnapshot.token,
+        ...(this.undoSnapshot.origin ? { undoOrigin: this.undoSnapshot.origin } : {}),
+      } : {}),
       needsColdStart: this.registry.areas.length === 0,
       catalogCount: entries.length,
       ...(appUrl ? { appUrl } : {}),

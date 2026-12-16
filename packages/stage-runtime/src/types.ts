@@ -411,6 +411,9 @@ export interface StageSnapshot {
   edgeRadar: StageEdgeRadar | null;
   presence: StageAgentPresence[];
   canUndo: boolean;
+  /** Volatile identity of the exact reversible change, never part of the saved graph. */
+  undoToken?: string;
+  undoOrigin?: string;
   needsColdStart: boolean;
   catalogCount: number;
   appUrl?: string;
@@ -444,6 +447,7 @@ export type StageUserAction =
   | {
       type: "update-area-meta";
       areaId: string;
+      undoOrigin?: string;
       /** Optional compare-before-write for an interactive area preview. */
       expectedArea?: { name: string; role: StageFocusRole; count: number; mainId: string | null };
       focusRole?: StageFocusRole;
@@ -456,7 +460,7 @@ export type StageUserAction =
   | { type: "trigger-cold-start"; agent?: string }
   | { type: "merge-cold-start-area"; proposalId: string; sourceAreaId: string; targetAreaId: string }
   | { type: "drop-cold-start-area"; proposalId: string; areaId: string }
-  | { type: "resolve-proposals"; decisions: StageResolveDecision[] }
+  | { type: "resolve-proposals"; decisions: StageResolveDecision[]; expectedVersion?: number; undoOrigin?: string }
   | { type: "dismiss-all-proposals" }
   | { type: "drop-inbox"; inboxId: string; areaId: string; projectWorkKey?: string | null }
   | { type: "archive-inbox-items"; inboxIds: string[] }
@@ -471,7 +475,7 @@ export type StageUserAction =
   | { type: "clear-radar" }
   | { type: "time"; action: TimeUserAction }
   | ReflectionAction
-  | { type: "undo" };
+  | { type: "undo"; expectedUndoToken?: string };
 
 export interface StageFocusRequest {
   workRef: WorkRef;

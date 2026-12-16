@@ -5,7 +5,7 @@ type Write = Extract<TimeUserAction, { type: "add-week-move" | "place-day-item" 
 type Identity = { requestId: string; action?: Write };
 const sessions = new WeakMap<Map<string, string>, Map<string, Identity>>();
 
-function newUuid(): string {
+export function newUuid(): string {
   // Random UUID v4 also on non-secure localhost aliases that lack randomUUID().
   if (typeof globalThis.crypto.randomUUID === "function") return globalThis.crypto.randomUUID();
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));

@@ -5,6 +5,7 @@ import { StageEngine, parseStageRegistry } from "../src/engine.ts";
 import { TimeEngine, parseTimeRegistry } from "../src/time-engine.ts";
 import { buildWorkbenchRestartDeck, buildWorkRestartDeck } from "../src/restart-deck.ts";
 import { captureText, sculpt } from "../src/keyword-sculpt.ts";
+import { proposalReview } from "../src/proposal-review.ts";
 import { areaScope } from "../src/return-sheet.ts";
 import { resolveWork, withWorkRef, workDestination, workDestinationLabel } from "../src/work-target.ts";
 import type { CompletedFocusRecord } from "../src/time-types.ts";
@@ -141,6 +142,73 @@ test("Parking persists the former main role; waking cannot silently demote a new
   assert.deepEqual(conflict.getRegistry().areas.map((a) => a.focusRole), ["side", "main"]);
   assert.equal(conflict.undoLastCommit(), true);
   assert.deepEqual(conflict.getRegistry().areas, before.areas);
+});
+
+test("Reviews isolate one area, explain the displaced main and reject changes made after preview", () => {
+  const stage = makeStage(true);
+  const role = stage.proposeAreaRole({ agent: "isolated", areaId: "home", focusRole: "main",
+    demoteCurrentMainTo: "maintenance", reason: "主线候选" }, now)!;
+  const branch = stage.sproutBranches({ agent: "isolated", areaId: "harbor", projectWorkKey: key(0),
+    branches: [{ title: "核表", reason: "口径改变" }] }, now)[0]!;
+  const data = () => stage.buildSnapshot([catalog], [], now);
+  assert.equal(proposalReview(data(), "area", [role.id, branch.id]), null);
+  stage.setViewport({ zoomLevel: 2, areaId: "home", projectWorkKey: key(5) });
+  assert.equal(proposalReview(data(), "area", [role.id]), null);
+  stage.setViewport({ zoomLevel: 1, areaId: "home", projectWorkKey: null });
+  const preview = proposalReview(data(), "area", [role.id])!;
+  assert.match(preview.rows.join(" "), /3 个项目.*港口运维.*4 个项目.*维护/);
+  stage.touchVersion();
+  assert.throws(() => stage.applyUserAction(preview.action, context), /已变/);
+  const fresh = proposalReview(data(), "area", [role.id])!;
+  assert.equal(stage.applyUserAction(fresh.action, context).mutatedRegistry, true);
+  assert.deepEqual(stage.getRegistry().areas.map(a => a.focusRole), ["maintenance", "main"]);
+  assert.equal(stage.undoLastCommit(), true);
+  assert.deepEqual(stage.getRegistry().areas.map(a => a.focusRole), ["main", "side"]);
+});
+
+test("Time proposal review lists each slot and rejects a missing, duplicate or withdrawn row", () => {
+  const clock = new TimeEngine(undefined, now).buildSnapshot(now);
+  const proposal = { agent: "isolated", reason: "约定", createdAt: now };
+  clock.ghostProposals = [
+    { ...proposal, id: "week", kind: "week-add-move", title: "归还望远镜", weekKey: clock.weekKey },
+    { ...proposal, id: "day", kind: "day-place-item", title: "带上底片", date: clock.tomorrowDate, slotId: "morning" },
+    { ...proposal, id: "rescue", kind: "day-rescue", title: "观鸟", date: clock.today, dayItemId: "removed" },
+  ];
+  const snap = makeStage().buildSnapshot([catalog], [], now, undefined, undefined, clock);
+  const preview = proposalReview(snap, "week", ["week", "day"])!;
+  assert.equal(preview.rows.length, 2);
+  assert.match(preview.rows[0]!, /这一周.*望远镜/);
+  assert.match(preview.rows[1]!, /上午.*底片/);
+  for (const ids of [["rescue"], ["missing"], ["day", "day"], ["week", "rescue"]]) {
+    assert.equal(proposalReview(snap, "week", ids), null);
+  }
+});
+
+test("A stale receipt can never undo the next writer, even with the same millisecond and the same visible role", () => {
+  const stage = makeStage(true);
+  const data = () => stage.buildSnapshot([catalog], [], now);
+  const change = { type: "update-area-meta", areaId: "home", focusRole: "maintenance" } as const;
+  stage.applyUserAction({ ...change, undoOrigin: "A" }, context);
+  const first = data();
+  assert.equal(first.undoOrigin, "A");
+  assert.ok(first.undoToken);
+  stage.applyUserAction({ ...change, undoOrigin: "B" }, context);
+  const second = data();
+  assert.equal(second.undoOrigin, "B");
+  assert.ok(second.undoToken);
+  assert.notEqual(first.undoToken, second.undoToken);
+  const before = stage.getRegistry();
+  assert.throws(() => stage.applyUserAction({ type: "undo", expectedUndoToken: first.undoToken! }, context), /其他改动/);
+  assert.deepEqual(stage.getRegistry(), before);
+  assert.equal(data().undoToken, second.undoToken);
+  const own = { type: "undo", expectedUndoToken: second.undoToken } as const;
+  assert.equal(stage.applyUserAction(own, context).mutatedRegistry, true);
+  assert.throws(() => stage.applyUserAction(own, context), /其他改动/);
+  stage.applyUserAction({ ...change, undoOrigin: "A" }, context);
+  const recent = data().undoToken!;
+  stage.annotate({ targetId: "home", insight: "别删这条" }, now);
+  assert.throws(() => stage.applyUserAction({ type: "undo", expectedUndoToken: recent }, context), /其他改动/);
+  assert.equal(stage.getRegistry().areas[1]!.annotation, "别删这条");
 });
 
 test("An area drop is not a drop on the first project, and stale or duplicate targets do not mutate either side", () => {

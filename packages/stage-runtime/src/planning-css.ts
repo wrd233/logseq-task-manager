@@ -158,7 +158,10 @@ export const PLANNING_CSS = `
   border-radius: 9px; border: 1px solid var(--tcs-card-border); background: var(--tcs-card);
   padding: 8px 9px; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px;
 }
-.tcs-ledger-row.is-undone { opacity: 0.52; text-decoration: line-through; }
+.tcs-ledger-row.is-undone { opacity: .86; }
+.tcs-ledger-row { overflow-wrap: anywhere; }
+.tcs-ledger-row [data-undo-ledger] { flex: none; white-space: nowrap; min-height: 28px; }
+.tcs-ledger-row [data-ledger-keep], .tcs-ledger-row [data-ledger-cancel] { min-height: 28px; }
 .tcs-sweep-strip {
   border-radius: 12px; border: 1px solid var(--tcs-card-border);
   background: color-mix(in srgb, var(--tcs-card) 92%, var(--tcs-sidebar));

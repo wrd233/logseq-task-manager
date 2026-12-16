@@ -144,6 +144,7 @@ test("Logseq GlobalStageOverlay keeps cold offline state read-only, anchors zoom
     const promoteBtn = document.querySelector<HTMLButtonElement>("[data-promote-adv]");
     assert.ok(promoteBtn);
     promoteBtn.click();
+    promoteBtn.click(); // second click before confirmation cannot write a duplicate TODO
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(promoted, ["灰度验证 Top 3 规则"]);
     assert.ok(notices.some((n) => n.includes("已写入 Logseq TODO")));
@@ -929,6 +930,115 @@ test("Phase 2 focus slip supports sweep check-off, controlled stop callback, das
 
     capsule.dispose();
   } finally {
+    restore();
+  }
+});
+
+test("Batch adoption needs a preview; an intervening writer cannot donate its undo to the receipt", async () => {
+  const restore = installDom();
+  const now = Date.now();
+  const catalog = makeCatalog();
+  const stage = new StageEngine(undefined, now);
+  const draft = stage.proposeAreas({ agent: "fixture", catalog: [catalog],
+    areas: [{ name: "港口", focusRole: "main", workKeys: catalog.works.map(w => workKey(w.workRef)) }] }, now);
+  stage.resolveProposals([{ proposalId: draft.id, action: "accept" }], now);
+  const areaId = stage.getRegistry().areas[0]!.id;
+  const projectWorkKey = workKey(catalog.works[0]!.workRef);
+  stage.sproutBranches({ agent: "fixture", areaId, projectWorkKey,
+    branches: [{ title: "核对航线", reason: "水浅" }, { title: "复查潮位", reason: "节气" }] }, now);
+  const snap = () => stage.buildSnapshot([catalog], [], now);
+  let interleave = false;
+  const view = mountSharedStageView(document.body, { source: "logseq", dispatch: action => {
+    stage.applyUserAction(action, { catalog: [catalog], inbox: [], now });
+    if (interleave && action.type === "resolve-proposals") stage.renameArea(areaId, "隔壁窗口刚改的名字", now);
+    return snap();
+  } });
+  const click = (selector: string) => {
+    const button = document.querySelector<HTMLButtonElement>(selector);
+    assert.ok(button, selector);
+    button.click();
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  try {
+    view.update(snap());
+    click("[data-pill-accept-all]");
+    assert.match(document.querySelector(".tcs-restart-card")!.textContent!, /核对航线.*复查潮位/s);
+    click("[data-restart-skip]");
+    assert.equal(stage.getRegistry().advancements.length, 0);
+    assert.equal(snap().ghostProposals.length, 2);
+    click("[data-pill-accept-all]");
+    click("[data-review-confirm]");
+    await settle();
+    assert.equal(stage.getRegistry().advancements.length, 2);
+    click("[data-scope-undo]");
+    await settle();
+    assert.equal(stage.getRegistry().advancements.length, 0);
+    assert.equal(snap().ghostProposals.length, 2);
+    stage.setViewport({ zoomLevel: 2, areaId, projectWorkKey });
+    view.update(snap());
+    assert.equal(document.querySelector("[data-pill-accept-all]"), null);
+    stage.setViewport({ zoomLevel: 0, areaId: null, projectWorkKey: null });
+    view.update(snap());
+    interleave = true;
+    click("[data-pill-accept-all]");
+    click("[data-review-confirm]");
+    await settle();
+    assert.equal(stage.getRegistry().areas[0]!.name, "隔壁窗口刚改的名字");
+    assert.equal(document.querySelector("[data-scope-undo]"), null);
+  } finally {
+    view.dispose();
+    restore();
+  }
+});
+
+test("Carryover receipt checks both an unseen next-week edit and a newer snapshot before undo", async () => {
+  const restore = installDom();
+  const now = new Date(2026, 11, 16, 8, 30).getTime();
+  const past = now - 5 * 86_400_000;
+  const stage = new StageEngine(undefined, now);
+  const time = new TimeEngine(parseTimeRegistry({
+    schemaVersion: 1, updatedAt: past, lastWorkbenchActiveAt: past, activeFocus: null, focusHistory: [], weekMoves: [],
+    dayItems: Array.from({ length: 7 }, (_, i) => ({ id: "i" + i, title: "留待下次 " + i, state: "open",
+      date: "2026-12-11", slotId: "morning", createdAt: past, updatedAt: past })),
+  }, now), now);
+  const snap = () => stage.buildSnapshot([], [], now, undefined, undefined, time.buildSnapshot(now));
+  const sent: string[] = [];
+  const view = mountSharedStageView(document.body, { source: "logseq", dispatch: (action) => {
+    assert.equal(action.type, "time");
+    if (action.type !== "time") throw new Error("不应改动领域");
+    if (action.action.type === "undo-time") sent.push(action.action.expectedUndoToken ?? "");
+    if (!time.applyAction(action.action, now).mutatedRegistry) throw new Error("安排已在别处改动。");
+    return snap();
+  } });
+  const click = (selector: string) => {
+    const button = document.querySelector<HTMLButtonElement>(selector);
+    assert.ok(button, selector);
+    button.click();
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  try {
+    view.update(snap());
+    click("[data-open-changes]");
+    click("[data-restart-settle-carryover]");
+    await settle();
+    const tokenA = snap().time!.undoToken;
+    assert.ok(tokenA);
+    assert.equal(snap().time!.weekMoves.length, 7);
+    time.addWeekMove({ weekKey: "2026-12-21", title: "下周看潮" }, now);
+    const writtenByB = time.getRegistry();
+    click("[data-scope-undo]");
+    await settle();
+    assert.deepEqual(sent, [tokenA], "the stale page cannot omit or replace its token");
+    assert.match(document.querySelector("[data-return-alert]")!.textContent!, /别处改动/);
+    assert.deepEqual(time.getRegistry(), writtenByB);
+    view.update(snap());
+    click("[data-scope-undo]");
+    await settle();
+    assert.deepEqual(sent, [tokenA], "the updated page catches a changed token locally");
+    assert.match(document.querySelector("[data-return-alert]")!.textContent!, /不能撤销其他改动/);
+    assert.deepEqual(time.getRegistry(), writtenByB);
+  } finally {
+    view.dispose();
     restore();
   }
 });
