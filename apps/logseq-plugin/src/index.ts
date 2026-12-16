@@ -7,7 +7,7 @@ import type { ActiveFocusSession, StageWorkTarget } from "@task-copilot/stage-ru
 import { GlobalStageOverlay } from "./features/stage/overlay.ts";
 import { QuietFocusCapsule } from "./features/stage/focus-capsule.ts";
 import { FocusAnchorController, type FocusAnchor, type FocusNavigationResult } from "./features/stage/focus-anchor.ts";
-import { explicitJournalDay, focusSessionForGraph } from "./features/stage/host-navigation.ts";
+import { appendVerifiedTodo, explicitJournalDay, focusSessionForGraph } from "./features/stage/host-navigation.ts";
 import { FlowMode } from "./features/stage/flow-mode.ts";
 import { FreeNotesController } from "./features/stage/free-notes.ts";
 import { appendEveningNote, collectJournalFootprints, readProjectFreeNotes } from "./features/stage/evening-journal.ts";
@@ -463,23 +463,9 @@ async function main(): Promise<void> {
     },
   });
   const resolveStageTargetScope = async (target: StageWorkTarget): Promise<SourceScope> => {
-    if (target.workRef.kind !== "logseq") {
-      throw new Error("该工作对象暂不支持直接从 Logseq 跳入 DSH。");
-    }
-    if (target.workRef.sourceKind === "page") {
-      const page = await logseq.Editor.getPage(target.title);
-      const pageName = String(page?.originalName ?? page?.name ?? target.title);
-      return {
-        graphId: target.workRef.graphId,
-        rootUuid: page?.uuid ?? target.workRef.rootUuid,
-        kind: "page",
-        pageName,
-      };
-    }
-    return {
-      graphId: target.workRef.graphId,
-      rootUuid: target.workRef.rootUuid,
-    };
+    const scope = await focusAnchor!.resolveStageSource(target);
+    if (!scope || !await isStageGraph(scope.graphId)) throw Error("没有确认对应原文，请从「找工作」重新打开");
+    return scope;
   };
   const openStageTargetInDsh = async (target: StageWorkTarget): Promise<void> => {
     const scope = await resolveStageTargetScope(target);
@@ -561,22 +547,9 @@ async function main(): Promise<void> {
     onSnapshot: snap => {
       focusCapsule?.syncFromSnapshot(snap);
     },
-    promoteTodo: async (item, project) => {
-      const text = `TODO ${item.title}`;
-      const graphId = await readStageGraphId();
-      if (!graphId || !await isStageGraph(graphId)) throw new Error("未能核验当前图谱，未写入 TODO。");
-      const ref = project?.workRef;
-      if (ref?.kind === "logseq" && ref.graphId !== graphId) throw new Error("原项目不在当前图谱，未写入 TODO。");
-      const root = ref?.kind === "logseq" ? ref.rootUuid : currentWorkRoot();
-      const created = ref?.kind === "logseq" && ref.sourceKind === "page"
-        ? await logseq.Editor.appendBlockInPage(project!.title, text)
-        : root ? await logseq.Editor.insertBlock(root, text, { sibling: false }) : null;
-      if (created?.uuid) {
-        const actual = await logseq.Editor.getBlock(created.uuid).catch(() => null);
-        if (actual?.content === text && await isStageGraph(graphId)) return;
-        throw new Error("未能确认 TODO 已写入。请先查看原处，避免重写。");
-      }
-      throw new Error("请先在 Logseq 打开目标项目页或块后再写入 TODO。");
+    promoteTodo: async (item, _project, target) => {
+      const scope = await resolveStageTargetScope(target);
+      await appendVerifiedTodo(scope, `TODO ${item.title}`, () => isStageGraph(scope.graphId));
     },
     openExternalUrl: async url => {
       await logseq.App.openExternalLink(url);

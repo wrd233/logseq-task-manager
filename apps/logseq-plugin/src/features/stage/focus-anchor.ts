@@ -1,4 +1,6 @@
 import type { BlockEntity, PageEntity } from "@logseq/libs/dist/LSPlugin";
+import { workKey } from "@task-copilot/contracts";
+import type { SourceScope } from "../../workspace/source-protocol.ts";
 import type { ActiveFocusSession, StageWorkTarget } from "@task-copilot/stage-runtime";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { hostDocument } from "../../host/panel-host.ts";
@@ -245,6 +247,18 @@ export class FocusAnchorController {
     return owner?.uuid && owner.id === witness.page.id ? pageContainer(graphId, owner) : null;
   }
 
+  /** DSH and writes need the current live UUID, not a page-name bookmark. */
+  async resolveStageSource(target: StageWorkTarget): Promise<SourceScope | null> {
+    if (this.disposed || this.composing || (target.workKey && target.workKey !== workKey(target.workRef))) return null;
+    const epoch = this.graphEpoch;
+    const source = await this.resolveTargetContainer(target);
+    if (!source || await graphIdNow() !== source.graphId || epoch !== this.graphEpoch || this.disposed || this.composing) return null;
+    return {
+      graphId: source.graphId, rootUuid: source.uuid,
+      ...(source.kind === "page" ? { kind: "page", pageName: source.routeName } : {}),
+    };
+  }
+
   private route(): string {
     const hash = this.doc?.defaultView?.location.hash.split("?")[0] ?? "";
     try { return decodeURIComponent(hash).toLowerCase(); }
@@ -328,11 +342,18 @@ export class FocusAnchorController {
     // paints again ~200 ms later. Only a neutral focus permits a hand-off.
     const until = Date.now() + (routed ? 560 : 0);
     const main = doc.getElementById("main-content-container");
+    const owner = doc.getElementById("task-copilot-vnext_iframe");
+    const fromStage = () => {
+      if (!owner || owner !== doc.activeElement) return false;
+      // The dismissed overlay's iframe may stay active even after the route mounted.
+      const active = (owner as HTMLIFrameElement).contentDocument?.activeElement;
+      return !active?.closest('input, textarea, [contenteditable="true"]');
+    };
     const tick = () => new Promise<void>(resolve => setTimeout(resolve, 35));
     if (routed) await new Promise<void>(resolve => setTimeout(resolve, 240));
     do {
       const add = find();
-      if (add && doc.activeElement !== add && (!routed || doc.activeElement === main || doc.activeElement === doc.body)) {
+      if (add && doc.activeElement !== add && (fromStage() || doc.activeElement === main || doc.activeElement === doc.body)) {
         if (!await verify()) return ABORTED;
         if (add.isConnected) add.focus();
       }

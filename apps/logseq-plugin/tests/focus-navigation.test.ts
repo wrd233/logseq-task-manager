@@ -612,6 +612,17 @@ test("manual timer follows its own verified pause across pages, never its label 
   assert.deepEqual(f.events, []);
 });
 
+test("DSH and native writes resolve a live page UUID or its durable witness, never a same-titled page", async t => {
+  const f = fixture(); t.after(f.close);
+  const scope = { graphId: workRef.graphId, kind: "page", rootUuid: page.uuid, pageName: page.name };
+  assert.deepEqual(await f.focus.resolveStageSource({ ...target, title: "原来的名称" }), scope);
+  assert.deepEqual(await f.focus.resolveStageSource({ ...target, workRef: { ...workRef, rootUuid: "body" } }), scope);
+  assert.equal(await f.focus.resolveStageSource({ ...target, workRef: { ...workRef, rootUuid: "removed" } }), null);
+  assert.equal(await f.focus.resolveStageSource({ ...target, workKey: "different" }), null);
+  f.state.graph = { ...graph, url: "file:///other" };
+  assert.equal(await f.focus.resolveStageSource(target), null);
+});
+
 test("an explicit block remains the destination when its first child is also writable", async t => {
   const f = fixture(); t.after(f.close);
   const root = { uuid: "branch", content: "这才是目标", page: { id: page.id }, children: [rows[2]!] };
@@ -639,6 +650,12 @@ test("a routed journal add-line control survives Desktop's second paint without 
         f.doc.querySelector("main")!.append(field);
         return field;
       };
+      const frame = f.doc.createElement("iframe");
+      frame.tabIndex = 0;
+      frame.id = "task-copilot-vnext_iframe";
+      f.doc.body.append(frame);
+      frame.focus();
+      assert.equal(f.doc.activeElement === frame, true);
       const pending = f.focus.navigateJournal(workRef.graphId, day, journal.uuid);
       await delay(35);
       const past = add();

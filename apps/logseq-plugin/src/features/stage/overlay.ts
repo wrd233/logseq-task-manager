@@ -1,4 +1,5 @@
 import { StageConnection } from "./connection.ts";
+import { advancementTarget } from "./host-navigation.ts";
 import type { CatalogSnapshot } from "@task-copilot/contracts";
 import {
   mountSharedStageView,
@@ -33,7 +34,7 @@ export interface GlobalStageHostPort {
   discussInDsh?(summary: string, snapshot: StageSnapshot): Promise<void>;
   openFocusWork?(session: ActiveFocusSession): Promise<boolean | void>;
   onSnapshot?(snapshot: StageSnapshot): void;
-  promoteTodo(item: StageAdvancementItem, project: StageProjectNode | null): Promise<void>;
+  promoteTodo(item: StageAdvancementItem, project: StageProjectNode | null, target: StageWorkTarget): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   onOpenSurface?(): void;
   onCloseSurface?(restoreFocus: boolean): void;
@@ -221,7 +222,13 @@ export class GlobalStageOverlay {
             }
           : {}),
         onPromoteTodo: async (item, project) => {
-          await this.port.promoteTodo(item, project);
+          await session.verifyGraph();
+          if (this.current !== session || session.snapshot?.connection?.status !== "online") {
+            throw Error("请先重新连接，尚未写入 TODO");
+          }
+          const area = session.snapshot.areas.find(row => row.id === item.areaId);
+          const source = advancementTarget(item, project, area);
+          await this.port.promoteTodo(item, project, source);
           this.port.notify(`已写入 Logseq TODO：${item.title}`, "success");
         },
         onOpenStandalone: (url) => {
