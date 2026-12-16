@@ -45,8 +45,10 @@ function fixture() {
     },
   } as unknown as typeof logseq;
   const anchor = new FocusAnchorController(doc);
+  let canRestore = true;
   anchor.returnToAnchor = async (a, beacon) => {
     returns.push([a, beacon]);
+    if (!canRestore) return false;
     if (a?.start !== undefined) {
       if (!editor.isConnected) doc.querySelector(".editor-wrapper")!.appendChild(editor);
       editor.focus();
@@ -71,6 +73,7 @@ function fixture() {
   };
   return {
     doc, state, editor, errors, notes, key, start, returns,
+    setCanRestore: (value: boolean) => { canRestore = value; },
     open: async (source = "source") => { const field = start(source); await delay(0); return field; },
     event: (field: HTMLElement, type: string) => field.dispatchEvent(new host.Event(type, { bubbles: true }) as unknown as Event),
     type: (field: HTMLInputElement, value: string) => {
@@ -272,5 +275,96 @@ test("outside on blank paper, then Ctrl+. without refocus recovers only the same
       await delay(0);
     }
     assert.equal(f.notes.length, 0);
+  } finally { await f.dispose(); }
+});
+
+test("Ctrl+. first capture keeps the next character in the source, even when the new heading has the same offset", async () => {
+  for (const offset of [4, 10]) {
+    const f = fixture();
+    try {
+      const parent = { uuid: "free", content: "自由随记" };
+      let created = false;
+      const requests: Array<boolean | undefined> = [];
+      const main = f.doc.querySelector("main")!;
+      const title = f.doc.createElement("div");
+      title.className = "ls-block";
+      title.setAttribute("blockid", parent.uuid);
+      title.innerHTML = '<div class="editor-wrapper"><textarea>自由随记</textarea></div>';
+      const heading = title.querySelector("textarea")!;
+      Object.assign(logseq.Editor, {
+        getPageBlocksTree: async () => created ? [parent] : [],
+        async appendBlockInPage(_page: string, _text: string, opts?: { focus?: boolean }) {
+          created = true;
+          requests.push(opts?.focus);
+          main.append(title);
+          // Desktop opens a native editor when focus is omitted on appendBlockInPage.
+          if (opts?.focus !== false) {
+            heading.focus();
+            heading.setSelectionRange(4, 4);
+          }
+          return parent;
+        },
+      });
+      f.editor.focus();
+      f.editor.setSelectionRange(offset, offset);
+      const original = f.editor.value;
+      f.key(f.editor, ".", true);
+      const capture = f.doc.querySelector<HTMLInputElement>(".tc-free-blind input")!;
+      f.type(capture, "请对比新旧灯罩的宽度");
+      f.key(capture, "Enter");
+      await delay(120);
+      const target = f.doc.activeElement as HTMLTextAreaElement;
+      assert.equal(target?.closest(".ls-block")?.getAttribute("blockid"), "source");
+      assert.deepEqual([target.selectionStart, target.selectionEnd], [offset, offset]);
+      target.setRangeText("续", target.selectionStart, target.selectionEnd, "end");
+      assert.equal(f.editor.value, original.slice(0, offset) + "续" + original.slice(offset));
+      assert.equal(heading.value, "自由随记");
+      assert.deepEqual(f.notes.map(n => n.content), ["请对比新旧灯罩的宽度"]);
+      assert.deepEqual(requests, [false]);
+    } finally { await f.dispose(); }
+  }
+});
+
+test("a writer's pointer on blank paper during the append cancels even a pending body-focus return", async () => {
+  const f = fixture();
+  try {
+    const append = logseq.Editor.insertBlock;
+    Object.assign(logseq.Editor, {
+      async insertBlock(...args: Parameters<typeof append>) {
+        f.outside();
+        (f.doc.activeElement as HTMLElement)?.blur();
+        return append(...args);
+      },
+    });
+    const field = await f.open();
+    f.type(field, "留在手边");
+    f.key(field, "Enter");
+    await delay(115);
+    assert.equal(f.notes.length, 1);
+    assert.equal(f.doc.activeElement === f.doc.body, true);
+    assert.equal(f.returns.length, 0);
+    assert.equal(f.doc.querySelector("[data-free-return]"), null);
+  } finally { await f.dispose(); }
+});
+
+test("an unverified blind return offers a one-click retry without a second append", async () => {
+  const f = fixture();
+  try {
+    const field = await f.open();
+    f.type(field, "先复核旧灯罩");
+    f.editor.remove();
+    f.setCanRestore(false);
+    f.key(field, "Enter");
+    await delay(110);
+    const retry = f.doc.querySelector<HTMLButtonElement>("[data-free-return]");
+    assert.equal(retry?.textContent, "回原段");
+    assert.equal(f.notes.length, 1);
+    f.setCanRestore(true);
+    retry!.click();
+    await delay(15);
+    assert.equal(f.doc.activeElement === f.editor, true);
+    assert.deepEqual([f.editor.selectionStart, f.editor.selectionEnd], [7, 7]);
+    assert.equal(f.notes.length, 1);
+    assert.equal(f.doc.querySelector("[data-free-return]"), null);
   } finally { await f.dispose(); }
 });

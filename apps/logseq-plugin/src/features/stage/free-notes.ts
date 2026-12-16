@@ -44,13 +44,43 @@ export interface FloatingRow {
   value: string;
 }
 
-function makeDraftRow(block?: NoteBlock): FloatingRow {
+/**
+ * Keep the host's exact source as the concurrency token, never as textarea text.
+ * Logseq may materialise properties after the first line, before the body (Org),
+ * or at the very end. Preserve their spelling, order and original line endings.
+ */
+function projectNote(source: string) {
+  const body: string[] = [];
+  const hidden: Array<{ after: number; raw: string }> = [];
+  const eol = source.match(/\r\n?|\n/u)?.[0] ?? "\n";
+  let drawer = false;
+  for (const line of source.split(/\r\n?|\n/u)) {
+    if (/^\s*:PROPERTIES:\s*$/iu.test(line)) drawer = true;
+    if (drawer || /^\s*(?:[^\s:][^:\n]*::|#\+\w+:)/u.test(line)) {
+      hidden.push({ after: body.length, raw: line });
+    } else {
+      body.push(line);
+    }
+    if (/^\s*:END:\s*$/iu.test(line)) drawer = false;
+  }
   return {
-    ...(block ? { uuid: block.uuid } : {}),
-    base: block?.content ?? "",
-    saved: block?.content ?? "",
-    value: block?.content ?? "",
+    text: body.join("\n"),
+    hasProperties: hidden.length > 0,
+    withBody(value: string) {
+      const revised = value.split("\n");
+      const size = revised.length;
+      for (const { after, raw } of [...hidden].reverse()) {
+        revised.splice(after === body.length ? size : Math.min(after, size), 0, raw);
+      }
+      return revised.join(eol);
+    },
   };
+}
+
+function makeDraftRow(block?: NoteBlock): FloatingRow {
+  const base = block?.content ?? "";
+  const body = projectNote(base).text;
+  return { ...(block ? { uuid: block.uuid } : {}), base, saved: body, value: body };
 }
 
 export function matchesFreeNotesShortcut(event: KeyboardEvent, setting: unknown): boolean {
@@ -102,19 +132,27 @@ export class FreeNotesStore {
     return roots.find((block) => block.content.split("\n", 1)[0]?.trim() === FREE_NOTES_HEADING);
   }
 
-  append(scope: FreeNotesScope, text: string, attempt?: { uuid: string; retry: boolean }): Promise<NoteBlock> {
+  append(scope: FreeNotesScope, text: string, attempt?: {
+    uuid: string;
+    retry: boolean;
+    createdParent?: (uuid: string) => void;
+  }): Promise<NoteBlock> {
     return this.enqueue(async () => {
       await this.port.checkGraph(scope);
       let parent = await this.findParent(scope);
       await this.port.checkGraph(scope);
-      parent ??= await this.port.createParent(scope);
+      if (!parent) {
+        parent = await this.port.createParent(scope);
+        attempt?.createdParent?.(parent.uuid);
+      }
       await this.port.checkGraph(scope);
       if (attempt?.retry) {
         // The previous IPC reply may have been lost after Logseq inserted the block.
         const prior = (await this.port.children(parent.uuid)).find((row) => row.uuid === attempt.uuid);
         await this.port.checkGraph(scope);
         if (prior) {
-          if (prior.content !== text) throw new Error("原随记已改动，请先核对原文");
+          const withoutIdentity = prior.content.split("\n").filter(line => line.trim() !== "id:: " + prior.uuid).join("\n");
+          if (prior.content !== text && withoutIdentity !== text) throw new Error("原随记已改动，请先核对原文");
           return prior;
         }
       }
@@ -140,16 +178,21 @@ export class FreeNotesStore {
       for (const row of rows) {
         const value = row.value;
         if (value === row.saved || (!row.uuid && !value.trim())) continue;
-        const editing = row.uuid ? await this.port.isEditing(row.uuid) : false;
+        if (projectNote(value).hasProperties) throw new Error("这里只能改正文，请在原文里编辑属性");
+        const next = projectNote(row.base).withBody(value);
         const current = row.uuid
           ? (await this.port.children(parentUuid)).find((block) => block.uuid === row.uuid)
           : undefined;
+        const editing = row.uuid ? await this.port.isEditing(row.uuid) : false;
         await this.port.checkGraph(scope);
-        if (row.uuid && current?.content === row.base && !editing) {
-          await this.port.update(row.uuid, value);
+        if (row.uuid && !editing && (current?.content === row.base || current?.content === next)) {
+          // An earlier IPC response may have been lost after a successful write.
+          if (current.content !== next) await this.port.update(row.uuid, next);
           const confirmed = (await this.port.children(parentUuid)).find((block) => block.uuid === row.uuid);
-          row.base = confirmed?.content ?? value;
-          if (confirmed?.content === value) rememberProjectNote(scope, parentUuid, confirmed.uuid);
+          await this.port.checkGraph(scope);
+          if (confirmed?.content !== next) throw new Error("没能确认原文，草稿仍在悬浮窗");
+          row.base = next;
+          rememberProjectNote(scope, parentUuid, confirmed.uuid);
         } else {
           const added = await this.port.append(parentUuid, value);
           rememberProjectNote(scope, parentUuid, added.uuid);
@@ -226,6 +269,7 @@ const FREE_NOTES_CSS = `
   pointer-events: auto;
 }
 .tc-free-tools button,
+.tc-free-return button,
 .tc-free-pad button {
   padding: 3px 7px;
   border: 0;
@@ -248,6 +292,7 @@ const FREE_NOTES_CSS = `
   color: var(--ls-link-text-color, #316292);
   font-weight: 500;
 }
+.tc-free-return,
 .tc-free-pad,
 .tc-free-blind {
   position: fixed;
@@ -280,6 +325,26 @@ const FREE_NOTES_CSS = `
   align-items: center;
   gap: 12px;
 }
+.tc-free-return {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  padding: 8px 12px;
+  inset: 60px 0 auto;
+  margin-inline: auto;
+  font-size: 13px;
+}
+.tc-free-return button[data-free-return] {
+  color: var(--ls-link-text-color, #316292);
+  font-weight: 500;
+}
+body.tc-sidebar-docked :is(.tc-free-return, .tc-free-blind) {
+  right: var(--tc-sidebar-width);
+  max-width: calc(100vw - var(--tc-sidebar-width) - 24px);
+}
+body.tc-sidebar-docked .tc-free-pad { right: calc(var(--tc-sidebar-width) + 20px); }
 .tc-free-blind-hint {
   flex: none;
   font-size: 11px;
@@ -547,6 +612,7 @@ export class FreeNotesController {
   private toolsBlockEl: HTMLElement | null = null;
   private toolsBlockUuid: string | null = null;
   private blind: HTMLElement | null = null;
+  private retryNotice: HTMLElement | null = null;
   private blindCleanup: (() => void) | undefined;
   private tucked: { scope: FreeNotesScope; route: string | undefined; day: number; anchor: FocusAnchor; editor: Element } | undefined;
   private readonly forgetTucked = () => {
@@ -577,16 +643,15 @@ export class FreeNotesController {
       },
       children: readDirectChildren,
       createParent: async (scope) => {
+        // On file graphs appendBlockInPage forwards focus to insertBlock. Its
+        // default opens an editor on the *heading* before the child is added.
+        const quiet: { focus: false; properties?: Record<string, unknown> } = { focus: false };
         if (scope.kind === "block") {
-          return requireBlock(
-            await logseq.Editor.insertBlock(scope.uuid, FREE_NOTES_HEADING, {
-              sibling: false,
-            }),
-          );
+          return requireBlock(await logseq.Editor.insertBlock(scope.uuid, FREE_NOTES_HEADING, { ...quiet, sibling: false }));
         }
         const pageName = scope.kind === "journals" ? scope.journalPage : scope.routeName;
         if (!pageName) throw new Error("请先打开今日日记");
-        return requireBlock(await logseq.Editor.appendBlockInPage(pageName, FREE_NOTES_HEADING));
+        return requireBlock(await logseq.Editor.appendBlockInPage(pageName, FREE_NOTES_HEADING, quiet));
       },
       append: async (parentUuid, content, customUUID) => {
         // Desktop accepts focus:false; SDK 0.3 does not list it on insertBlock.
@@ -641,12 +706,14 @@ export class FreeNotesController {
     const unsub = logseq.App.onRouteChanged?.(() => {
       this.forgetTucked();
       this.blindCleanup?.();
+      this.clearReturn();
       this.queueToolsRefresh();
     });
     if (typeof unsub === "function") this.unsubscribeRoute = unsub;
     const unsubGraph = logseq.App.onCurrentGraphChanged?.(() => {
       this.forgetTucked();
       this.blindCleanup?.();
+      this.clearReturn();
       clearTodayJournalCache();
       this.unmountTools();
       this.queueToolsRefresh();
@@ -707,6 +774,7 @@ export class FreeNotesController {
     if (!doc || !this.active || this.blind || this.focusAnchor.isComposing) return;
     const route = doc.defaultView?.location.hash;
     if (route && route !== "#/" && route !== "#/journals" && !route.startsWith("#/page/")) return;
+    this.clearReturn();
     let originalEditor = doc.activeElement;
     // With BODY focused, a generic "first editor" lookup could expose a draft
     // from another pane. Only a just-tucked, still-mounted source can resume.
@@ -725,7 +793,7 @@ export class FreeNotesController {
     const input = doc.createElement("input");
     input.type = "text";
     input.setAttribute("aria-label", FREE_NOTES_HEADING);
-    input.placeholder = "记一句刚冒出的想法，回车写入「自由随记」...";
+    input.placeholder = "记一句";
 
     const hint = doc.createElement("span");
     hint.className = "tc-free-blind-hint";
@@ -741,6 +809,7 @@ export class FreeNotesController {
     let draft: BlindDraft = { uuid: crypto.randomUUID(), text: "", attempted: false };
     let touched = false;
     let busy = false;
+    let moved = false;
     let retired = false;
     const checkpoint = () => {
       if (!key || busy) return;
@@ -804,47 +873,82 @@ export class FreeNotesController {
         hint.textContent = "未提交 · 请先复制，清空后可收起";
         return;
       }
+      // A host-initiated focus on a block we just inserted is *not* a user
+      // decision. A click, a new keystroke, a route change or IME always is.
+      const stillHere = this.focusAnchor.beginNavigationIntent();
+      const generated = new Set<string>();
+      const ownsEditor = () => {
+        const active = doc.activeElement;
+        if (!active || active === doc.body || active === input) return true;
+        if (active.tagName !== "TEXTAREA") return false;
+        const uuid = active.closest(".ls-block[blockid]")?.getAttribute("blockid");
+        return !!uuid && (uuid === anchor?.uuid || generated.has(uuid));
+      };
+      const canReturn = () => !moved && stillHere() && this.active && (!this.blind || this.blind === strip)
+        && doc.defaultView?.location.hash === route && ownsEditor();
       if (save && text.trim() && scope) {
         checkpoint();
-        const attempt = { uuid: draft.uuid, retry: draft.attempted };
+        const attempt = {
+          uuid: draft.uuid, retry: draft.attempted,
+          createdParent: (uuid: string) => { generated.add(uuid); },
+        };
         draft.attempted = true;
         this.drafts.put(key, draft);
         busy = true;
         input.readOnly = true;
         hint.textContent = "正在写入";
         try {
-          await this.store.append(scope, text, attempt);
+          // Yield the live textarea immediately, before the async Logseq
+          // round trips. The next input also revokes any later repositioning.
+          if (anchor && canReturn()) restoreMountedCaret(doc, originalEditor, anchor);
+          const added = await this.store.append(scope, text, attempt);
+          generated.add(added.uuid);
           this.drafts.put(key, { ...draft, text: "" });
           if (this.active) this.queueToolsRefresh();
         } catch (error) {
           busy = false;
           input.readOnly = false;
           hint.textContent = "未提交 · 回车重试";
+          if (!retired && canReturn()) input.focus();
           this.notify(error);
           return;
         }
       }
       if (retired) return;
-      const ownedFocus = doc.activeElement === input || doc.activeElement === doc.body;
+      const ownedFocus = ownsEditor();
       retire();
       if (onPaper && ownedFocus && scope && text.trim() && anchor && originalEditor?.tagName === "TEXTAREA") {
         this.tucked = { scope, route, anchor, editor: originalEditor, day: journalDayFromMs(Date.now()) };
         doc.addEventListener("pointerdown", this.forgetTucked, true);
         doc.addEventListener("focusin", this.forgetTucked, true);
       }
-      if (!restore || !ownedFocus || !anchor || !scope) return;
-      if (save && text.trim()) await new Promise<void>((resolve) => this.hostWindow().setTimeout(resolve, 60));
-      const canReturn = () => this.active && !this.blind && !this.focusAnchor.isComposing
-        && doc.defaultView?.location.hash === route && (!doc.activeElement || doc.activeElement === doc.body);
-      if (!canReturn()) return;
-      await verifyGraph(scope);
-      if (!canReturn() || restoreMountedCaret(doc, originalEditor, anchor)) return;
-      if (!(await this.focusAnchor.returnToAnchor(anchor, false))) {
-        this.notify(new Error("未找到刚才的输入位置"));
+      if (!restore || !ownedFocus || !anchor || !scope || !canReturn()) return;
+      const point = anchor;
+      const atSource = () => {
+        const field = doc.activeElement as HTMLTextAreaElement | null;
+        return field?.tagName === "TEXTAREA"
+          && field.closest(".ls-block[blockid]")?.getAttribute("blockid") === point.uuid
+          && field.selectionStart === field.selectionEnd
+          && (point.start === undefined || field.selectionStart === point.start);
+      };
+      const recover = async (valid: () => boolean) => {
+        await verifyGraph(scope);
+        if (!valid()) return false;
+        if (atSource() || restoreMountedCaret(doc, originalEditor, point)) return true;
+        return await this.focusAnchor.returnToAnchor(point, false, valid) && atSource();
+      };
+      let restored = await recover(canReturn).catch(() => false);
+      if (restored && generated.size > 1) {
+        // A fresh parent can mount a frame later. Do not reset an editor the
+        // writer has already touched, even if the caret now differs.
+        await new Promise<void>(resolve => this.hostWindow().setTimeout(resolve, 70));
+        if (canReturn() && !atSource()) restored = await recover(canReturn).catch(() => false);
       }
+      if (!restored && canReturn()) this.offerReturn(recover);
     };
     const onOutsidePointer = (event: PointerEvent) => {
       if (this.focusAnchor.isComposing || strip.contains(event.target as Node | null)) return;
+      moved = true;
       const control = (event.target as Element | null)?.closest?.(".ls-block, input, textarea, button, a, [contenteditable=true]");
       void dismiss(false, false, !control).catch(this.notify);
     };
@@ -862,6 +966,42 @@ export class FreeNotesController {
       event.stopPropagation();
       if (!event.repeat) void dismiss(event.key === "Enter", true).catch(this.notify);
     });
+  }
+
+  private clearReturn(): void {
+    this.retryNotice?.remove();
+    this.retryNotice = null;
+  }
+
+  private offerReturn(recover: (valid: () => boolean) => Promise<boolean>): void {
+    const doc = this.doc;
+    if (!doc || !this.active || this.blind) return;
+    this.clearReturn();
+    const notice = doc.createElement("div");
+    this.retryNotice = notice;
+    notice.className = "tc-free-return";
+    notice.setAttribute("role", "status");
+    const message = doc.createElement("span");
+    message.textContent = "没能回到刚才那行";
+    const retry = this.makeButton("回原段", "return");
+    retry.dataset.freeReturn = "";
+    const close = this.makeButton("关闭", "close");
+    close.addEventListener("click", () => this.clearReturn());
+    retry.addEventListener("click", () => {
+      if (this.focusAnchor.isComposing) return;
+      const current = this.focusAnchor.beginNavigationIntent();
+      const valid = () => current() && notice === this.retryNotice && this.active && !this.blind;
+      retry.disabled = true;
+      void recover(valid).catch(() => false).then(ok => {
+        retry.disabled = false;
+        if (!valid()) return;
+        if (ok) this.clearReturn();
+        else message.textContent = "原段还没找到";
+      });
+    });
+    notice.append(message, retry, close);
+    doc.body.appendChild(notice);
+    if (!this.focusAnchor.isComposing) retry.focus({ preventScroll: true });
   }
 
   private queueToolsRefresh(): void {
@@ -1019,7 +1159,7 @@ export class FreeNotesController {
 
   private async openPad(scope: FreeNotesScope, parentUuid: string, marked = false): Promise<void> {
     if (this.pad?.parentUuid === parentUuid) {
-      this.pad.root.querySelector("textarea")?.focus();
+      this.pad.root.querySelector<HTMLTextAreaElement>(".tc-free-pad-lines textarea:last-child")?.focus();
       return;
     }
     if (this.pad) await this.closePad(this.pad);
@@ -1040,7 +1180,7 @@ export class FreeNotesController {
     title.textContent = FREE_NOTES_HEADING;
     const sub = doc.createElement("span");
     sub.className = "tc-free-pad-sub";
-    sub.textContent = "悬浮同步";
+    sub.textContent = "自动写回原页";
     titleWrap.append(title, sub);
 
     const actions = doc.createElement("div");
@@ -1077,7 +1217,7 @@ export class FreeNotesController {
       ta.setAttribute("aria-label", isNew ? "补一条随记" : "编辑随记");
       ta.rows = Math.max(1, Math.min(4, row.value.split("\n").length));
       ta.value = row.value;
-      if (isNew) ta.placeholder = "继续记一条，回车换行...";
+      if (isNew) ta.placeholder = "补一条随记";
       const grow = () => {
         ta.style.height = "auto";
         ta.style.height = `${Math.max(30, ta.scrollHeight)}px`;
@@ -1088,12 +1228,16 @@ export class FreeNotesController {
         if (!(event as InputEvent).isComposing && !this.focusAnchor.isComposing) buffer.changed();
       });
       ta.addEventListener("compositionstart", () => buffer.cancel());
-      ta.addEventListener("compositionend", () => buffer.changed());
+      ta.addEventListener("compositionend", () => {
+        row.value = ta.value;
+        buffer.changed();
+      });
       if (isNew) {
         ta.addEventListener("keydown", (event) => {
           if (
             event.key !== "Enter"
             || event.shiftKey
+            || event.keyCode === 229
             || event.isComposing
             || this.focusAnchor.isComposing
             || !ta.value.trim()
@@ -1118,7 +1262,7 @@ export class FreeNotesController {
     rows.forEach((row) => appendLine(row));
     const extra = makeDraftRow();
     rows.push(extra);
-    appendLine(extra, true);
+    const fresh = appendLine(extra, true);
 
     const pad: OpenPad = { root, scope, parentUuid, anchor, buffer, closing: false };
     this.pad = pad;
@@ -1128,7 +1272,7 @@ export class FreeNotesController {
       });
     }
     root.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || event.isComposing || this.focusAnchor.isComposing) return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || this.focusAnchor.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       void this.closePad(pad).catch(this.notify);
@@ -1137,7 +1281,7 @@ export class FreeNotesController {
     this.enableDrag(header, root);
     root.append(header, lines, status);
     doc.body.appendChild(root);
-    lines.querySelector("textarea")?.focus();
+    fresh.focus();
   }
 
   private enableDrag(header: HTMLElement, root: HTMLElement): void {
@@ -1195,6 +1339,7 @@ export class FreeNotesController {
     this.doc?.removeEventListener("keydown", this.onShortcut, true);
     this.forgetTucked();
     this.unmountTools();
+    this.clearReturn();
     this.blindCleanup?.();
     this.blindCleanup = undefined;
     this.blind?.remove();

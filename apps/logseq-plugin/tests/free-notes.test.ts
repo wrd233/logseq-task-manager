@@ -47,7 +47,7 @@ function makeFixture() {
     isEditing: async (uuid) => activeEditors.has(uuid),
     checkGraph: async () => undefined,
   };
-  return { parents, children, writes, activeEditors, store: new FreeNotesStore(port) };
+  return { parents, children, writes, activeEditors, port, store: new FreeNotesStore(port) };
 }
 
 test("matchesFreeNotesShortcut matches default ctrl+. and custom mod+./alt+. accurately", () => {
@@ -234,6 +234,108 @@ test("FreeNotesController on Journals home incurs zero IPC when no 自由随记 
     await controller.dispose();
     focusAnchor.dispose();
     globalThis.logseq = prevLogseq;
+    await host.close();
+  }
+});
+
+test("floating notes edit only the prose; native properties and drawers round-trip byte for byte", async () => {
+  const { store, children } = makeFixture();
+  const id = "id:: b2377e44-464f-454d-b454-7f70c0d188f6";
+  const drawer = ":PROPERTIES:\n:ID: 元标识\n:END:";
+  await store.append(scope, "第一行\n" + id + "\n  由谁复核:: [[许工]]  \n第二行");
+  await store.append(scope, drawer + "\n今晚先交接\nagent-ready:: true");
+  await store.append(scope, "末班车\r\n" + id);
+  const rows = await store.read(scope, "free-parent");
+  assert.deepEqual(rows.map(r => r.value), ["第一行\n第二行", "今晚先交接", "末班车"]);
+  assert.deepEqual(rows.map(r => r.saved), rows.map(r => r.value));
+  rows[0]!.value = "交接：第一行\n第二行\n第三行";
+  rows[1]!.value = "明早再交接";
+  rows[2]!.value = "首班车";
+  await store.sync(scope, "free-parent", rows);
+  assert.deepEqual(children.map(r => r.content), [
+    "交接：第一行\n" + id + "\n  由谁复核:: [[许工]]  \n第二行\n第三行",
+    drawer + "\n明早再交接\nagent-ready:: true",
+    "首班车\r\n" + id,
+  ]);
+  assert.deepEqual((await store.read(scope, "free-parent")).map(r => r.value), rows.map(r => r.value));
+});
+
+test("a changed native property forks only plain prose; pasted properties cannot replace the original identity", async () => {
+  const { store, children } = makeFixture();
+  await store.append(scope, "交接\nid:: native\nowner:: 甲");
+  const rows = await store.read(scope, "free-parent");
+  children[0]!.content = "交接\nid:: native\nowner:: 乙";
+  rows[0]!.value = "明早" + rows[0]!.value;
+  assert.equal(await store.sync(scope, "free-parent", rows), true);
+  assert.deepEqual(children.map(r => r.content), ["交接\nid:: native\nowner:: 乙", "明早交接"]);
+  rows[0]!.value = "明早交接\nid:: other";
+  await assert.rejects(store.sync(scope, "free-parent", rows), /属性/);
+  assert.equal(children[1]!.content, "明早交接");
+  assert.equal(rows[0]!.saved, "明早交接");
+});
+
+test("a failed native readback is not an acknowledgement and cannot rebase over somebody else's text", async () => {
+  const { store, children, port } = makeFixture();
+  await store.append(scope, "旧的\nid:: native");
+  const rows = await store.read(scope, "free-parent");
+  rows[0]!.value = "我的";
+  port.update = async () => { children[0]!.content = "别人的\nid:: native"; };
+  await assert.rejects(store.sync(scope, "free-parent", rows), /核对|确认/);
+  assert.equal(rows[0]!.saved, "旧的");
+  assert.equal(await store.sync(scope, "free-parent", rows), true);
+  assert.deepEqual(children.map(r => r.content), ["别人的\nid:: native", "我的"]);
+});
+
+test("opening and re-opening a floating pad put focus on the blank line and never expose the native id", async () => {
+  const host = new Window({ url: "http://localhost/#/page/assembly" });
+  const doc = host.document as unknown as Document;
+  doc.body.innerHTML = '<main id="main-content-container"><div class="ls-block" blockid="free"><div class="block-main-container"><div class="block-content">自由随记</div></div></div></main>';
+  const parent = { uuid: "free", content: "自由随记", children: [{ uuid: "note", content: "留一条回路\nid:: note" }] };
+  const prev = globalThis.logseq;
+  globalThis.logseq = {
+    App: {
+      getCurrentGraph: async () => ({ name: "G", url: "file:///g", path: "/g" }),
+      registerCommandPalette: () => () => undefined,
+    },
+    Editor: {
+      getCurrentPage: async () => ({ name: "assembly", uuid: "assembly" }),
+      getPageBlocksTree: async () => [parent],
+      getBlock: async () => parent,
+      checkEditing: async () => false,
+      updateBlock: async (uuid: string, content: string) => { parent.children[0] = { uuid, content }; },
+    },
+  } as unknown as typeof logseq;
+  const anchor = new FocusAnchorController(doc);
+  const errors: unknown[] = [];
+  const controller = new FreeNotesController(anchor, e => errors.push(e));
+  try {
+    controller.start();
+    await delay(300);
+    const open = doc.querySelector<HTMLButtonElement>('[data-free-action="float"]')!;
+    const blank = () => doc.querySelector<HTMLTextAreaElement>('[aria-label="补一条随记"]')!;
+    const first = () => doc.querySelector<HTMLTextAreaElement>('[aria-label="编辑随记"]')!;
+    open.click();
+    await delay(5);
+    assert.equal(doc.activeElement === blank(), true);
+    assert.equal(first().value, "留一条回路");
+    first().focus();
+    first().value = "交接：" + first().value;
+    first().dispatchEvent(new host.Event("input", { bubbles: true }) as unknown as Event);
+    open.click();
+    await delay(5);
+    assert.equal(doc.activeElement === blank(), true);
+    doc.querySelector<HTMLButtonElement>('[data-free-action="dock"]')!.click();
+    await delay(5);
+    assert.equal(parent.children[0]?.content, "交接：留一条回路\nid:: note");
+    open.click();
+    await delay(5);
+    assert.equal(first().value, "交接：留一条回路");
+    assert.equal(doc.activeElement === blank(), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await controller.dispose();
+    anchor.dispose();
+    globalThis.logseq = prev;
     await host.close();
   }
 });
