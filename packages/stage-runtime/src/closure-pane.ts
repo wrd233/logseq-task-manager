@@ -92,6 +92,15 @@ export function replaceDecision(stage: HTMLElement, html: string, id: string) {
 }
 
 export function bindClosureKeys(stage: HTMLElement, choose: (id: string) => void, composing: () => boolean) {
+  // The wide desk needs no mode switch. Remember which side is actually in use
+  // so a narrower window (or an opened pocket) never hides the current editor.
+  stage.addEventListener("focusin", event => {
+    const node = event.target as HTMLElement | null;
+    const pane = node?.closest<HTMLElement>("[data-closure-pane]");
+    if (!pane || !node) return;
+    const side = node.closest("[data-closure-focus]") ? "focus" : node.closest("[data-closure-overview]") ? "overview" : null;
+    if (side && pane.dataset.closurePane !== side) showPane(stage, side);
+  });
   stage.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
       event.isComposing || event.keyCode === 229 || composing()) return;
@@ -130,7 +139,18 @@ export function inventoryPosition(stage: HTMLElement) {
     source.style.setProperty("--tcs-list-y", Math.round(y) + "px");
   };
   const Resize = stage.ownerDocument.defaultView?.ResizeObserver;
-  const resize = Resize && new Resize(measure);
+  const resize = Resize && new Resize(() => {
+    measure();
+    // A growing form can push the active line under the fold at the narrow
+    // breakpoint. Move its nearest scroll container only; never blur or refocus.
+    const field = stage.ownerDocument.activeElement;
+    const paper = field?.closest("[data-closure-focus]");
+    if (!field?.matches("textarea, input") || !paper || !stage.contains(paper)) return;
+    const bounds = paper.getBoundingClientRect(), rect = field.getBoundingClientRect();
+    if (rect.height && (rect.top < bounds.top || rect.bottom > bounds.bottom)) {
+      field.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  });
   return (dispose = false) => {
     const next = dispose ? null : stage.querySelector<HTMLElement>(".tcs-closure-overview");
     if (source === next) return;
@@ -140,6 +160,8 @@ export function inventoryPosition(stage: HTMLElement) {
     if (!source) return;
     source.addEventListener("scroll", measure, { passive: true });
     resize?.observe(source);
+    const paper = stage.querySelector<HTMLElement>(".tcs-closure-focus");
+    if (paper) resize?.observe(paper);
     measure();
   };
 }

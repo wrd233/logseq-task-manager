@@ -30,7 +30,8 @@ export const CLOSURE_CSS = `
 .tcs-root .tcs-closure-overview :is(.tcs-week-mist,.tcs-week-constraint,.tcs-cal-issue,[data-week-pool] > .tcs-eyebrow) {
   padding-inline:11px;
 }
-.tcs-root .tcs-closure-overview [data-week-pool] > .tcs-eyebrow { margin-top:20px; }
+.tcs-root .tcs-closure-overview [data-week-pool] > .tcs-eyebrow,
+.tcs-root .tcs-closure-overview [data-week-review-list]:not(:empty) { margin-top:20px; }
 .tcs-root .tcs-closure-group + .tcs-closure-group { margin-top:15px; }
 .tcs-root .tcs-closure-group > h3 {
   display:flex; align-items:baseline; justify-content:space-between; gap:12px;
@@ -93,6 +94,15 @@ export const CLOSURE_CSS = `
   .tcs-root .tcs-closure[data-closure-pane=focus] > .tcs-closure-overview { display:none; }
   .tcs-root .tcs-closure > :is(.tcs-closure-overview,.tcs-closure-focus) {
     width:min(100%,670px); margin-inline:auto; border:0; padding:7px 15px 18px;
+  }
+}
+@container tcs-desk (max-width:860px) {
+  /* At this size the pocket is a distinct layer. Leave the paper mounted
+     (including its drafts and scroll position), with no half-covered controls. */
+  .tcs-root .tcs-body.has-pocket .tcs-stage-wrap { display:none; }
+  .tcs-root .tcs-inbox-pane:not(.is-collapsed) {
+    inset:0; width:100%; border:0; box-shadow:none;
+    padding-inline:clamp(0px, calc(50cqw - 290px), 90px);
   }
 }
 @container tcs-desk (max-width:620px) {
