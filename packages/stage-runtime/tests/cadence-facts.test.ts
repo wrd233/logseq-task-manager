@@ -25,9 +25,14 @@ test("a capture never opens an unrelated list; a voice promise already pinned is
   const item = { ...inbox("随口记：老船厂的钟慢了", "exact"), sourceType: "ios-shortcut", pocketHint: "sweep" as const };
   const snap = make([...Array.from({ length: 32 }, (_, i) => ({ ...inbox("修表" + i, String(i)), pocketHint: "spark" as const })), item]);
   for (const html of [shutdownView(snap), morningView(snap, undefined, config)]) {
-    assert.match(html, /<details[^>]+data-capture-id="exact"/u);
+    assert.match(html, /<button[^>]+data-closure-id="capture:exact"/u);
+    assert.doesNotMatch(html.split("data-closure-focus")[0]!, /<details/u);
     assert.doesNotMatch(html, /data-open-sweep|修表0/u);
     assert.equal(html.match(/老船厂的钟慢了/gu)?.length, 1);
+  }
+  for (const html of [shutdownView(snap, "capture:exact"), morningView(snap, undefined, config, "capture:exact")]) {
+    assert.match(html, /data-inspect-day="capture:exact"[^]*老船厂的钟慢了/u);
+    assert.doesNotMatch(html, /data-open-sweep|修表0/u);
   }
   const overlap = make([{ ...inbox("答应老邓明天 9:00 前交图", "voice"), sourceType: "ios-shortcut" }]);
   assert.equal(shutdownView(overlap).match(/答应老邓明天 9:00 前交图/gu)?.length, 1);
@@ -46,8 +51,9 @@ test("tomorrow's fixed interval, first and remaining commitments all precede the
   for (const clue of ["08:15–11:30", "港务会议", "校表", "回电", "旧港水位"]) {
     assert.ok(html.indexOf(clue) >= 0 && html.indexOf(clue) < index, clue);
   }
-  assert.match(html, /<details[^>]+data-morning-rest/u);
-  assert.match(html, /仍照原定/u);
+  assert.match(html, /<details[^>]+data-morning-rest open/u);
+  assert.match(html, /type="button"[^>]+data-close-paper>收工完毕/u);
+  assert.match(html, /data-change-first><summary>调整第一件/u);
   assert.match(html, /改先做这件/u);
   assert.match(html, /留在本周/u);
   assert.match(html, /12 月 18 日（周五）上午/u);
@@ -69,13 +75,15 @@ function projects() {
   return { snap, works };
 }
 
-test("no fake main line; week contrasts two areas, morning shows real update dates and only one project name", () => {
+test("no fake main line; week contrasts two areas, morning shows real update dates and one name per pane", () => {
   const { snap } = projects();
   const choices = buildMorningChoices(snap);
   assert.equal(choices[0]?.title, "一号灯");
   assert.match(choices[0]?.note ?? "", /12月15日.*更新|更新.*12月15日/u);
   const html = morningView(snap, choices[0], config);
-  assert.equal(html.match(/一号灯/gu)?.length, 1);
+  const panes = html.split("data-closure-focus");
+  assert.equal(panes.length, 2);
+  for (const pane of panes) assert.equal(pane.match(/一号灯/gu)?.length, 1);
   assert.match(html, /打开项目页/u);
   assert.doesNotMatch(html, /主线|今天，先做一件事|从这里接着做/u);
   assert.equal(new Set(weekendCandidates(snap).map(c => c.areaId)).size, 2);
@@ -200,7 +208,7 @@ test("controlled capture prefixes are readable while literal markup in the user'
   assert.equal(snap.inbox[0]?.text, text);
 });
 
-test("dusk keeps later promises below the decision, with one copy and its source, not in tomorrow's constraints", () => {
+test("dusk keeps later promises in a visible separate group, with one copy and its source, not in tomorrow's constraints", () => {
   const future = inbox("明年 1 月 3 日答应叶班长交复核图", "later");
   for (const others of [[], [
     inbox("答应厂方今天确认", "today"),
@@ -208,14 +216,19 @@ test("dusk keeps later promises below the decision, with one copy and its source
     inbox("答应阿青回电", "unknown"),
     inbox("答应老邓明天送回图纸", "review", "2026-12-10"),
   ]]) {
-    const html = shutdownView(make([future, ...others]));
+    const snap = make([future, ...others]);
+    const html = shutdownView(snap);
+    const later = html.indexOf("之后的约定");
     const decision = html.indexOf("data-shutdown-form");
-    const later = html.indexOf("data-later-promises");
-    assert.ok(decision > 0 && later > html.indexOf("</form>"), "a separate fold after tomorrow's decision");
-    assert.doesNotMatch(html.slice(0, decision), /1 月 3 日|叶班长|之后的约定/u);
-    assert.match(html.slice(later), /之后的约定[^<]*1<.*2027 年 1 月 3 日（周日）.*叶班长.*12月16日记/su);
+    assert.ok(later > 0 && decision > later, "a separate overview group outside tomorrow's decision");
+    assert.doesNotMatch(html.slice(0, later), /1 月 3 日|叶班长/u);
+    assert.doesNotMatch(html.slice(decision), /1 月 3 日|叶班长|之后的约定/u);
+    assert.doesNotMatch(html.slice(0, decision), /<details/u);
+    assert.match(html.slice(later), /之后的约定.*<span>1<.*data-closure-id="promise:later".*叶班长.*2027年1月3日/su);
     assert.equal(html.match(/叶班长/gu)?.length, 1);
-    for (const item of others) assert.ok(html.slice(0, decision).includes(item.text), item.id);
+    const selected = shutdownView(snap, "promise:later");
+    assert.match(selected, /data-inspect-day="promise:later".*2027 年 1 月 3 日（周日）.*12月16日记.*叶班长/su);
+    for (const item of others) assert.ok(html.slice(0, later).includes(item.text), item.id);
   }
   assert.doesNotMatch(shutdownView(make([])), /之后的约定/u);
 });
