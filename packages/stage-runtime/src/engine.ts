@@ -869,16 +869,24 @@ export class StageEngine {
     input: { inboxId: string; inboxText: string; areaId: string; projectWorkKey?: string | null },
     now = Date.now(),
   ): StageAdvancementItem {
-    this.captureUndo();
     const targetArea = this.registry.areas.find((a) => a.id === input.areaId);
-    const areaId = targetArea?.id ?? this.registry.areas[0]?.id ?? "area-default";
-    const resolvedProjectKey = input.projectWorkKey !== undefined ? input.projectWorkKey : (targetArea?.workKeys[0] ?? null);
+    if (!targetArea || targetArea.parked) throw new Error("领域已变化，请重新选择。");
+    const areaId = targetArea.id;
+    const resolvedProjectKey = input.projectWorkKey ?? null;
+    if (resolvedProjectKey !== null && !targetArea.workKeys.includes(resolvedProjectKey)) {
+      throw new Error("项目已不在这个领域，请重新选择。");
+    }
+    if (this.registry.advancements.some((item) => item.sourceInboxId === input.inboxId)) {
+      throw new Error("这条收件已有对应的待办，没再放一份。");
+    }
+    // A drop on the area is not permission to assign its first project.
+    this.captureUndo();
     const item: StageAdvancementItem = {
       id: makeId("adv", this.seq++, now),
       areaId,
       projectWorkKey: resolvedProjectKey,
       title: input.inboxText.trim().slice(0, 120),
-      reason: "由你从 Inbox 拖拽安放",
+      reason: "来自收件",
       state: "active",
       sourceInboxId: input.inboxId,
       sourceInboxText: input.inboxText.trim().slice(0, 240),
@@ -1120,7 +1128,7 @@ export class StageEngine {
         return { mutatedRegistry: false, archivedInboxIds: [] };
       case "drop-inbox": {
         const found = context.inbox.find((i) => i.id === action.inboxId);
-        if (!found) return { mutatedRegistry: false, archivedInboxIds: [] };
+        if (!found) throw new Error("这条收件已移走，请先刷新列表。");
         this.dropInboxToTarget(
           {
             inboxId: found.id,
@@ -1274,7 +1282,7 @@ export class StageEngine {
         const isPageWork = entry.workRef.kind === "logseq" && entry.workRef.sourceKind === "page";
         const rawChildren = isPageWork
           ? (childBlocksByPageTitle.get(entry.title.trim().toLocaleLowerCase()) ?? []).filter(
-              (c) => c.workKey !== pKey && !allTopLevelWorkKeys.has(c.workKey),
+              (c) => c.graphId === entry.graphId && c.workKey !== pKey && !allTopLevelWorkKeys.has(c.workKey),
             )
           : [];
         const childWorks: StageChildWorkItem[] = rawChildren

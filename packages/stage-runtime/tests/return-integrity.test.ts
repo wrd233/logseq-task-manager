@@ -143,6 +143,28 @@ test("Parking persists the former main role; waking cannot silently demote a new
   assert.deepEqual(conflict.getRegistry().areas, before.areas);
 });
 
+test("An area drop is not a drop on the first project, and stale or duplicate targets do not mutate either side", () => {
+  const stage = makeStage();
+  const item = { id: "private-inbox", text: "潮汐核对", createdAt: now, updatedAt: now, status: "open" };
+  const inbox = [item];
+  const before = stage.getRegistry();
+  const request = { type: "drop-inbox", inboxId: item.id, areaId: "harbor" } as const;
+  assert.throws(() => stage.applyUserAction(request, context), /收件已移走/);
+  assert.throws(() => stage.applyUserAction({ ...request, areaId: "missing" }, { ...context, inbox }), /领域已变化/);
+  assert.throws(() => stage.applyUserAction({ ...request, projectWorkKey: key(4) }, { ...context, inbox }), /不在这个领域/);
+  assert.deepEqual(stage.getRegistry(), before);
+  assert.deepEqual(stage.applyUserAction(request, { ...context, inbox }).archivedInboxIds, [item.id]);
+  const inserted = stage.getRegistry().advancements[0]!;
+  assert.equal(inserted.areaId, "harbor");
+  assert.equal(inserted.projectWorkKey, null);
+  assert.throws(() => stage.applyUserAction({ ...request, projectWorkKey: key(0) }, { ...context, inbox }), /已有对应的待办/);
+  assert.equal(stage.getRegistry().advancements.length, 1);
+  assert.equal(stage.undoLastCommit(), true);
+  assert.deepEqual(stage.getRegistry().advancements, before.advancements);
+  stage.applyUserAction({ ...request, projectWorkKey: key(0) }, { ...context, inbox });
+  assert.equal(stage.getRegistry().advancements[0]?.projectWorkKey, key(0));
+});
+
 test("A batch preview counts reused weekly rows once, rejects stale cardinality, and undoes the exact move", () => {
   const time = new TimeEngine(parseTimeRegistry({
     schemaVersion: 1, lastWorkbenchActiveAt: past, updatedAt: past, activeFocus: null, focusHistory: [],
