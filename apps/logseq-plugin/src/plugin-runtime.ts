@@ -143,6 +143,7 @@ export class PluginRuntime {
         }));
         this.disposers.push(startSourceChangeObserver({
           onChanged: callback => logseq.DB.onChanged(callback),
+          getPageName: async id => (await logseq.Editor.getPage(id))?.name ?? null,
           getBlockContext: async uuid => {
             const value = await logseq.Editor.getBlock(uuid);
             const block = logseqBlock(value);

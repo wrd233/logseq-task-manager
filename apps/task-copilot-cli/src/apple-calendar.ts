@@ -12,28 +12,41 @@ import {
 export const MACOS_CALENDAR_TCC_GUIDANCE =
   "请在 macOS「系统设置 -> 隐私与安全性 -> 日历」及「自动化」中，允许当前终端或宿主应用访问「日历」；暂不连接也能继续安排。";
 
-export type OsascriptRunner = (script: string, args: string[]) => Promise<string>;
+export type OsascriptRunner = (script: string, args: string[], signal?: AbortSignal) => Promise<string>;
+
+type ReadWindow = {
+  startDate: string;
+  endDate: string;
+  dayKey?: string;
+  footprintCalendarName: string;
+  footprintCalendarEnabled: boolean;
+  now?: number;
+  forceRefresh?: boolean;
+};
+type CalendarRead = { events: CalendarHardEvent[]; diagnostics: CalendarDiagnostics };
 
 export interface AppleCalendarBridgeOptions {
   platform?: NodeJS.Platform;
   disabled?: boolean;
   cacheTtlMs?: number;
   errorBackoffMs?: number;
+  /** Optional compatibility budget. Zero means background-only, never unlimited. */
   coldBudgetMs?: number;
+  readTimeoutMs?: number;
   runOsascript?: OsascriptRunner;
 }
 
 const DEFAULT_CACHE_TTL_MS = 5 * 60_000;
 const ERROR_BACKOFF_TTL_MS = 3 * 60_000;
 const OSASCRIPT_TIMEOUT_MS = 6_000;
-const COLD_INTERACTIVE_BUDGET_MS = 450;
+const MAX_RETRY_MS = 30 * 60_000;
 
-function defaultRunOsascript(script: string, args: string[]): Promise<string> {
+function defaultRunOsascript(script: string, args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolveDone, rejectDone) => {
     execFile(
       "/usr/bin/osascript",
       ["-l", "JavaScript", "-e", script, ...args],
-      { timeout: OSASCRIPT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+      { timeout: OSASCRIPT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, ...(signal ? { signal } : {}) },
       (error, stdout, stderr) => {
         if (error) {
           const stderrText = (stderr || "").trim();
@@ -232,197 +245,163 @@ export class AppleCalendarBridge {
   private readonly errorBackoffMs: number;
   private readonly coldBudgetMs: number;
   private readonly runOsascript: OsascriptRunner;
-  private cache: {
-    key: string;
-    expiresAt: number;
-    events: CalendarHardEvent[];
-    diagnostics: CalendarDiagnostics;
-  } | null = null;
+  private readonly readTimeoutMs: number;
+  onBackgroundResult?: () => void;
+  private cache: (CalendarRead & { key: string; expiresAt: number; failures: number }) | undefined;
   private refreshInFlight: {
     key: string;
     startedAt: number;
-    promise: Promise<{ events: CalendarHardEvent[]; diagnostics: CalendarDiagnostics }>;
-  } | null = null;
+    controller: AbortController;
+    pendingShown: boolean;
+    promise: Promise<CalendarRead>;
+  } | undefined;
 
   constructor(options: AppleCalendarBridgeOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.disabled = options.disabled ?? process.env.TASK_COPILOT_DISABLE_APPLE_CALENDAR === "1";
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.errorBackoffMs = options.errorBackoffMs ?? ERROR_BACKOFF_TTL_MS;
-    this.coldBudgetMs = options.coldBudgetMs ?? COLD_INTERACTIVE_BUDGET_MS;
+    this.coldBudgetMs = Math.max(0, options.coldBudgetMs ?? 0);
+    this.readTimeoutMs = Math.max(1, options.readTimeoutMs ?? OSASCRIPT_TIMEOUT_MS);
     this.runOsascript = options.runOsascript ?? defaultRunOsascript;
   }
 
   invalidateCache(): void {
-    this.cache = null;
-    this.refreshInFlight = null;
+    this.cache = undefined;
+    this.refreshInFlight?.controller.abort();
+    this.refreshInFlight = undefined;
   }
 
-  private startRefresh(
-    cacheKey: string,
-    input: {
-      startDate: string;
-      endDate: string;
-      footprintCalendarName: string;
-      footprintCalendarEnabled: boolean;
-      now?: number;
-    },
-  ): { startedAt: number; promise: Promise<{ events: CalendarHardEvent[]; diagnostics: CalendarDiagnostics }> } {
-    if (this.refreshInFlight && this.refreshInFlight.key === cacheKey) {
-      return { startedAt: this.refreshInFlight.startedAt, promise: this.refreshInFlight.promise };
-    }
+  private startRefresh(key: string, input: ReadWindow) {
+    if (this.refreshInFlight?.key === key) return this.refreshInFlight;
+    // A result for a switched week, changed exclusion calendar, or pre-write
+    // scope cannot populate the new cache (even if the runner ignores abort).
+    this.refreshInFlight?.controller.abort();
+    const controller = new AbortController();
     const startedAt = Date.now();
-    const runRefresh = async (): Promise<{ events: CalendarHardEvent[]; diagnostics: CalendarDiagnostics }> => {
+    const previous = this.cache?.key === key ? this.cache : undefined;
+    const { footprintCalendarName, footprintCalendarEnabled } = input;
+    const probe = async (): Promise<CalendarRead> => {
+      const checkedAt = input.now ?? startedAt;
+      const base = { checkedAt, footprintCalendarName, footprintCalendarEnabled };
+      const deadline = setTimeout(() => {
+        controller.abort(Object.assign(new Error("OSASCRIPT_TIMEOUT"), { code: "ETIMEDOUT" }));
+      }, this.readTimeoutMs);
+      const interrupted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+      });
+      let result: CalendarRead;
       try {
-        const stdout = await this.runOsascript(READ_HARD_EVENTS_JXA, [
-          input.startDate,
-          input.endDate,
-          input.footprintCalendarName,
+        controller.signal.throwIfAborted();
+        const args = [input.startDate, input.endDate, footprintCalendarName];
+        const stdout = await Promise.race([
+          this.runOsascript(READ_HARD_EVENTS_JXA, args, controller.signal), interrupted,
         ]);
-        const checkedAt = input.now ?? Date.now();
         if (stdout.trim() === "TC_CALENDAR_NONE") {
-          const diagnostics: CalendarDiagnostics = {
-            status: "unavailable", availability: "unconnected", eventCount: 0,
-            checkedAt, message: "还没有可读取的日历。",
-            footprintCalendarName: input.footprintCalendarName,
-            footprintCalendarEnabled: input.footprintCalendarEnabled,
-          };
-          this.cache = { key: cacheKey, expiresAt: checkedAt + this.errorBackoffMs, events: [], diagnostics };
-          return { events: [], diagnostics: structuredClone(diagnostics) };
+          result = { events: [], diagnostics: {
+            ...base, status: "unavailable", availability: "unconnected", eventCount: 0,
+            message: "还没有可读取的日历。",
+          } };
+        } else {
+          const events = parseRawHardEvents(stdout.trim());
+          result = { events, diagnostics: {
+            ...base, status: "ok", availability: "ok", throughDate: input.endDate, eventCount: events.length,
+          } };
         }
-        const events = parseRawHardEvents(stdout.trim());
-        const diagnostics: CalendarDiagnostics = {
-          status: "ok", availability: "ok", throughDate: input.endDate,
-          eventCount: events.length,
-          footprintCalendarName: input.footprintCalendarName,
-          footprintCalendarEnabled: input.footprintCalendarEnabled,
-          checkedAt,
-        };
-        this.cache = { key: cacheKey, expiresAt: checkedAt + this.cacheTtlMs, events, diagnostics };
-        return { events: structuredClone(events), diagnostics: structuredClone(diagnostics) };
       } catch (error) {
-        const checkedAt = input.now ?? Date.now();
         const message = error instanceof Error ? error.message : String(error);
         const code = (error as NodeJS.ErrnoException)?.code;
         const denied = isCalendarPermissionError(message, code);
         const timedOut = code === "ETIMEDOUT" || message === "OSASCRIPT_TIMEOUT";
-        const diagnostics: CalendarDiagnostics = {
-          status: denied ? "permission-denied" : "error",
-          availability: denied ? "denied" : "error",
-          eventCount: 0,
-          footprintCalendarName: input.footprintCalendarName,
-          footprintCalendarEnabled: input.footprintCalendarEnabled,
+        const events = denied ? [] : previous?.events ?? [];
+        const reason = denied ? "Apple 日历未授权。"
+          : timedOut ? "读取日历超时，可能正在等你确认访问权限。"
+            : `读取 Apple 日历失败：${message.slice(0, 160)}`;
+        result = { events, diagnostics: {
+          ...base, status: denied ? "permission-denied" : "error",
+          availability: denied ? "denied" : "error", eventCount: events.length,
           ...(code ? { errorCode: code } : {}),
-          message: denied
-            ? "Apple 日历未授权。"
-            : timedOut
-              ? "读取日历超时，可能正在等你确认访问权限。"
-              : `读取 Apple 日历失败：${message.slice(0, 160)}`,
+          message: events.length ? reason + "仅显示上次读到的安排，不估算空闲时间。" : reason,
           ...(denied || timedOut ? { guidance: MACOS_CALENDAR_TCC_GUIDANCE } : {}),
-          checkedAt,
-        };
-        this.cache = { key: cacheKey, expiresAt: checkedAt + this.errorBackoffMs, events: [], diagnostics };
-        return { events: [], diagnostics: structuredClone(diagnostics) };
+        } };
+      } finally {
+        clearTimeout(deadline);
       }
+      if (this.refreshInFlight?.controller !== controller) {
+        return { events: [], diagnostics: {
+          ...base, status: "unavailable", availability: "unconnected", eventCount: 0,
+          message: "日历范围已变化，请刷新后核对。",
+        } };
+      }
+      const failures = result.diagnostics.availability === "ok" ? 0 : (previous?.failures ?? 0) + 1;
+      const ttl = failures ? Math.min(MAX_RETRY_MS, this.errorBackoffMs * 2 ** Math.min(failures - 1, 16))
+        : this.cacheTtlMs;
+      this.cache = { key, ...result, failures, expiresAt: (input.now ?? Date.now()) + ttl };
+      if (this.refreshInFlight.pendingShown) this.onBackgroundResult?.();
+      return result;
     };
-    const promise = runRefresh().finally(() => {
-      if (this.refreshInFlight?.key === cacheKey && this.refreshInFlight.promise === promise) {
-        this.refreshInFlight = null;
-      }
+    // Defer the process launch to a microtask so registration precedes any
+    // synchronous failure and a cancelled request never starts a second read.
+    const promise = Promise.resolve().then(probe).finally(() => {
+      if (this.refreshInFlight?.controller === controller) this.refreshInFlight = undefined;
     });
-    this.refreshInFlight = { key: cacheKey, startedAt, promise };
-    return { startedAt, promise };
+    this.refreshInFlight = { key, startedAt, controller, pendingShown: false, promise };
+    return this.refreshInFlight;
   }
 
-  async readHardEvents(input: {
-    startDate: string;
-    endDate: string;
-    footprintCalendarName: string;
-    footprintCalendarEnabled: boolean;
-    now?: number;
-    forceRefresh?: boolean;
-  }): Promise<{ events: CalendarHardEvent[]; diagnostics: CalendarDiagnostics }> {
+  async readHardEvents(input: ReadWindow): Promise<CalendarRead> {
     const now = input.now ?? Date.now();
-    const cacheKey = `${input.startDate}|${input.endDate}|${input.footprintCalendarName}|${input.footprintCalendarEnabled}`;
-
-    if (this.disabled) {
-      const diagnostics: CalendarDiagnostics = {
-        status: "disabled", availability: "unconnected",
-        eventCount: 0,
-        footprintCalendarName: input.footprintCalendarName,
-        footprintCalendarEnabled: input.footprintCalendarEnabled,
-        message: "未连接 Apple 日历。",
-        checkedAt: now,
-      };
-      this.cache = { key: cacheKey, expiresAt: now + this.cacheTtlMs, events: [], diagnostics };
-      return { events: [], diagnostics };
+    const { footprintCalendarName, footprintCalendarEnabled } = input;
+    const local = { footprintCalendarName, footprintCalendarEnabled, checkedAt: now, eventCount: 0 };
+    if (this.disabled || this.platform !== "darwin") {
+      return { events: [], diagnostics: {
+        ...local, status: this.disabled ? "disabled" : "unavailable", availability: "unconnected",
+        message: this.disabled ? "未连接 Apple 日历。" : "这台设备无法连接 Apple 日历。",
+      } };
     }
-
-    if (this.platform !== "darwin") {
-      const diagnostics: CalendarDiagnostics = {
-        status: "unavailable", availability: "unconnected",
-        eventCount: 0,
-        footprintCalendarName: input.footprintCalendarName,
-        footprintCalendarEnabled: input.footprintCalendarEnabled,
-        message: "这台设备无法连接 Apple 日历。",
-        checkedAt: now,
-      };
-      this.cache = { key: cacheKey, expiresAt: now + this.cacheTtlMs, events: [], diagnostics };
-      return { events: [], diagnostics };
+    const key = JSON.stringify([input.dayKey, input.startDate, input.endDate, footprintCalendarName, footprintCalendarEnabled]);
+    if ((this.cache && this.cache.key !== key) || (this.refreshInFlight && this.refreshInFlight.key !== key)) {
+      this.invalidateCache();
     }
-
-    if (!input.forceRefresh && this.cache && this.cache.key === cacheKey) {
-      if (this.cache.expiresAt > now) {
-        return {
-          events: structuredClone(this.cache.events),
-          diagnostics: structuredClone(this.cache.diagnostics),
-        };
-      }
-      // Stale-while-revalidate: never block interactive clicks on slow osascript refreshes
-      void this.startRefresh(cacheKey, input);
-      const diagnostics = structuredClone(this.cache.diagnostics);
+    const cache = this.cache;
+    if (cache && cache.expiresAt > now && (!input.forceRefresh || cache.failures > 0)) {
+      return structuredClone({ events: cache.events, diagnostics: cache.diagnostics });
+    }
+    const refresh = this.startRefresh(key, input);
+    if (input.forceRefresh) return structuredClone(await refresh.promise);
+    if (cache) {
+      refresh.pendingShown = true;
+      const { events, diagnostics } = structuredClone({ events: cache.events, diagnostics: cache.diagnostics });
       if (diagnostics.availability === "ok") {
         diagnostics.availability = "unconnected";
         diagnostics.message = "日历更新中，仍显示上次读到的安排。";
         delete diagnostics.throughDate;
       }
-      return { events: structuredClone(this.cache.events), diagnostics };
+      return { events, diagnostics };
     }
 
-    const refresh = this.startRefresh(cacheKey, input);
-    if (input.forceRefresh || this.coldBudgetMs <= 0) {
-      return await refresh.promise;
-    }
-
-    const elapsedMs = Date.now() - refresh.startedAt;
-    const remainingBudgetMs = this.coldBudgetMs - elapsedMs;
-    const pendingFallback = {
-      events: [] as CalendarHardEvent[],
-      diagnostics: {
-        // Keep the legacy transport status; availability alone authorizes free-time estimates.
-        status: "ok" as const, availability: "unconnected" as const,
-        eventCount: 0,
-        footprintCalendarName: input.footprintCalendarName,
-        footprintCalendarEnabled: input.footprintCalendarEnabled,
-        message: "正在读取日历，暂不估算空闲时间。",
-        checkedAt: now,
-      },
-    };
-    if (remainingBudgetMs <= 0) {
-      return pendingFallback;
-    }
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A pending read must not imply an empty, free calendar. The default
+    // only accepts an already-settled adapter in this turn; no JXA wait.
+    const pending: CalendarRead = { events: [], diagnostics: {
+      ...local, status: "ok", availability: "unconnected",
+      message: "正在读取日历，暂不估算空闲时间。",
+    } };
+    const remaining = this.coldBudgetMs - (Date.now() - refresh.startedAt);
+    let cancel = () => {};
     try {
-      return await Promise.race([
-        refresh.promise,
-        new Promise<{ events: CalendarHardEvent[]; diagnostics: CalendarDiagnostics }>((resolve) => {
-          timer = setTimeout(() => resolve(pendingFallback), remainingBudgetMs);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
+      const budget = new Promise<CalendarRead>((resolve) => {
+        if (remaining > 0) {
+          const timer = setTimeout(resolve, remaining, pending);
+          cancel = () => clearTimeout(timer);
+        } else {
+          const immediate = setImmediate(resolve, pending);
+          cancel = () => clearImmediate(immediate);
+        }
+      });
+      const answer = await Promise.race([refresh.promise, budget]);
+      if (answer === pending) refresh.pendingShown = true;
+      return structuredClone(answer);
+    } finally { cancel(); }
   }
 
   async createShieldEvent(input: {

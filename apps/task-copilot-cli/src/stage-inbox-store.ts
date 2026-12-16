@@ -15,6 +15,7 @@ import {
   type StageInboxViewItem,
 } from "@task-copilot/stage-runtime";
 import { loadReadingConfig, loadReadingEnv } from "./reading-hub.ts";
+import { fileRevision } from "./stage-source-reads.ts";
 import { atomicJson } from "./workspace-files.ts";
 
 export interface JournalInboxSignalRecord {
@@ -98,6 +99,23 @@ export async function readJournalSignals(stateDir: string): Promise<JournalSigna
 
 export async function writeJournalSignals(stateDir: string, data: JournalSignalsFile): Promise<void> {
   await atomicJson(journalSignalsPath(stateDir), data);
+}
+
+/** Only elide a repeated publish if our last successful write is still there. */
+export class JournalSignalWriter {
+  private revision: string | null = null;
+
+  constructor(private readonly state: string) {}
+
+  async isCurrent(): Promise<boolean> {
+    return this.revision !== null && this.revision === await fileRevision(journalSignalsPath(this.state));
+  }
+
+  async write(signals: JournalSignalsFile): Promise<void> {
+    this.revision = null;
+    await writeJournalSignals(this.state, signals);
+    this.revision = await fileRevision(journalSignalsPath(this.state));
+  }
 }
 
 export async function readPendingJournalCaptures(stateDir: string): Promise<PendingJournalCapture[]> {

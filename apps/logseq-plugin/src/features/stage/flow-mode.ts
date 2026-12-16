@@ -82,8 +82,6 @@ export class FlowMode {
         this.doc.head.appendChild(style);
         this.style = style;
       }
-      this.doc.addEventListener("input", this.onInput, true);
-      this.doc.addEventListener("keydown", this.onKeyDown, true);
     }
     for (const d of this.compositionDocs) {
       d.addEventListener("compositionstart", this.onCompositionStart, true);
@@ -163,9 +161,13 @@ export class FlowMode {
     this.active = enabled;
     this.showChrome();
     this.doc?.body?.classList.toggle("tc-flow-active", enabled);
-    if (!enabled) {
+    if (enabled) {
+      this.doc?.addEventListener("input", this.onInput, true);
+      this.doc?.addEventListener("keydown", this.onKeyDown, true);
+    } else {
+      this.doc?.removeEventListener("input", this.onInput, true);
+      this.doc?.removeEventListener("keydown", this.onKeyDown, true);
       this.doc?.body?.classList.remove("tc-para-focus");
-      this.clearFlowMarks();
     }
   }
 
@@ -212,7 +214,8 @@ export class FlowMode {
   };
 
   private onInput = (event: Event): void => {
-    if (this.disposed || !this.active) return;
+    if (this.disposed || !this.active || this.timer !== undefined) return;
+    if (this.isInFlow && (!this.paragraphFocus || this.markedBranches.size > 0)) return;
     const target = event.target as Element | null;
     if (!isNativeEditorTextarea(target)) return;
     if (this.isInFlow) {
@@ -221,7 +224,6 @@ export class FlowMode {
       }
       return;
     }
-    if (this.timer !== undefined) return;
     const win = this.hostWindow();
     this.timer = win.setTimeout(() => {
       this.timer = undefined;
@@ -248,14 +250,10 @@ export class FlowMode {
   };
 
   dispose(): void {
-    this.disposed = true;
     this.setActive(false);
-    this.clearFlowMarks();
-    this.unbindInFlowListeners();
+    this.disposed = true;
     this.doc?.body?.classList.remove("tc-flow-active", "tc-in-flow", "tc-para-focus");
     this.style?.remove();
-    this.doc?.removeEventListener("input", this.onInput, true);
-    this.doc?.removeEventListener("keydown", this.onKeyDown, true);
     for (const d of this.compositionDocs) {
       d.removeEventListener("compositionstart", this.onCompositionStart, true);
       d.removeEventListener("compositionend", this.onCompositionEnd, true);

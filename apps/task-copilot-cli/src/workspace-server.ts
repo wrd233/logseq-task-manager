@@ -148,6 +148,18 @@ async function body(request: IncomingMessage): Promise<unknown> {
     }
 }
 function send(response: ServerResponse, status: number, value: unknown): void { response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); response.end(JSON.stringify(value)); }
+// Snapshot parts are produced by JSON.stringify inside StageProjection. Keep
+// the authenticated response contract while avoiding a second graph encoding.
+function sendStage(response: ServerResponse, instanceId: string, snapshot: Buffer, viewportAction = false): void {
+    const prefix = `{"instanceId":${JSON.stringify(instanceId)},"value":` + (viewportAction ? '{"snapshot":' : "");
+    const suffix = viewportAction ? ',"archivedInboxIds":[]}}' : "}";
+    response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store",
+        "content-length": Buffer.byteLength(prefix) + snapshot.length + Buffer.byteLength(suffix) });
+    response.write(prefix);
+    response.write(snapshot);
+    response.end(suffix);
+}
+
 export async function startWorkspaceServer(options: {
     stateDirectory: string;
     stageWorkspaceDirectory?: string;
@@ -398,8 +410,8 @@ export async function startWorkspaceServer(options: {
             const input = await body(request);
             if (request.url === "/plugin/catalog") {
                 const pending = catalogQueue.then(() => publishCatalog(state, input));
-                catalogQueue = pending.catch(() => {});
-                await pending;
+                catalogQueue = pending.then(() => undefined, () => undefined);
+                if (await pending) stageHub.notifySourceChange();
                 send(response, 200, {published: true}); return;
             }
             if (request.url === "/plugin/reading-model") {
@@ -565,7 +577,7 @@ export async function startWorkspaceServer(options: {
             }
             if (request.url === "/plugin/stage/state" || request.url === "/stage/state") {
                 workRecord(input, []);
-                send(response, 200, { instanceId, value: await stageHub.snapshot() });
+                sendStage(response, instanceId, await stageHub.snapshotJson());
                 return;
             }
             if (request.url === "/plugin/stage/graph") {
@@ -608,7 +620,12 @@ export async function startWorkspaceServer(options: {
                 if (!raw.action || typeof raw.action !== "object" || Array.isArray(raw.action)) {
                     throw new WorkspaceError("INVALID_INPUT", "缺少 stage action 对象。");
                 }
-                const value = await stageHub.applyAction(raw.action as StageUserAction, pluginRoute ? "logseq" : "standalone");
+                const action = raw.action as StageUserAction;
+                if (action.type === "set-viewport") {
+                    sendStage(response, instanceId, await stageHub.viewportSnapshotJson(action), true);
+                    return;
+                }
+                const value = await stageHub.applyAction(action, pluginRoute ? "logseq" : "standalone");
                 send(response, 200, { instanceId, value });
                 return;
             }

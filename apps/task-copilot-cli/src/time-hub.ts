@@ -75,6 +75,13 @@ export class TimeHub {
   private checkpoint: TimeEngine | undefined;
   private placementDigests = new Map<string, string>();
   private registryDigest: string | null = null;
+  private readMetadata?: {
+    digest: string | null;
+    calendarName: string;
+    enabled: boolean;
+    focus: CompletedFocusRecord[];
+  };
+  private carried?: { day: string; digest: string | null };
   private recoverPending: (() => Promise<void>) | undefined;
 
   constructor(options: TimeHubOptions) {
@@ -217,46 +224,87 @@ export class TimeHub {
     });
   }
 
-  private async readWeekCalendar(now: number, forceRefresh = false) {
+  // Metadata comes only from a committed registry. Keep the clone private;
+  // returning focus records directly would allow a caller to poison future polls.
+  private metadata() {
+    if (this.readMetadata?.digest !== this.registryDigest) {
+      const reg = this.engine.getRegistry();
+      this.readMetadata = {
+        digest: this.registryDigest, calendarName: reg.footprintCalendarName,
+        enabled: reg.footprintCalendarEnabled, focus: reg.focusHistory,
+      };
+    }
+    return this.readMetadata;
+  }
+
+  private readWeekCalendar(now: number, forceRefresh = false) {
     const today = dateKeyFromMs(now);
-    const reg = this.engine.getRegistry();
+    const { calendarName, enabled } = this.metadata();
     return this.calendar.readHardEvents({
+      dayKey: today,
       startDate: weekKeyFor(today),
       endDate: offsetDate(weekKeyFor(today), 11), // next Mon–Fri, not just this week
-      footprintCalendarName: reg.footprintCalendarName,
-      footprintCalendarEnabled: reg.footprintCalendarEnabled,
+      footprintCalendarName: calendarName,
+      footprintCalendarEnabled: enabled,
       now,
       forceRefresh,
     });
   }
 
+  // Capture a committed configuration in the queue but never let an explicit
+  // refresh or a permission prompt keep unrelated snapshots/writes behind it.
+  private async probeCalendar(now: number, forceRefresh: boolean) {
+    const { probe } = await this.withState(async () => ({ probe: this.readWeekCalendar(now, forceRefresh) }));
+    return probe;
+  }
+
   async calendarStatus(forceRefresh = true): Promise<CalendarDiagnostics> {
-    return this.withState(async () => {
-      const { diagnostics } = await this.readWeekCalendar(Date.now(), forceRefresh);
-      return diagnostics;
-    });
+    return (await this.probeCalendar(Date.now(), forceRefresh)).diagnostics;
   }
 
   async snapshot(now = Date.now(), forceRefreshCalendar = false): Promise<TimeSnapshot> {
-    return this.withState(() => this.readSnapshot(now, forceRefreshCalendar));
+    if (forceRefreshCalendar) await this.probeCalendar(now, true);
+    return this.withState(() => this.readSnapshot(now));
   }
 
-  private async readSnapshot(now: number, forceRefreshCalendar = false): Promise<TimeSnapshot> {
-    // Carry-over runs on a candidate copy. Read-only polls keep their last durable state.
-    const candidate = this.engine.fork();
-    if (candidate.syncCarryover(now)) {
-      this.checkpoint = this.engine;
-      this.engine = candidate;
-      await this.persist();
+  private async readSnapshot(now: number): Promise<TimeSnapshot> {
+    const day = dateKeyFromMs(now);
+    if (this.carried?.day !== day || this.carried.digest !== this.registryDigest) {
+      // Carry-over runs on a candidate copy. Unchanged polls need no undo clone.
+      const candidate = this.engine.fork();
+      if (candidate.syncCarryover(now)) {
+        this.checkpoint = this.engine;
+        this.engine = candidate;
+        await this.persist();
+      }
+      this.carried = { day, digest: this.registryDigest };
     }
-    const { events, diagnostics } = await this.readWeekCalendar(now, forceRefreshCalendar);
+    const { events, diagnostics } = await this.readWeekCalendar(now);
     return this.engine.buildSnapshot(now, events, diagnostics);
   }
 
+  private focusFor(date: string) {
+    return structuredClone(this.metadata().focus.filter(rec => rec.date === date || dateKeyFromMs(rec.endedAt) === date));
+  }
+
+  async snapshotWithHistory(now: number) {
+    return this.withState(async () => ({
+      timeSnapshot: await this.readSnapshot(now),
+      todayFocus: this.focusFor(dateKeyFromMs(now)),
+    }));
+  }
+
   async focusHistoryForDate(date: string): Promise<CompletedFocusRecord[]> {
-    return this.withState(async () => this.engine
-      .getRegistry()
-      .focusHistory.filter((rec) => rec.date === date || dateKeyFromMs(rec.endedAt) === date));
+    return this.withState(async () => this.focusFor(date));
+  }
+
+  onCalendarRefresh(listener: () => void): void {
+    this.calendar.onBackgroundResult = listener;
+  }
+
+  dispose(): void {
+    delete this.calendar.onBackgroundResult;
+    this.calendar.invalidateCache();
   }
 
   async applyAction(action: TimeUserAction, now = Date.now(), scope?: PlacementScope) {
@@ -328,7 +376,7 @@ export class TimeHub {
       } catch {
         throw new WorkspaceError("CALENDAR_WRITE_FAILED", "日历已写入，但没能记下这次安排。请先核对日历，不要重复添加。");
       }
-      return { snapshot: await this.readSnapshot(now, true), shield: created.shield };
+      return { snapshot: await this.readSnapshot(now), shield: created.shield };
     }
 
     const res = this.engine.applyAction(action, now);

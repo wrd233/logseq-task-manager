@@ -1,13 +1,44 @@
 import { hostDocument, type FeaturePanel } from "./panel-host.ts";
 
+/**
+ * Desktop route acknowledgements, visible outlines and editing leases arrive
+ * separately. Watch the live host (not its throttled plugin frame) only while
+ * needed. Once editing is visible, unrelated mutations must not cause IPC.
+ */
+export function waitForHostSignal(doc: Document, ms: number, settled?: Element): Promise<void> {
+  const view = doc.defaultView;
+  if (ms <= 0) return Promise.resolve();
+  if (!view) return new Promise(resolve => setTimeout(resolve, ms));
+  const events = ["focusin", "focusout", "pointerdown", "keydown", "beforeinput", "compositionstart"] as const;
+  return new Promise<void>(resolve => {
+    const wake = () => {
+      view.clearTimeout(timer);
+      observer?.disconnect();
+      view.removeEventListener("hashchange", wake);
+      for (const name of events) doc.removeEventListener(name, wake, true);
+      resolve();
+    };
+    const timer = view.setTimeout(wake, ms);
+    const observer = view.MutationObserver && new view.MutationObserver(() => {
+      if (!settled || !settled.isConnected || doc.activeElement !== settled) wake();
+    });
+    observer?.observe(doc.getElementById("main-content-container") ?? doc.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["blockid", "hidden", "aria-hidden"],
+    });
+    view.addEventListener("hashchange", wake);
+    for (const name of events) doc.addEventListener(name, wake, true);
+  });
+}
+
 /** Generic host UI only; source membership and versions belong to the consumer. */
 export class NativeEditorHost {
   private readonly document = hostDocument();
   private composing = false;
+  private compositionEpoch = 0;
   private disposed = false;
   private control: HTMLButtonElement | null = null;
   private readonly drops = new Set<() => void>();
-  private readonly start = () => { this.composing = true; };
+  private readonly start = () => { this.compositionEpoch++; this.composing = true; };
   private readonly end = () => { this.composing = false; this.onCompositionEnd(); };
   constructor(private readonly onReturn: () => void, private readonly onCompositionEnd: () => void = () => undefined) {
     this.document?.addEventListener("compositionstart",this.start,true);
@@ -69,15 +100,20 @@ export class NativeEditorHost {
   }
   private visible(input: HTMLElement): boolean {
     const view=this.document?.defaultView;
-    return !!view && view.getComputedStyle(input).visibility !== "hidden" && view.getComputedStyle(input).display !== "none";
+    const css = view?.getComputedStyle(input);
+    return !!css && css.visibility !== "hidden" && css.display !== "none";
   }
   private input(uuid: string): HTMLTextAreaElement | undefined {
+    const active = this.document?.activeElement;
+    if (active?.matches("#main-content-container .block-editor textarea") &&
+      active.closest(".ls-block")?.getAttribute("blockid") === uuid) return active as HTMLTextAreaElement;
     return Array.from(this.document?.querySelectorAll<HTMLTextAreaElement>("#main-content-container .block-editor textarea") ?? [])
       .find(node=>node.closest(".ls-block")?.getAttribute("blockid") === uuid);
   }
   private block(uuid: string): HTMLElement | undefined {
-    return Array.from(this.document?.querySelectorAll<HTMLElement>("#main-content-container .ls-block[blockid]") ?? [])
-      .find(node=>node.getAttribute("blockid") === uuid);
+    if (!/^[\w-]+$/u.test(uuid)) return undefined;
+    return this.document?.getElementById("main-content-container")
+      ?.querySelector<HTMLElement>('.ls-block[blockid="' + uuid + '"]') ?? undefined;
   }
   private async frames(): Promise<void> {
     const view=this.document?.defaultView;
@@ -87,7 +123,10 @@ export class NativeEditorHost {
     });
   }
   private async inputReady(uuid: string, valid: () => boolean): Promise<boolean> {
-    for (let attempt=0;attempt<24;attempt++) {
+    const doc = this.document;
+    if (!doc) return false;
+    const until = performance.now() + 480;
+    do {
       if (this.disposed || !valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
       const input=this.input(uuid);
       if (input?.isConnected && this.visible(input)) {
@@ -95,8 +134,8 @@ export class NativeEditorHost {
         if (!valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
         if (this.input(uuid) === input && await this.editing() === uuid && valid() && !this.composing && (this.document?.activeElement === input || this.focusExisting(uuid,valid))) return true;
       }
-      await new Promise<void>(resolve=>setTimeout(resolve,20));
-    }
+      await waitForHostSignal(doc, Math.min(60, until - performance.now()));
+    } while (performance.now() < until);
     return false;
   }
   /** Opt-in consumer port. Observe real native bodies only; ownership/preventDefault remains with materials. */
@@ -163,7 +202,9 @@ export class NativeEditorHost {
           end = Math.max(end, now() + 200);
         }
         if (now() >= end) return focused && current();
-        await new Promise<void>(resolve => view.setTimeout(resolve, 25));
+        // A steady field needs no polling. Re-check the lease at the safety
+        // boundary or on actual teardown, not on every frame of the route.
+        await waitForHostSignal(doc, Math.min(end - now(), focused ? 560 : 50), focused ? field : undefined);
       }
       return false;
     } finally {
@@ -171,9 +212,12 @@ export class NativeEditorHost {
     }
   }
 
-  async open(uuid: string, page: string, valid: () => boolean, verify: () => Promise<boolean>, holdAfterRoute = false): Promise<void> {
+  async open(uuid: string, page: string, isCurrent: () => boolean, verify: () => Promise<boolean>, holdAfterRoute = false): Promise<void> {
+    // A composition may start *and end* while an SDK read is outstanding.
+    const epoch = this.compositionEpoch;
+    const valid = () => !this.disposed && epoch === this.compositionEpoch && isCurrent();
     if (!valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
-    const initial = async () => !this.composing && !await this.editingForWriting(valid, holdAfterRoute);
+    const initial = async () => !this.composing && !await this.editingForWriting(valid, holdAfterRoute) && !this.composing;
     if (!await initial() || !valid()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     // Avoid resetting an already rendered page. SDK routing acknowledgements precede its native DOM.
     const routed = !this.block(uuid);
@@ -188,11 +232,10 @@ export class NativeEditorHost {
         if (!await this.waitForBlock(uuid,valid,initial)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
       }
     }
-    await this.frames();
     this.block(uuid)?.scrollIntoView?.({block:"nearest",inline:"nearest"});
     const available = async () => await initial() || routed && holdAfterRoute && await this.canRestoreRouted(uuid);
     if (!valid() || !await available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
-    if (!valid() || !await verify() || !valid()) throw new Error("NATIVE_SOURCE_EXPIRED");
+    if (!valid() || !await verify() || !valid() || this.composing) throw new Error("NATIVE_SOURCE_EXPIRED");
     if (holdAfterRoute) {
       if (!await this.openRoutedCaret(uuid,valid,verify)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
       return;
@@ -200,16 +243,19 @@ export class NativeEditorHost {
     await logseq.Editor.editBlock(uuid);
     if (!await this.inputReady(uuid,valid)) {
       // A delayed route can cancel the first edit. Retry once only if no native input is active.
-      if (!valid() || !await available() || !await verify() || !valid()) throw new Error("NATIVE_INPUT_UNAVAILABLE");
+      if (!valid() || !await available() || !await verify() || !valid() || this.composing) throw new Error("NATIVE_INPUT_UNAVAILABLE");
       await logseq.Editor.editBlock(uuid);
       if (!await this.inputReady(uuid,valid)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
     }
   }
   private async waitForBlock(uuid: string, valid: () => boolean, available: () => Promise<boolean>): Promise<boolean> {
-    for (let attempt=0; !this.block(uuid) && attempt<60; attempt++) {
+    const doc = this.document;
+    if (!doc) return false;
+    const until = performance.now() + 1500;
+    while (!this.block(uuid) && performance.now() < until) {
       if (!valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
-      if (!await available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
-      await new Promise<void>(resolve=>setTimeout(resolve,25));
+      await waitForHostSignal(doc, Math.min(120, until - performance.now()));
+      if (this.composing || (this.hasEditorField && !await available())) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     }
     return !!this.block(uuid);
   }

@@ -1,4 +1,5 @@
 import type { BlockEntity } from "@logseq/libs/dist/LSPlugin";
+import { waitForHostSignal } from "../../host/native-editor.ts";
 
 export interface FocusAnchor {
   uuid: string;
@@ -81,15 +82,23 @@ export function ensureAnchorStyle(doc: Document): void {
   doc.head.appendChild(style);
 }
 
+const beaconTimers = new WeakMap<HTMLElement, number>();
 function triggerBlockBeacon(doc: Document, blockEl: HTMLElement): void {
   ensureAnchorStyle(doc);
-  blockEl.classList.remove("tc-beacon");
-  void blockEl.offsetWidth;
-  blockEl.classList.add("tc-beacon");
   const win = hostWindow(doc);
-  win.setTimeout(() => {
+  const old = beaconTimers.get(blockEl);
+  if (old !== undefined) {
+    win.clearTimeout(old);
+    // Restart an existing glow without forcing synchronous layout.
+    for (const animation of blockEl.getAnimations?.() ?? []) {
+      if ("animationName" in animation && animation.animationName === "tc-beacon-glow") animation.currentTime = 0;
+    }
+  }
+  blockEl.classList.add("tc-beacon");
+  beaconTimers.set(blockEl, win.setTimeout(() => {
     blockEl.classList.remove("tc-beacon");
-  }, 1550);
+    beaconTimers.delete(blockEl);
+  }, 1550));
 }
 
 type JumpPolicy = {
@@ -164,11 +173,10 @@ export async function navigateBlockInView(
   if (!doc || !anchor.uuid) return missing;
   const wait = options.maxWaitMs ?? 600;
   const step = options.stepMs ?? 25;
-  const tick = () => new Promise<void>(resolve => hostWindow(doc).setTimeout(resolve, step));
-  const deadline = Date.now() + wait;
-  while (!mounted(doc, anchor.uuid) && Date.now() < deadline) {
+  const deadline = performance.now() + wait;
+  while (!mounted(doc, anchor.uuid) && performance.now() < deadline) {
     if (!valid()) return aborted;
-    await tick();
+    await waitForHostSignal(doc, Math.min(step * 3, deadline - performance.now()));
   }
   if (!await verify()) return aborted;
   const block = mounted(doc, anchor.uuid);
@@ -183,13 +191,14 @@ export async function navigateBlockInView(
 
   // On 0.10.15 an anchor route can tear down a correctly focused editor about
   // 200 ms later. Observe the completed transition, not an intermediate frame.
-  let until = Date.now() + (options.routed ? 560 : Math.min(250, wait));
+  let until = performance.now() + (options.routed ? 560 : Math.min(250, wait));
   let observed = false;
   let retried = false;
-  while (!rejected && Date.now() < until) {
+  while (!rejected && performance.now() < until) {
     if (!valid()) return aborted;
     const current = mounted(doc, anchor.uuid);
-    if (current && selectionMatches(doc, current, anchor)) {
+    const settled = current && selectionMatches(doc, current, anchor) ? doc.activeElement : null;
+    if (settled) {
       observed = true;
       if (!options.routed) break;
     } else if (options.routed && observed && !retried && current && doc.activeElement === doc.body) {
@@ -198,9 +207,12 @@ export async function navigateBlockInView(
       retried = true;
       try { await editBlock(anchor); }
       catch { rejected = true; }
-      until = Math.max(until, Date.now() + 200);
+      until = Math.max(until, performance.now() + 200);
     }
-    await tick();
+    // Preserve the full Desktop teardown window, but don't query the whole
+    // outline or force style on every 25 ms tick of an already focused field.
+    const remaining = until - performance.now();
+    await waitForHostSignal(doc, settled ? remaining : Math.min(step, remaining), settled ?? undefined);
   }
   if (!await verify()) return aborted;
   const current = mounted(doc, anchor.uuid);

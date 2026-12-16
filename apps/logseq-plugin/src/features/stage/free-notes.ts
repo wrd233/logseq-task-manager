@@ -1,6 +1,7 @@
 import type { BlockEntity, PageEntity } from "@logseq/libs/dist/LSPlugin";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { hostDocument } from "../../host/panel-host.ts";
+import { waitForHostSignal } from "../../host/native-editor.ts";
 import { findJournalPageByDay, journalDayFromMs } from "../agent-workspace/journal-inbox.ts";
 import type { FocusAnchor, FocusAnchorController } from "./focus-anchor.ts";
 import { restoreMountedCaret } from "./focus-navigation.ts";
@@ -19,12 +20,23 @@ export interface FreeNotesScope {
   routeName: string;
   title: string;
   journalPage?: string;
+  journalUuid?: string;
+}
+
+function nativePage(scope: FreeNotesScope): string | undefined {
+  // Desktop 0.10.15 can create a page implicitly if passed a stale name.
+  // Native UUIDs resolve by identity or fail. Never retry a write by name.
+  const uuid = scope.kind === "journals" ? scope.journalUuid : scope.uuid;
+  if (uuid && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(uuid)) return uuid;
+  return scope.kind === "journals" ? scope.journalPage : scope.routeName;
 }
 
 export interface NoteBlock {
   uuid: string;
   content: string;
   marked?: boolean;
+  pageId?: number;
+  parentId?: number;
 }
 
 export interface FreeNotesPort {
@@ -136,20 +148,28 @@ export class FreeNotesStore {
     uuid: string;
     retry: boolean;
     createdParent?: (uuid: string) => void;
+    verifyPage?: (parent?: NoteBlock) => Promise<void>;
+    isCurrent?: () => boolean;
   }): Promise<NoteBlock> {
     return this.enqueue(async () => {
-      await this.port.checkGraph(scope);
+      const verify = async (beforeWrite: boolean, parent?: NoteBlock) => {
+        // Re-read the immutable page identity after each asynchronous read
+        // or heading creation; never authorise the body from an earlier tree.
+        await Promise.all([this.port.checkGraph(scope), beforeWrite && attempt?.verifyPage?.(parent)]);
+        if (attempt?.isCurrent && !attempt.isCurrent()) throw new Error("已离开原页，随记仍在草稿中");
+      };
+      await verify(false);
       let parent = await this.findParent(scope);
-      await this.port.checkGraph(scope);
+      await verify(true, parent);
       if (!parent) {
         parent = await this.port.createParent(scope);
         attempt?.createdParent?.(parent.uuid);
+        await verify(true, parent);
       }
-      await this.port.checkGraph(scope);
       if (attempt?.retry) {
         // The previous IPC reply may have been lost after Logseq inserted the block.
         const prior = (await this.port.children(parent.uuid)).find((row) => row.uuid === attempt.uuid);
-        await this.port.checkGraph(scope);
+        await verify(true, parent);
         if (prior) {
           const withoutIdentity = prior.content.split("\n").filter(line => line.trim() !== "id:: " + prior.uuid).join("\n");
           if (prior.content !== text && withoutIdentity !== text) throw new Error("原随记已改动，请先核对原文");
@@ -447,6 +467,8 @@ function toNoteBlock(block: BlockEntity): NoteBlock {
   return {
     uuid: block.uuid,
     content: block.content ?? "",
+    pageId: block.page?.id,
+    parentId: block.parent?.id,
     marked:
       props?.[AGENT_MARK_PROPERTY] === true
       || props?.agentReady === true
@@ -468,23 +490,22 @@ async function verifyGraph(scope: FreeNotesScope): Promise<void> {
   }
 }
 
-let cachedTodayJournal: { graphId: string; day: number; name: string } | null = null;
+let cachedTodayJournal: { graphId: string; day: number; name: string; uuid: string } | null = null;
 
 export function clearTodayJournalCache(): void {
   cachedTodayJournal = null;
 }
 
-async function todayJournalName(graphId: string): Promise<string | null> {
+async function todayJournal(graphId: string) {
   const today = journalDayFromMs(Date.now());
   if (cachedTodayJournal && cachedTodayJournal.graphId === graphId && cachedTodayJournal.day === today) {
-    return cachedTodayJournal.name;
+    return cachedTodayJournal;
   }
   const page = await findJournalPageByDay(today);
   const name = page ? (page.originalName ?? page.name) : null;
-  if (name) {
-    cachedTodayJournal = { graphId, day: today, name };
-  }
-  return name;
+  if (!name || !page) return null;
+  cachedTodayJournal = { graphId, day: today, name, uuid: page.uuid };
+  return cachedTodayJournal;
 }
 
 function extractVisibleFirstLine(container: Element): string {
@@ -507,9 +528,7 @@ function extractVisibleFirstLine(container: Element): string {
   return text.split(/\r?\n/u, 1)[0]?.trim() ?? "";
 }
 
-function isFreeNotesDomBlock(block: Element): boolean {
-  const main = block.querySelector(":scope > .block-main-container");
-  if (!main) return false;
+function isFreeNotesRow(main: Element): boolean {
   if (!(main.textContent ?? "").includes(FREE_NOTES_HEADING)) {
     const editor = main.querySelector<HTMLTextAreaElement>(".editor-wrapper textarea");
     return Boolean(editor && editor.value.split(/\r?\n/u, 1)[0]?.trim() === FREE_NOTES_HEADING);
@@ -518,27 +537,27 @@ function isFreeNotesDomBlock(block: Element): boolean {
   return extractVisibleFirstLine(content) === FREE_NOTES_HEADING;
 }
 
-function isRelevantToolsMutation(record: MutationRecord, doc: Document): boolean {
-  const target = record.target as Element | null;
+function isRelevantToolsMutation(record: MutationRecord, mounted: HTMLElement | null): boolean {
+  const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
   if (!target || typeof target.closest !== "function") return false;
   if (!target.closest("#main-content-container")) return false;
   if (target.closest(IGNORED_MUTATION_SELECTOR) || target.closest(".editor-wrapper")) return false;
-  const changedNodes = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
-  if (changedNodes.length > 0) {
-    const ElementCtor = doc.defaultView?.Element;
-    const allIgnored = changedNodes.every((node) => {
-      if (node.nodeType === 1) {
-        const el = node as Element;
-        return el.matches(IGNORED_MUTATION_SELECTOR) || Boolean(el.closest(".editor-wrapper"));
-      }
-      if (ElementCtor && node instanceof ElementCtor) {
-        return node.matches(IGNORED_MUTATION_SELECTOR);
-      }
-      return false;
-    });
-    if (allIgnored) return false;
+  // Ordinary paragraph edits and edits below an existing heading are not a
+  // reason to walk a long journal. Include split text spans and row replacement.
+  const row = target.closest(".block-main-container");
+  if (row && (row.parentElement === mounted || row.textContent?.includes(FREE_NOTES_HEADING))) {
+    if (record.type === "characterData") return true;
+    for (const node of [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)]) {
+      if (node.nodeType !== 1 || !(node as Element).matches(IGNORED_MUTATION_SELECTOR)) return true;
+    }
+    return false;
   }
-  return true;
+  if (record.addedNodes.length > 16) return true;
+  for (const added of Array.from(record.addedNodes)) {
+    if (added.nodeType === 1 && (added as Element).matches(IGNORED_MUTATION_SELECTOR)) continue;
+    if (added.textContent?.includes(FREE_NOTES_HEADING)) return true;
+  }
+  return false;
 }
 
 function requireBlock(block: BlockEntity | null): NoteBlock {
@@ -639,9 +658,9 @@ export class FreeNotesController {
       checkGraph: verifyGraph,
       roots: async (scope) => {
         if (scope.kind === "block") return readDirectChildren(scope.uuid);
-        const pageName = scope.kind === "journals" ? scope.journalPage : scope.routeName;
-        if (!pageName) throw new Error("未找到原页");
-        const tree = await logseq.Editor.getPageBlocksTree(pageName);
+        const page = nativePage(scope);
+        if (!page) throw new Error("未找到原页");
+        const tree = await logseq.Editor.getPageBlocksTree(page);
         if (!tree) throw new Error("暂时读不到原页");
         return tree.map(toNoteBlock);
       },
@@ -653,9 +672,9 @@ export class FreeNotesController {
         if (scope.kind === "block") {
           return requireBlock(await logseq.Editor.insertBlock(scope.uuid, FREE_NOTES_HEADING, { ...quiet, sibling: false }));
         }
-        const pageName = scope.kind === "journals" ? scope.journalPage : scope.routeName;
-        if (!pageName) throw new Error("请先打开今日日记");
-        return requireBlock(await logseq.Editor.appendBlockInPage(pageName, FREE_NOTES_HEADING, quiet));
+        const page = nativePage(scope);
+        if (!page) throw new Error("请先打开今日日记");
+        return requireBlock(await logseq.Editor.appendBlockInPage(page, FREE_NOTES_HEADING, quiet));
       },
       append: async (parentUuid, content, customUUID) => {
         // Desktop accepts focus:false; SDK 0.3 does not list it on insertBlock.
@@ -694,7 +713,7 @@ export class FreeNotesController {
     const nextRoot = container ?? doc.body;
     if (!nextRoot || this.observedRoot === nextRoot) return;
     this.observer.disconnect();
-    this.observer.observe(nextRoot, { childList: true, subtree: true });
+    this.observer.observe(nextRoot, { childList: true, characterData: true, subtree: true });
     this.observedRoot = nextRoot;
   }
 
@@ -726,7 +745,7 @@ export class FreeNotesController {
     const HostObserver = doc.defaultView?.MutationObserver;
     if (HostObserver) {
       this.observer = new HostObserver((entries) => {
-        if (entries.some((record) => isRelevantToolsMutation(record, doc))) {
+        if ((this.tools && !this.tools.isConnected) || entries.some((record) => isRelevantToolsMutation(record, this.toolsBlockEl))) {
           this.queueToolsRefresh();
         }
       });
@@ -745,10 +764,13 @@ export class FreeNotesController {
     this.openBlind();
   };
 
-  private async currentScope(): Promise<FreeNotesScope | null> {
-    const [graph, current] = await Promise.all([logseq.App.getCurrentGraph(), logseq.Editor.getCurrentPage()]);
-    if (!graph) return null;
-    const graphId = graphIdentity(graph);
+  private async currentScope(anchor?: FocusAnchor | null): Promise<FreeNotesScope | null> {
+    const captured = anchor && this.focusAnchor.capturedGraph(anchor);
+    const [graphId, current] = await Promise.all([
+      captured ?? logseq.App.getCurrentGraph().then(graph => graph ? graphIdentity(graph) : null),
+      logseq.Editor.getCurrentPage(),
+    ]);
+    if (!graphId) return null;
     if (current && "name" in current && typeof current.name === "string" && current.uuid) {
       const page = current as PageEntity;
       const routeName = page.originalName ?? page.name;
@@ -766,9 +788,10 @@ export class FreeNotesController {
     }
     const route = this.doc?.defaultView?.location.hash;
     if (!route || route === "#/" || route === "#/journals") {
-      const journalPage = await todayJournalName(graphId);
-      if (!journalPage) return null;
-      return { graphId, kind: "journals", uuid: "today", routeName: "", title: "今日日记", journalPage };
+      const page = await todayJournal(graphId);
+      if (!page) return null;
+      return { graphId, kind: "journals", uuid: "today", routeName: "", title: "今日日记",
+        journalPage: page.name, journalUuid: page.uuid };
     }
     return null;
   }
@@ -788,7 +811,7 @@ export class FreeNotesController {
     const tucked = emptyFocus ? this.tucked : undefined;
     this.forgetTucked();
     this.onBeforeOpenUi?.();
-    const scopePromise = this.currentScope().catch(() => null);
+    const scopePromise = this.currentScope(anchor).catch(() => null);
 
     const strip = doc.createElement("div");
     strip.className = "tc-free-blind";
@@ -918,6 +941,24 @@ export class FreeNotesController {
         const attempt = {
           uuid: draft.uuid, retry: draft.attempted,
           createdParent: (uuid: string) => { generated.add(uuid); },
+          isCurrent: () => this.active && !retired && doc.defaultView?.location.hash === route,
+          verifyPage: async (parent?: NoteBlock) => {
+            // The same route may now refer to a different page. A heading
+            // returned for another container is never a valid destination.
+            if (scope.kind !== "page") return;
+            const live = await logseq.Editor.getCurrentPage();
+            if (live?.uuid !== scope.uuid || (live.originalName ?? live.name) !== scope.routeName) {
+              throw new Error("原页已更换，请先核对随记去向");
+            }
+            if (parent && live.id !== undefined) {
+              const row = parent.pageId === undefined || parent.parentId === undefined
+                ? requireBlock(await logseq.Editor.getBlock(parent.uuid)) : parent;
+              if (row.uuid !== parent.uuid || row.pageId !== live.id || row.parentId !== live.id
+                || row.content.split("\n", 1)[0]?.trim() !== FREE_NOTES_HEADING) {
+                throw new Error("随记标题已变化，请先核对原页");
+              }
+            }
+          },
         };
         draft.attempted = true;
         this.drafts.put(key, draft);
@@ -959,6 +1000,10 @@ export class FreeNotesController {
           && (point.start === undefined || field.selectionStart === point.start);
       };
       const recover = async (valid: () => boolean) => {
+        if (!valid()) return false;
+        // No focus action is needed on the fast path. Always verify the
+        // graph again before touching a displaced or remounted editor.
+        if (atSource()) return true;
         await verifyGraph(scope);
         if (!valid()) return false;
         if (atSource() || restoreMountedCaret(doc, originalEditor, point)) return true;
@@ -966,10 +1011,13 @@ export class FreeNotesController {
       };
       let restored = await recover(canReturn).catch(() => false);
       if (restored && generated.size > 1) {
-        // A fresh parent can mount a frame later. Do not reset an editor the
-        // writer has already touched, even if the caret now differs.
-        await new Promise<void>(resolve => this.hostWindow().setTimeout(resolve, 70));
-        if (canReturn() && !atSource()) restored = await recover(canReturn).catch(() => false);
+        // The heading and child can each take focus on different paints.
+        // Wake on displacement but retain the whole observation window.
+        const until = performance.now() + 70;
+        while (canReturn() && restored && performance.now() < until) {
+          await waitForHostSignal(doc, until - performance.now(), doc.activeElement ?? undefined);
+          if (canReturn() && !atSource()) restored = await recover(canReturn).catch(() => false);
+        }
       }
       if (!restored && canReturn()) this.offerReturn(recover);
     };
@@ -1033,6 +1081,7 @@ export class FreeNotesController {
 
   private queueToolsRefresh(): void {
     if (!this.active) return;
+    this.refreshSeq++;
     if (this.refreshTimer !== undefined) {
       this.hostWindow().clearTimeout(this.refreshTimer);
     }
@@ -1103,13 +1152,17 @@ export class FreeNotesController {
   }
 
   private findFreeNotesDomTarget(): { block: HTMLElement; row: Element; uuid: string } | null {
-    const blocks = this.doc?.querySelectorAll<HTMLElement>("#main-content-container .ls-block[blockid]");
-    if (!blocks) return null;
-    for (const block of Array.from(blocks)) {
-      if (!isFreeNotesDomBlock(block)) continue;
+    const main = this.doc?.getElementById("main-content-container");
+    if (!main) return null;
+    const editors = new Set(Array.from(main.querySelectorAll(".editor-wrapper textarea"),
+      editor => editor.closest(".block-main-container")));
+    for (const row of Array.from(main.getElementsByClassName("block-main-container"))) {
+      if (!editors.has(row) && !row.textContent?.includes(FREE_NOTES_HEADING)) continue;
+      if (!isFreeNotesRow(row)) continue;
+      const block = row.parentElement;
+      if (!block?.matches(".ls-block[blockid]")) continue;
       const uuid = block.getAttribute("blockid");
-      const row = block.querySelector(":scope > .block-main-container");
-      if (uuid && row) return { block, row, uuid };
+      if (uuid) return { block, row, uuid };
     }
     return null;
   }
@@ -1136,7 +1189,8 @@ export class FreeNotesController {
     if (!this.active || seq !== this.refreshSeq || route !== doc.defaultView?.location.hash || !target.row.isConnected) {
       return;
     }
-    if (rawBlock && (rawBlock.content ?? "").split("\n", 1)[0]?.trim() !== FREE_NOTES_HEADING) {
+    if (!rawBlock || rawBlock.uuid !== target.uuid || (rawBlock.content ?? "").split("\n", 1)[0]?.trim() !== FREE_NOTES_HEADING
+      || !isFreeNotesRow(target.row) || target.block.getAttribute("blockid") !== target.uuid) {
       this.unmountTools();
       return;
     }

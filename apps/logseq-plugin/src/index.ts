@@ -1,4 +1,5 @@
 import { installCatalogPublisher } from './features/agent-workspace/catalog-publisher.ts';
+import { catalogDirectoryCandidate } from './features/agent-workspace/catalog-directories.ts';
 import { WorkCatalogView } from './features/agent-workspace/catalog-view.ts';
 import { ensureDshWork } from "./features/agent-workspace/dsh-work.ts";
 import { dshFormalTarget, setDshObjectEntry } from "./features/task-center/controller.ts";
@@ -210,7 +211,11 @@ async function main(): Promise<void> {
     },
     submit:async (input,binding,origin)=>{requireStageScope(binding.scope);return origin?stages.trustedSubmit(input,origin):stageApi.submit(input);},
   }});
-  const catalog = installCatalogPublisher(async () => await pluginRuntime.configured() ? (await (await pluginRuntime.client()).listObjectAnchorIndex()).objects : [], async scope => (await workspace.api.resolve(scope))?.directory);
+  const catalog = installCatalogPublisher(
+    async () => await pluginRuntime.configured() ? (await (await pluginRuntime.client()).listObjectAnchorIndex()).objects : [],
+    async scope => (await workspace.api.resolve(scope))?.directory,
+    { directoryCandidate: catalogDirectoryCandidate(workspace.service.registry) },
+  );
   catalogRef = catalog;
   removeCatalog = catalog.dispose;
   interface PreFocusScene {
@@ -225,13 +230,15 @@ async function main(): Promise<void> {
       | null;
     navigatedByFocus: boolean;
   }
+  let stageGraphEpoch = 0;
   let preFocusScene: PreFocusScene | null = null;
   let pendingEnterFocus: Promise<void> | null = null;
   let enteredFocusSessionId: string | null = null;
   let pendingRestore: Promise<boolean> | null = null;
   const readStageGraphId = async (): Promise<string | null> => {
+    const epoch = stageGraphEpoch;
     const graph = await logseq.App.getCurrentGraph().catch(() => null);
-    return graph ? graphIdentity(graph) : null;
+    return epoch === stageGraphEpoch && graph ? graphIdentity(graph) : null;
   };
   const stageIsComposing = () => Boolean(focusAnchor?.isComposing || flowMode?.isComposing);
   const isStageGraph = async (graphId: string) => !disposed && !stageIsComposing() && await readStageGraphId() === graphId;
@@ -258,7 +265,9 @@ async function main(): Promise<void> {
 
   const applyZenDistractionHide = async (enabled: boolean) => {
     if (enabled) {
+      const epoch = stageGraphEpoch;
       if (panels.active) await panels.closeActive().catch(() => undefined);
+      if (epoch !== stageGraphEpoch || disposed) return;
       try { logseq.App.setLeftSidebarVisible(false); } catch { /* ignore */ }
       try { logseq.App.setRightSidebarVisible(false); } catch { /* ignore */ }
       return;
@@ -272,10 +281,11 @@ async function main(): Promise<void> {
   const enterFocusMode = (session: { id: string }, isFresh = () => true): Promise<void> => {
     if (enteredFocusSessionId === session.id && pendingEnterFocus) return pendingEnterFocus;
     enteredFocusSessionId = session.id;
+    const epoch = stageGraphEpoch;
     const task = (async () => {
       if (pendingRestore) await pendingRestore.catch(() => false);
       const graphId = await readStageGraphId();
-      if (!graphId || !await isStageGraph(graphId) || !isFresh() || enteredFocusSessionId !== session.id) return;
+      if (!graphId || !await isStageGraph(graphId) || epoch !== stageGraphEpoch || !isFresh() || enteredFocusSessionId !== session.id) return;
       if (!preFocusScene || preFocusScene.graphId !== graphId) {
         const doc = hostDocument();
         const leftSidebarOpen =
@@ -284,7 +294,7 @@ async function main(): Promise<void> {
         const rightSidebarOpen = isHostSidebarVisible(".cp__right-sidebar");
         const workbenchPanel = panels.active;
         const page = await captureCurrentPage();
-        if (!await isStageGraph(graphId) || !isFresh() || enteredFocusSessionId !== session.id) return;
+        if (!await isStageGraph(graphId) || epoch !== stageGraphEpoch || !isFresh() || enteredFocusSessionId !== session.id) return;
         preFocusScene = {
           graphId,
           leftSidebarOpen,
@@ -302,8 +312,10 @@ async function main(): Promise<void> {
 
   const restorePreFocusScene = (): Promise<boolean> => {
     if (pendingRestore) return pendingRestore;
+    const epoch = stageGraphEpoch;
     const task = (async () => {
       if (pendingEnterFocus) await pendingEnterFocus.catch(() => undefined);
+      if (stageGraphEpoch !== epoch) return false;
       pendingEnterFocus = null;
       enteredFocusSessionId = null;
       const scene = preFocusScene;
@@ -323,7 +335,7 @@ async function main(): Promise<void> {
           };
           if (!await waitForStageHost(scene.graphId, routeMatches)) return false;
         }
-        if (!await isStageGraph(scene.graphId)) return false;
+        if (epoch !== stageGraphEpoch || !await isStageGraph(scene.graphId)) return false;
         logseq.App.setLeftSidebarVisible(scene.leftSidebarOpen);
         logseq.App.setRightSidebarVisible(scene.rightSidebarOpen);
         if (scene.workbenchPanel && !globalStage?.isOpen) {
@@ -350,9 +362,10 @@ async function main(): Promise<void> {
 
   async function waitForStageHost(graphId: string, matches: () => boolean | Promise<boolean>): Promise<boolean> {
     const deadline = performance.now() + 620;
+    const epoch = stageGraphEpoch;
     do {
-      if (!await isStageGraph(graphId)) return false;
-      if (await matches()) return await isStageGraph(graphId);
+      if (epoch !== stageGraphEpoch || !await isStageGraph(graphId)) return false;
+      if (await matches()) return epoch === stageGraphEpoch && await isStageGraph(graphId);
       await new Promise(resolve => window.setTimeout(resolve, 32));
     } while (performance.now() < deadline);
     return false;
@@ -418,7 +431,7 @@ async function main(): Promise<void> {
   focusCapsule = new QuietFocusCapsule({
     fetchSnapshot: async () => {
       try {
-        return await agentWorkspace!.local.stageState();
+        return await globalStage!.fetchForCapsule();
       } catch {
         return null;
       }
@@ -528,6 +541,16 @@ async function main(): Promise<void> {
     openTargetInLogseq: openStageTargetInLogseq,
     openJournal: openJournalFromStage,
     readGraphId: readStageGraphId,
+    onGraphChange: invalidate => logseq.App.onCurrentGraphChanged(() => {
+      stageGraphEpoch++;
+      invalidate();
+      focusCapsule?.resetForGraphChange();
+      preFocusScene = null;
+      pendingEnterFocus = null;
+      enteredFocusSessionId = null;
+      pendingRestore = null;
+      focusNavigation = null;
+    }),
     discussInDsh: async (summary) => {
       try {
         const res = await agentWorkspace!.local.stageOpenDsh();

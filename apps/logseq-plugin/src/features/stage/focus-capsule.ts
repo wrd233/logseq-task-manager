@@ -451,6 +451,9 @@ export class QuietFocusCapsule {
   private pollWin: Window | null = null;
   private pollDoc: Document | null = null;
   private pollStarted = false;
+  private pendingPoll: Promise<void> | null = null;
+  private revision = 0;
+  private graphEpoch = 0;
   private currentPollDelayMs = 0;
   private lastNotifiedRunning = false;
   private disposed = false;
@@ -554,14 +557,47 @@ export class QuietFocusCapsule {
     if (this.disposed) return;
     const doc = this.pollDoc ?? targetDocument();
     if (doc?.visibilityState === "hidden") return;
-    try {
-      const snap = await this.port.fetchSnapshot();
-      if (snap && !this.disposed) {
-        this.syncFromSnapshot(snap);
-      }
-    } catch {
-      // Companion offline -> fail open quietly without disturbing Logseq writing.
-    }
+    if (this.pendingPoll) return this.pendingPoll;
+    const revision = this.revision;
+    const pending = this.readPoll(revision);
+    this.pendingPoll = pending;
+    try { await pending; }
+    finally { if (this.pendingPoll === pending) this.pendingPoll = null; }
+  }
+
+  private async readPoll(revision: number): Promise<void> {
+    // Visibility and timer notifications share this read. It is no longer
+    // authoritative if a confirmed action or live update arrived meanwhile.
+    let snapshot;
+    try { snapshot = await this.port.fetchSnapshot(); }
+    catch { return; } // Offline: keep the last confirmed view, never fabricate a change.
+    if (snapshot && !this.disposed && this.revision === revision) this.syncFromSnapshot(snapshot);
+  }
+
+  /** A graph switch is not a finish action: never restore the old editor. */
+  resetForGraphChange(): void {
+    if (this.disposed) return;
+    this.graphEpoch++;
+    this.revision++;
+    this.pendingPoll = null;
+    this.snapshot = null;
+    this.session = null;
+    this.exit = null;
+    this.clearSessionUi();
+    this.render();
+    if (this.pollStarted) void this.pollNow().finally(() => this.scheduleNextPoll());
+  }
+
+  private clearSessionUi(): void {
+    this.slip = null;
+    this.peekId = null;
+    this.anchor = null;
+    this.stopSource = null;
+    this.drafts.clear();
+    this.suggestion = null;
+    this.stopInput = "";
+    this.retryWork = false;
+    this.lastAttempt = null;
   }
 
   syncFromSnapshot(snapshot: StageSnapshot): void {
@@ -577,32 +613,21 @@ export class QuietFocusCapsule {
     const next = snapshot.time?.activeFocus ?? null;
     const enteredNew = Boolean(next && (!prev || prev.id !== next.id));
 
+    this.revision++;
     this.snapshot = snapshot;
     this.session = next;
     if (this.pollStarted && this.desiredPollIntervalMs() !== this.currentPollDelayMs) {
       this.scheduleNextPoll();
     }
-    if (enteredNew || !next) {
-      this.slip = null;
-      this.peekId = null;
-      this.anchor = null;
-      this.stopSource = null;
-      this.drafts.clear();
-      this.suggestion = null;
-      this.stopInput = "";
-      this.retryWork = false;
-      this.lastAttempt = null;
-      if (enteredNew) {
-        this.zenEnabled = true;
-        this.exit = null;
-      }
+    if (enteredNew || !next) this.clearSessionUi();
+    if (enteredNew) {
+      this.zenEnabled = true;
+      this.exit = null;
     }
 
     const doc = targetDocument();
-    const editingStop =
-      this.slip === "pause"
-      && Boolean(this.el?.querySelector('textarea[name="stopNote"]'))
-      && this.el?.querySelector('textarea[name="stopNote"]') === doc?.activeElement;
+    const editingStop = this.slip === "pause" && doc?.activeElement?.matches('textarea[name="stopNote"]')
+      && this.el?.contains(doc.activeElement);
     if (!editingStop) {
       this.render();
     }
@@ -627,14 +652,16 @@ export class QuietFocusCapsule {
         if (this.port.isComposing?.()) {
           this.retryWork = true;
         } else {
-          void enterPromise.then(() => this.navigateWork(next, navKey));
+          const epoch = this.graphEpoch;
+          void enterPromise.then(() => epoch === this.graphEpoch ? this.navigateWork(next, navKey) : undefined);
         }
       }
     }
   }
 
   private async navigateWork(session: ActiveFocusSession, navKey?: string): Promise<void> {
-    const sameRequest = () => !this.disposed && this.session?.id === session.id
+    const epoch = this.graphEpoch;
+    const sameRequest = () => !this.disposed && this.graphEpoch === epoch && this.session?.id === session.id
       && this.session.status === "running" && (!navKey || navKey === this.lastAttempt);
     if (!sameRequest()) return;
     const ok = !this.port.isComposing?.() && await this.port.onNavigateWork(session).catch(() => false) !== false;
@@ -647,14 +674,15 @@ export class QuietFocusCapsule {
   }
 
   private async dispatchTime(action: TimeUserAction): Promise<boolean> {
+    const epoch = this.graphEpoch;
     try {
       const next = await this.port.dispatch({ type: "time", action });
-      if (next && !this.disposed) {
+      if (next && !this.disposed && this.graphEpoch === epoch) {
         this.syncFromSnapshot(next);
         return true;
       }
     } catch { /* Keep the current state and any editable text in place. */ }
-    if (!this.disposed && action.type !== "ack-focus-navigation") {
+    if (!this.disposed && this.graphEpoch === epoch && action.type !== "ack-focus-navigation") {
       this.port.notify("未能确认计时变化，稍后再试", "warning");
     }
     return false;
@@ -732,13 +760,12 @@ export class QuietFocusCapsule {
       this.renderKey = "";
       return;
     }
-    this.ensureStyle(doc);
-    this.syncZenClass(doc);
-
-    const pendingSweepIds =
-      this.slip === "breathe"
-        ? (this.snapshot?.inbox.filter((item) => item.pocket === "sweep" && !item.cooled).map((item) => item.id) ?? [])
-        : [];
+    // Only the requested item, or the existence of one item, is visible.
+    // A change to some off-screen capture mustn't replace the focused button.
+    const peek = this.slip === "breathe" && this.peekId
+      ? this.snapshot?.inbox.find(row => row.id === this.peekId && row.pocket === "sweep" && !row.cooled)
+      : undefined;
+    const canPeek = !peek && this.slip === "breathe" && this.snapshot?.inbox.some(row => row.pocket === "sweep" && !row.cooled);
     const paragraphOn = this.port.isParagraphFocusEnabled
       ? this.port.isParagraphFocusEnabled()
       : this.localParagraphFocus;
@@ -747,17 +774,24 @@ export class QuietFocusCapsule {
       this.session.id,
       this.session.status,
       this.session.title,
+      this.session.slotId,
+      this.session.roleLabel,
+      this.session.lastBlockUuid,
+      !!(this.session.workRef || this.session.projectWorkKey),
       this.session.stopNote ?? "",
       this.slip,
       this.peekId,
       this.retryWork,
       this.stopSource?.key, this.suggestion?.text,
       elapsedBucket,
-      pendingSweepIds,
+      canPeek, peek?.text,
       paragraphOn,
       this.zenEnabled,
     ]);
-    if (nextKey === this.renderKey && this.el) return;
+    if (nextKey === this.renderKey && this.el?.isConnected) return;
+    this.ensureStyle(doc);
+    this.syncZenClass(doc);
+    if (this.el && !this.el.isConnected) this.el = null;
     this.renderKey = nextKey;
 
     if (!this.el) {
@@ -862,6 +896,7 @@ export class QuietFocusCapsule {
     const slip = this.el?.querySelector<HTMLElement>(".tcs-lsq-focus-slip");
     const trigger = this.el?.querySelector<HTMLElement>(this.slip === "pause" ? "[data-fc-pause]" : "[data-fc-breathe]");
     if (!win || !slip || !trigger) return;
+    let previousPosition = "";
     const position = () => {
       const viewport = win.innerWidth;
       const reserved = doc.body.classList.contains("tc-sidebar-docked")
@@ -874,9 +909,14 @@ export class QuietFocusCapsule {
       const button = trigger.getBoundingClientRect();
       const center = button.width ? button.left + button.width / 2 : (left + right) / 2;
       const x = Math.max(left + 12, Math.min(right - 12 - width, center - width / 2));
+      const rightInset = Math.round(viewport - x - width);
+      const top = Math.max(52, Math.round(button.bottom) + 8);
+      const positionKey = [width, rightInset, top].join("/");
+      if (positionKey === previousPosition) return;
+      previousPosition = positionKey;
       Object.assign(slip.style, {
-        width: width + "px", right: Math.round(viewport - x - width) + "px",
-        left: "auto", bottom: "auto", top: Math.max(52, Math.round(button.bottom) + 8) + "px",
+        width: width + "px", right: rightInset + "px",
+        left: "auto", bottom: "auto", top: top + "px",
       });
     };
     position();
@@ -999,7 +1039,8 @@ export class QuietFocusCapsule {
 
   private onClick = (event: MouseEvent): void => {
     const btn = (event.target as Element | null)?.closest("button");
-    if (!btn || !this.session || this.saving || this.port.isComposing?.()) return;
+    if (!btn || !this.el?.contains(btn) || !this.session || this.saving || this.port.isComposing?.()) return;
+    const epoch = this.graphEpoch;
 
     if (btn.hasAttribute("data-fc-paragraph")) {
       const enabled = this.port.onToggleParagraphFocus
@@ -1037,7 +1078,7 @@ export class QuietFocusCapsule {
       void this.port
         .dispatch({ type: "sweep-complete", inboxId, disposition: "done" })
         .then((next) => {
-          if (this.disposed) return;
+          if (this.disposed || epoch !== this.graphEpoch) return;
           if (!next || next.inbox.some(row => row.id === inboxId && !row.cooled)) {
             this.port.notify("未能确认划掉，请稍后再试", "warning");
             return;
@@ -1047,7 +1088,7 @@ export class QuietFocusCapsule {
           this.render();
           this.port.notify("已从清单划掉，日记原文保留", "success");
         })
-        .catch(() => this.port.notify("还没划掉，请稍后再试", "warning"))
+        .catch(() => { if (!this.disposed && epoch === this.graphEpoch) this.port.notify("还没划掉，请稍后再试", "warning"); })
         .finally(() => { this.saving = false; });
       return;
     }
@@ -1063,7 +1104,7 @@ export class QuietFocusCapsule {
       this.port.onShowChrome?.();
       const owner = this.session.id;
       void this.captureCurrentAnchor().then((anchor) => {
-        if (this.disposed || this.session?.id !== owner || this.port.isComposing?.()) return;
+        if (this.disposed || epoch !== this.graphEpoch || this.session?.id !== owner || this.port.isComposing?.()) return;
         this.anchor = anchor;
         this.slip = "breathe";
         this.render();
@@ -1081,7 +1122,7 @@ export class QuietFocusCapsule {
       const route = pageOf(doc);
       const readGraph = this.port.readGraphId;
       void Promise.all([this.captureCurrentAnchor(), readGraph?.().catch(() => null)]).then(([anchor, graph]) => {
-        if (this.disposed || this.session?.id !== owner || this.port.isComposing?.() || pageOf(doc) !== route) return;
+        if (this.disposed || epoch !== this.graphEpoch || this.session?.id !== owner || this.port.isComposing?.() || pageOf(doc) !== route) return;
         if (readGraph && !graph) {
           this.port.notify("暂时无法确认当前图谱", "warning");
           return;

@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { WorkspaceError } from "@task-copilot/contracts";
 import {
   COOLED_INBOX_DAYS,
@@ -42,6 +43,7 @@ import {
   watchIcloudInbox,
   writeStageInboxState,
   type IcloudInboxFsOps,
+  type VoiceFileCache,
   type StageInboxCalibrationRecord,
   type StageInboxCarryoverRecord,
   type StageInboxStateFile,
@@ -54,13 +56,15 @@ import {
   readJournalSignals,
   readPendingJournalCaptures,
   refineInboxItemsWithFastModel,
-  writeJournalSignals,
+  JournalSignalWriter,
   writePendingJournalCaptures,
   type JournalInboxSignalRecord,
   type JournalSignalsFile,
   type PendingJournalCapture,
 } from "./stage-inbox-store.ts";
-import { readCatalog } from "./work-catalog.ts";
+import { StageCatalogReader } from "./work-catalog.ts";
+import { StageProjection } from "./stage-projection.ts";
+import { readInOrder } from "./stage-source-reads.ts";
 import { atomicJson } from "./workspace-files.ts";
 import { TimeHub, type TimeHubOptions } from "./time-hub.ts";
 import {
@@ -80,6 +84,12 @@ export interface StageHubOptions {
   appleCalendar?: TimeHubOptions["appleCalendar"];
   activateLogseq?: TimeHubOptions["activateLogseq"];
   fetchImpl?: typeof fetch;
+}
+
+type ViewportAction = Extract<StageUserAction, { type: "set-viewport" }>;
+interface DiskInbox {
+  personal: Awaited<ReturnType<typeof readPersonalInboxReadOnly>>;
+  icloud: Awaited<ReturnType<typeof scanIcloudInbox>>;
 }
 
 interface Waiter {
@@ -165,22 +175,23 @@ async function readPersonalInboxReadOnly(
   }
   const items: StageInboxRawItem[] = [];
   let cooledCount = 0;
-  for (const name of entries) {
-    if (!name.endsWith(".json") || name.startsWith(".")) continue;
+  const names = entries.filter(name => name.endsWith(".json") && !name.startsWith("."));
+  let failures = 0;
+  const rows = await readInOrder(names, async (name): Promise<StageInboxRawItem | undefined> => {
     try {
       const parsed = JSON.parse(await readFile(join(directory, name), "utf8")) as { item?: Record<string, unknown> };
       const item = parsed?.item;
-      if (!item || typeof item.id !== "string") continue;
-      if (consumedIds.has(item.id)) continue;
+      if (!item || typeof item.id !== "string") return;
+      if (consumedIds.has(item.id)) return;
       const status = typeof item.status === "string" ? item.status : "open";
-      if (status === "archived" || status === "resolved") continue;
+      if (status === "archived" || status === "resolved") return;
       const content =
         typeof item.editedContent === "string" && item.editedContent.trim()
           ? item.editedContent
           : typeof item.originalContent === "string"
             ? item.originalContent
             : "";
-      if (!content.trim()) continue;
+      if (!content.trim()) return;
       const createdAt = typeof item.createdAt === "string" ? Date.parse(item.createdAt) : now;
       const updatedAt = typeof item.updatedAt === "string" ? Date.parse(item.updatedAt) : createdAt;
       const effectiveCreated = Number.isFinite(createdAt) ? createdAt : now;
@@ -188,7 +199,7 @@ async function readPersonalInboxReadOnly(
       const srcObj = item.source && typeof item.source === "object" ? (item.source as { type?: unknown }) : null;
       const srcType = typeof srcObj?.type === "string" ? srcObj.type : "manual";
       if (recencyDays(effectiveUpdated, now) >= COOLED_INBOX_DAYS) cooledCount++;
-      items.push({
+      return {
         id: item.id,
         text: content.replace(/\s+/gu, " ").trim().slice(0, 400),
         status,
@@ -196,18 +207,22 @@ async function readPersonalInboxReadOnly(
         updatedAt: effectiveUpdated,
         sourceType: srcType,
         sourceLabel: SOURCE_LABELS[srcType] ?? "Inbox",
-      });
+      };
     } catch {
-      // Fail-open on any partially written or unreadable record.
+      failures++;
+      return;
     }
-  }
+  });
+  for (const row of rows) if (row) items.push(row);
+
   items.sort((a, b) => b.updatedAt - a.updatedAt);
   return {
     items,
     diagnostic: {
       source: "personal-inbox",
       directory,
-      status: "ok",
+      status: failures ? "error" : "ok",
+      ...(failures ? { message: `有 ${failures} 条本地收件暂时无法读取，其他条目仍可用。` } : {}),
       itemCount: items.length,
       cooledCount,
       checkedAt: now,
@@ -229,6 +244,8 @@ export class StageHub {
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly timeHub: TimeHub;
   private readonly engine = new StageEngine();
+  private readonly catalog: StageCatalogReader;
+  private readonly projection = new StageProjection();
   private readonly sseClients = new Set<ServerResponse>();
   private readonly waiters = new Set<Waiter>();
   private inboxRecovery: Promise<void> | undefined;
@@ -245,6 +262,7 @@ export class StageHub {
   private calibrationLog: StageInboxCalibrationRecord[] = [];
   private sweepWindowTime = DEFAULT_SWEEP_WINDOW_TIME;
   private journalSignals: JournalSignalsFile | null = null;
+  private readonly journalWriter: JournalSignalWriter;
   private todayJournalByGraph = new Map<string, { date: string; blocks: JournalTraceSource[] }>();
   private reflectionIdeas: GrowingIdea[] = [];
   private ackedEveningNoteIds = new Set<string>();
@@ -262,23 +280,15 @@ export class StageHub {
   private reportedGraph = false;
   private resolvedWorkspace: StageWorkspaceInfo | undefined;
   private appUrl: string | undefined;
+  private voiceFiles: VoiceFileCache = new Map();
   private inboxDiskGeneration = 0;
-  private inboxDiskCache: {
-    at: number;
-    generation: number;
-    personal: Awaited<ReturnType<typeof readPersonalInboxReadOnly>>;
-    icloud: Awaited<ReturnType<typeof scanIcloudInbox>>;
-  } | null = null;
-  private inboxDiskInFlight: {
-    generation: number;
-    promise: Promise<{
-      personal: Awaited<ReturnType<typeof readPersonalInboxReadOnly>>;
-      icloud: Awaited<ReturnType<typeof scanIcloudInbox>>;
-    }>;
-  } | null = null;
+  private inboxDiskCache: (DiskInbox & { at: number; generation: number }) | null = null;
+  private inboxDiskInFlight: { generation: number; promise: Promise<DiskInbox> } | null = null;
 
   constructor(options: StageHubOptions) {
     this.stateDirectory = resolve(options.stateDirectory);
+    this.catalog = new StageCatalogReader(this.stateDirectory);
+    this.journalWriter = new JournalSignalWriter(this.stateDirectory);
     this.registryPath = join(this.stateDirectory, "stage-areas.json");
     this.inboxStatePath = join(this.stateDirectory, "stage-inbox-state.json");
     this.reflectionStatePath = join(this.stateDirectory, "stage-reflection.json");
@@ -297,6 +307,7 @@ export class StageHub {
         ...(options.activateLogseq ? { activateLogseq: options.activateLogseq } : {}),
       });
     this.timeHub.beforeFirstRead(() => this.restoreTransfers());
+    this.timeHub.onCalendarRefresh(() => this.notifySourceChange());
   }
 
   private restoreTransfers(): Promise<void> {
@@ -316,8 +327,23 @@ export class StageHub {
 
   private invalidateInboxDiskCache(): void {
     this.inboxDiskGeneration++;
+    this.voiceFiles = new Map();
     this.inboxDiskCache = null;
     this.inboxDiskInFlight = null;
+  }
+
+  // Called after a durable publish, never when a request is merely received.
+  // No full unsolicited snapshot for an idle hub with no observers.
+  notifySourceChange(): void {
+    this.engine.touchVersion();
+    if (this.sseClients.size || this.waiters.size) {
+      void this.broadcast().catch((error: unknown) => {
+        // A failed projection cannot be served as a successful update. Pollers
+        // still receive the authoritative error on their next request.
+        const reason = error instanceof WorkspaceError ? error.code : "STAGE_DATA_UNREADABLE";
+        process.emitWarning("暂时不能推送工作台更新，请刷新后核对。", { code: reason });
+      });
+    }
   }
 
   async notifyExternalChange(): Promise<StageSnapshot> {
@@ -492,8 +518,7 @@ export class StageHub {
     if (this.shouldWatchIcloud && !this.icloudWatcher) {
       this.icloudWatcher = watchIcloudInbox(this.icloudInboxDirectory, () => {
         this.invalidateInboxDiskCache();
-        this.engine.touchVersion();
-        void this.broadcast();
+        this.notifySourceChange();
       });
     }
   }
@@ -584,10 +609,8 @@ export class StageHub {
     return pending;
   }
 
-  private persistJournalSignals(): Promise<void> {
-    if (!this.journalSignals) return Promise.resolve();
-    const copy = structuredClone(this.journalSignals);
-    const pending = this.writeQueue.then(() => writeJournalSignals(this.stateDirectory, copy));
+  private persistJournalSignals(signals: JournalSignalsFile): Promise<void> {
+    const pending = this.writeQueue.then(() => this.journalWriter.write(signals));
     this.writeQueue = pending.catch(() => undefined);
     return pending;
   }
@@ -709,7 +732,7 @@ export class StageHub {
     return out;
   }
 
-  private async readDiskInboxSources(now: number, forceRefresh: boolean) {
+  private async readDiskInboxSources(now: number, forceRefresh: boolean): Promise<DiskInbox> {
     if (forceRefresh) {
       this.invalidateInboxDiskCache();
     } else if (
@@ -728,15 +751,15 @@ export class StageHub {
       readPersonalInboxReadOnly(this.inboxDirectory, this.consumedInboxIds, now),
       scanIcloudInbox({
         directory: this.icloudInboxDirectory,
+        files: this.voiceFiles,
         archivedIds: this.consumedInboxIds,
         archivedSignatures: this.archivedInboxSignatures,
         now,
         ...(this.icloudFsOps ? { fsOps: this.icloudFsOps } : {}),
       }),
     ]).then(([personal, icloud]) => {
-      if (this.inboxDiskGeneration === generation) {
-        this.inboxDiskCache = { at: now, generation, personal, icloud };
-      }
+      if (this.inboxDiskGeneration !== generation) return this.readDiskInboxSources(Date.now(), false);
+      this.inboxDiskCache = { at: now, generation, personal, icloud };
       return { personal, icloud };
     }).finally(() => {
       if (this.inboxDiskInFlight?.promise === promise) {
@@ -750,7 +773,7 @@ export class StageHub {
   private async loadSources(now = Date.now(), forceRefresh = false) {
     await this.ensureLoaded();
     const [catalog, { personal, icloud }] = await Promise.all([
-      readCatalog(this.stateDirectory),
+      this.catalog.read(),
       this.readDiskInboxSources(now, forceRefresh),
     ]);
     for (const [id, sig] of icloud.signatureById) {
@@ -805,12 +828,38 @@ export class StageHub {
   }
 
   async snapshot(): Promise<StageSnapshot> {
+    // Direct consumers (MCP and actions) get their own objects; HTTP pollers
+    // can take the immutable JSON path without cloning an entire graph.
+    return structuredClone(await this.composeSnapshot());
+  }
+
+  async snapshotJson(): Promise<Buffer> {
+    return this.projection.encode(await this.composeSnapshot());
+  }
+
+  private async updateViewport(action: ViewportAction, now: number): Promise<void> {
+    await this.ensureLoaded();
+    const before = this.engine.getVersion();
+    this.engine.setViewport(action.viewport, action.source, now);
+    this.projection.viewportChanged(before, this.engine.getVersion());
+  }
+
+  // This is the sole non-durable Stage action fast path. Mutating actions
+  // still resolve through applyAction and its commit/receipt machinery.
+  async viewportSnapshotJson(action: ViewportAction): Promise<Buffer> {
+    await this.updateViewport(action, Date.now());
+    if (this.sseClients.size || this.waiters.size) {
+      return Buffer.from(JSON.stringify(await this.broadcast()));
+    }
+    return this.snapshotJson();
+  }
+
+  private async composeSnapshot(): Promise<StageSnapshot> {
     const now = Date.now();
     const today = dateKeyFromMs(now);
-    const [{ catalog, inbox, inboxDiagnostics, graph }, timeSnapshot, todayFocus] = await Promise.all([
+    const [{ catalog, inbox, inboxDiagnostics, graph }, { timeSnapshot, todayFocus }] = await Promise.all([
       this.loadSources(now),
-      this.timeHub.snapshot(now),
-      this.timeHub.focusHistoryForDate(today),
+      this.timeHub.snapshotWithHistory(now),
     ]);
     const cutoff = now - FLOW_LEDGER_RETENTION_MS;
     const recentLedger = this.flowLedger.filter((entry) => entry.at >= cutoff).slice(0, 50).map(entry => {
@@ -846,7 +895,8 @@ export class StageHub {
       pendingNoteIds,
       ...(acknowledgedNoteIds.length ? { acknowledgedNoteIds } : {}),
     });
-    return this.engine.buildSnapshot(catalog, inbox, now, this.appUrl, inboxDiagnostics, timeSnapshot, {
+    return this.projection.compose(this.engine, {
+      catalog, inbox, now, appUrl: this.appUrl, inboxDiagnostics, time: timeSnapshot,
       trackOverrides: Object.fromEntries(this.trackOverrides.entries()),
       flowLedger: recentLedger,
       sweepWindowTime: this.sweepWindowTime,
@@ -856,7 +906,7 @@ export class StageHub {
 
   private async broadcast(): Promise<StageSnapshot> {
     const snap = await this.snapshot();
-    const payload = `event: stage\ndata: ${JSON.stringify(snap)}\n\n`;
+    const payload = this.sseClients.size ? `event: stage\ndata: ${JSON.stringify(snap)}\n\n` : "";
     for (const res of [...this.sseClients]) {
       if (res.destroyed || res.writableEnded) {
         this.sseClients.delete(res);
@@ -1217,6 +1267,10 @@ export class StageHub {
       return { snapshot, archivedInboxIds: [] };
     }
 
+    if (action.type === "set-viewport") {
+      await this.updateViewport(action, now);
+      return { snapshot: await this.broadcast(), archivedInboxIds: [] };
+    }
     const { catalog, inbox } = await this.loadSources(now, true);
     const overridesObj = Object.fromEntries(this.trackOverrides.entries());
 
@@ -1433,7 +1487,7 @@ export class StageHub {
       return { accepted: 0, pendingCaptures: 0 };
     }
     this.lastPluginHeartbeatAt = Date.now();
-    const prevSig = this.journalSignals ? JSON.stringify(this.journalSignals.signals) : "";
+    const previous = this.journalSignals;
     const normalized: JournalSignalsFile = {
       schemaVersion: 1,
       graphId,
@@ -1449,6 +1503,13 @@ export class StageHub {
         updatedAt: Number.isFinite(s.updatedAt) ? s.updatedAt : Date.now(),
       })),
     };
+    const signalsChanged = previous?.graphId !== normalized.graphId || previous.graphName !== normalized.graphName ||
+      previous.graphPath !== normalized.graphPath || !isDeepStrictEqual(previous.signals, normalized.signals);
+    // Commit before publishing. Failed writes cannot become a read hit, even
+    // if a later heartbeat contains exactly the same normalized signals.
+    if (signalsChanged || !await this.journalWriter.isCurrent()) {
+      await this.persistJournalSignals(normalized);
+    }
     this.journalSignals = normalized;
     let journalChanged = false;
     if (input.todayJournal && typeof input.todayJournal.date === "string" && Array.isArray(input.todayJournal.blocks)) {
@@ -1462,16 +1523,12 @@ export class StageHub {
         }));
       const prevJournal = this.todayJournalByGraph.get(graphId);
       const nextJournal = { date: input.todayJournal.date.slice(0, 16), blocks: cleanBlocks };
-      if (JSON.stringify(prevJournal) !== JSON.stringify(nextJournal)) {
+      if (!isDeepStrictEqual(prevJournal, nextJournal)) {
         this.todayJournalByGraph.set(graphId, nextJournal);
         journalChanged = true;
       }
     }
-    await this.persistJournalSignals();
-    if (JSON.stringify(normalized.signals) !== prevSig || journalChanged) {
-      this.engine.touchVersion();
-      void this.broadcast();
-    }
+    if (signalsChanged || journalChanged) this.notifySourceChange();
     return {
       accepted: normalized.signals.length,
       pendingCaptures: this.filterPendingCapturesForGraph(graphId).length,
@@ -1620,14 +1677,15 @@ export class StageHub {
       // Also proactively insert into local journalSignals cache so the stage reflects canonical block immediately
       const signals = !input.graphId || input.graphId === graph.graphId ? this.journalFor(graph) : null;
       if (removed && signals && !signals.signals.some((s) => s.blockUuid === input.blockUuid)) {
-        signals.signals.unshift({
+        const updated: JournalSignalsFile = { ...signals, signals: [{
           blockUuid: input.blockUuid,
           journalDate: input.journalDate || removed.journalDate,
           pageName: input.pageName || removed.journalDate,
           text: removed.formattedLine,
           updatedAt: removed.createdAt,
-        });
-        await this.persistJournalSignals();
+        }, ...signals.signals] };
+        await this.persistJournalSignals(updated);
+        this.journalSignals = updated;
       }
       await Promise.all([this.persistPendingCaptures(), this.persistInboxState()]);
     }
@@ -2142,6 +2200,7 @@ export class StageHub {
   }
 
   dispose(): void {
+    this.timeHub.dispose();
     this.icloudWatcher?.close();
     this.icloudWatcher = null;
     for (const res of this.sseClients) {

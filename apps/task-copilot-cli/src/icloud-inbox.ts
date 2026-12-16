@@ -14,6 +14,7 @@ import {
   type StageInboxRawItem,
   type StageInboxSourceDiagnostic,
 } from "@task-copilot/stage-runtime";
+import { readInOrder } from "./stage-source-reads.ts";
 import { atomicJson } from "./workspace-files.ts";
 
 const execFileAsync = promisify(execFile);
@@ -304,12 +305,49 @@ function isPermissionError(code: string | undefined): boolean {
   return code === "EPERM" || code === "EACCES";
 }
 
+interface VoiceFile {
+  revision: string;
+  signature: string;
+  contentHash: string;
+  stem: string;
+  item: StageInboxRawItem;
+}
+
+export type VoiceFileCache = Map<string, VoiceFile>;
+
+async function readVoiceFile(fsOps: IcloudInboxFsOps, directory: string, name: string, now: number, cache?: VoiceFileCache) {
+  const path = join(directory, name);
+  const info = await fsOps.stat(path, { bigint: true });
+  if (!info.isFile() || info.size <= 0n || info.size > 256n * 1024n) return;
+  const revision = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+  const hit = cache?.get(path);
+  if (hit && hit.revision === revision) return hit;
+
+  const rawContent = String(await fsOps.readFile(path, "utf8"));
+  const { sourceType, sourceLabel, text, rawText } = parseSourceAndText(name, rawContent);
+  if (!text) return;
+
+  const contentHash = createHash("sha256").update(text).digest("hex").slice(0, 16);
+  const stem = canonicalFilename(name);
+  const signature = `${stem}:${contentHash}`;
+  const id = `icloud:${createHash("sha256").update(`${stem}\0${contentHash}`).digest("hex").slice(0, 16)}`;
+  const parsedTs = parseShortcutFilenameTimestamp(name);
+  const mtime = info.mtimeNs > 0n ? Number(info.mtimeNs) / 1e6 : now;
+  const item: StageInboxRawItem = {
+    id, text, ...(rawText && rawText !== text ? { rawText } : {}),
+    status: "open", createdAt: parsedTs ?? (info.birthtimeNs > 0n ? Number(info.birthtimeNs) / 1e6 : mtime),
+    updatedAt: parsedTs ?? mtime, sourceType, sourceLabel, sourcePath: name,
+  };
+  return { revision, signature, contentHash, stem, item };
+}
+
 export async function scanIcloudInbox(options: {
   directory: string;
   archivedIds: ReadonlySet<string>;
   archivedSignatures: ReadonlySet<string>;
   now?: number;
   fsOps?: Partial<IcloudInboxFsOps>;
+  files?: VoiceFileCache;
 }): Promise<IcloudInboxScanResult> {
   const now = options.now ?? Date.now();
   const dir = resolve(options.directory);
@@ -396,67 +434,33 @@ export async function scanIcloudInbox(options: {
     const triggerDownload =
       options.fsOps?.downloadPlaceholder ?? ((fullPath: string) => defaultDownloadIcloudPlaceholder(fullPath, now));
     const toTrigger = evictedPlaceholders.slice(0, MAX_DOWNLOAD_TRIGGERS_PER_SCAN);
-    await Promise.all(
-      toTrigger.map(async (entry) => {
-        try {
-          await triggerDownload(join(dir, entry.entryName));
-        } catch {
-          // Fail open on individual brctl download errors.
-        }
-      }),
-    );
+    // Placeholders are already reported in the diagnostic. A best-effort
+    // download cannot make them readable in this scan, so never await brctl.
+    void Promise.allSettled(toTrigger.map(async entry => triggerDownload(join(dir, entry.entryName))));
   }
 
-  for (const name of candidateNames) {
-    const fullPath = join(dir, name);
+  let failures = 0;
+  const files = await readInOrder(candidateNames, async name => {
     try {
-      const info = await fsOps.stat(fullPath);
-      if (!info.isFile()) continue;
-      if (info.size === 0 || info.size > 256 * 1024) continue;
-
-      const rawContent = String(await fsOps.readFile(fullPath, "utf8"));
-      const { sourceType, sourceLabel, text, rawText } = parseSourceAndText(name, rawContent);
-      if (!text) continue;
-
-      const contentHash = createHash("sha256").update(text).digest("hex").slice(0, 16);
-      const stem = canonicalFilename(name);
-      const signature = `${stem}:${contentHash}`;
-      const id = `icloud:${createHash("sha256").update(`${stem}\0${contentHash}`).digest("hex").slice(0, 16)}`;
-
-      signatureById.set(id, signature);
-
-      if (options.archivedIds.has(id) || options.archivedSignatures.has(signature)) continue;
-      if (seenSignatures.has(signature)) continue;
-      // Deduplicate identical-content conflict copies in the same scan
-      if (stem !== name && seenContentHashes.has(contentHash)) continue;
-
-      seenSignatures.add(signature);
-      seenContentHashes.add(contentHash);
-
-      const parsedTs = parseShortcutFilenameTimestamp(name);
-      const mtimeMs = Number.isFinite(info.mtimeMs) && info.mtimeMs > 0 ? info.mtimeMs : now;
-      const birthtimeMs = Number.isFinite(info.birthtimeMs) && info.birthtimeMs > 0 ? info.birthtimeMs : mtimeMs;
-      const createdAt = parsedTs ?? birthtimeMs;
-      const effectiveUpdatedAt = parsedTs ?? mtimeMs;
-
-      if (recencyDays(effectiveUpdatedAt, now) >= COOLED_INBOX_DAYS) {
-        cooledCount++;
-      }
-
-      items.push({
-        id,
-        text,
-        ...(rawText && rawText !== text ? { rawText } : {}),
-        status: "open",
-        createdAt,
-        updatedAt: effectiveUpdatedAt,
-        sourceType,
-        sourceLabel,
-        sourcePath: name,
-      });
+      return await readVoiceFile(fsOps, dir, name, now, options.files);
     } catch {
-      // Fail open on individual unreadable, evicted, or partially synced iCloud files.
+      failures++;
+      return undefined;
     }
+  });
+  options.files?.clear();
+  for (const file of files) {
+    if (!file) continue;
+    const { item, signature, stem, contentHash } = file;
+    const name = item.sourcePath!;
+    options.files?.set(join(dir, name), file);
+    signatureById.set(item.id, signature);
+    if (options.archivedIds.has(item.id) || options.archivedSignatures.has(signature)) continue;
+    if (seenSignatures.has(signature) || (stem !== name && seenContentHashes.has(contentHash))) continue;
+    seenSignatures.add(signature);
+    seenContentHashes.add(contentHash);
+    if (recencyDays(item.updatedAt, now) >= COOLED_INBOX_DAYS) cooledCount++;
+    items.push({ ...item });
   }
 
   items.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
@@ -470,7 +474,7 @@ export async function scanIcloudInbox(options: {
     diagnostic: {
       source: "icloud",
       directory: dir,
-      status: "ok",
+      status: failures ? "error" : "ok",
       itemCount: items.length,
       cooledCount,
       evictedCount,
@@ -481,6 +485,7 @@ export async function scanIcloudInbox(options: {
             guidance: MACOS_ICLOUD_KEEP_DOWNLOADED_GUIDANCE,
           }
         : {}),
+      ...(failures ? { message: `有 ${failures} 条语音暂时无法读取，其他条目仍可用。` } : {}),
       checkedAt: now,
     },
   };

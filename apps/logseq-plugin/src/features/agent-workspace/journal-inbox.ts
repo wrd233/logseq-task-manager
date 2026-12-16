@@ -1,4 +1,5 @@
 import type { PageEntity } from "@logseq/libs/dist/LSPlugin";
+import { catalogSlices } from "../../catalog-scheduler.ts";
 import { extractObjectNavigationLabel } from "../../canonical-writing.ts";
 
 export interface JournalBlockCandidate {
@@ -90,7 +91,10 @@ function extractWikiLinks(text: string): string[] {
  *   `**[MiniProject]**`), template blocks, and empty markers.
  */
 export function isJournalRecallCandidate(content: string): boolean {
-  const clean = stripPropertyLines(content);
+  return recallCandidate(content, stripPropertyLines(content));
+}
+
+function recallCandidate(content: string, clean: string) {
   if (!clean) return false;
   if (/^\s*template::/imu.test(content)) return false;
 
@@ -103,34 +107,36 @@ export function isJournalRecallCandidate(content: string): boolean {
   return TODO_RECALL_RE.test(firstLine) || BOLD_TAG_RECALL_RE.test(firstLine) || PLAIN_TAG_RECALL_RE.test(firstLine);
 }
 
-export function collectJournalInboxSignals(input: {
+interface JournalSignalInput {
   blocks: readonly JournalBlockCandidate[];
   archivedPageNames?: ReadonlySet<string>;
   now?: number;
   windowDays?: number;
-}): JournalInboxSignal[] {
+}
+
+function journalSignals(input: JournalSignalInput) {
   const now = input.now ?? Date.now();
   const windowDays = input.windowDays ?? 30;
   const archived = input.archivedPageNames ?? new Set<string>();
   const signals: JournalInboxSignal[] = [];
   const seen = new Set<string>();
 
-  for (const block of input.blocks) {
-    if (!block?.uuid || typeof block.content !== "string" || seen.has(block.uuid)) continue;
+  const visit = (block: JournalBlockCandidate) => {
+    if (!block?.uuid || typeof block.content !== "string" || seen.has(block.uuid)) return;
     const page = block.page;
-    if (!page || page["journal?"] !== true) continue;
+    if (!page || page["journal?"] !== true) return;
     const journalDay = page.journalDay ?? page["journal-day"];
-    if (typeof journalDay !== "number" || !isWithinJournalRecallWindow(journalDay, now, windowDays)) continue;
+    if (typeof journalDay !== "number" || !isWithinJournalRecallWindow(journalDay, now, windowDays)) return;
 
     const pageName = (page.originalName ?? page["original-name"] ?? page.name ?? "").trim();
-    if (pageName && archived.has(pageName.toLocaleLowerCase())) continue;
+    if (pageName && archived.has(pageName.toLocaleLowerCase())) return;
 
-    if (!isJournalRecallCandidate(block.content)) continue;
-
-    const cleanText = stripPropertyLines(block.content).slice(0, 400);
-    if (!cleanText) continue;
+    const clean = stripPropertyLines(block.content);
+    if (!recallCandidate(block.content, clean)) return;
+    const cleanText = clean.slice(0, 400);
+    if (!cleanText) return;
     const journalDate = formatJournalDayToIso(journalDay);
-    if (!journalDate) continue;
+    if (!journalDate) return;
 
     const fallbackTs = journalDayToLocalMs(journalDay) ?? now;
     const updatedAt =
@@ -148,10 +154,26 @@ export function collectJournalInboxSignals(input: {
       ...(links.length > 0 ? { links } : {}),
       updatedAt,
     });
-  }
+    // Keep the final sort bounded even for a journal with thousands of TODOs.
+    if (signals.length >= 400) signals.sort(newest).length = 200;
+  };
+  return { visit, finish: () => signals.sort(newest).slice(0, 200) };
+}
 
-  signals.sort((a, b) => b.updatedAt - a.updatedAt || a.blockUuid.localeCompare(b.blockUuid));
-  return signals.slice(0, 200);
+function newest(a: JournalInboxSignal, b: JournalInboxSignal) {
+  return b.updatedAt - a.updatedAt || a.blockUuid.localeCompare(b.blockUuid);
+}
+
+export function collectJournalInboxSignals(input: JournalSignalInput) {
+  const reader = journalSignals(input);
+  input.blocks.forEach(reader.visit);
+  return reader.finish();
+}
+
+export async function readJournalSignalsInSlices(input: JournalSignalInput, check: () => void) {
+  const reader = journalSignals(input);
+  await catalogSlices(input.blocks, check, reader.visit);
+  return reader.finish();
 }
 
 export async function readRecentJournalBlocks(
@@ -160,11 +182,14 @@ export async function readRecentJournalBlocks(
   now = Date.now(),
 ): Promise<JournalBlockCandidate[]> {
   const cutoffDay = journalDayFromMs(now - windowDays * DAY_MS);
-  const query = `[:find (pull ?b [:block/uuid :block/content :block/properties :block/updated-at {:block/page [:db/id :block/name :block/original-name :block/journal? :block/journal-day]}]) :where [?p :block/journal? true] [?p :block/journal-day ?day] [(>= ?day ${cutoffDay})] [?b :block/page ?p] [?b :block/content ?content]]`;
+  const upperDay = journalDayFromMs(now + 2 * DAY_MS);
+  const query = `[:find (pull ?b [:block/uuid :block/content :block/properties :block/updated-at {:block/page [:db/id :block/name :block/original-name :block/journal? :block/journal-day]}]) :where [?p :block/journal? true] [?p :block/journal-day ?day] [(>= ?day ${cutoffDay})] [(<= ?day ${upperDay})] [?b :block/page ?p] [?b :block/content ?content]]`;
   const rows = (await logseq.DB.datascriptQuery(query)) as Array<[JournalBlockCandidate]> | null;
   check();
   if (!Array.isArray(rows)) throw new Error("未能核验日记读取结果。");
-  return rows.map(([row]) => row).filter((row): row is JournalBlockCandidate => Boolean(row && row.uuid));
+  const blocks: JournalBlockCandidate[] = [];
+  await catalogSlices(rows, check, ([row]) => { if (row?.uuid) blocks.push(row); });
+  return blocks;
 }
 
 export async function findJournalPageByDay(targetDay: number): Promise<PageEntity | null> {

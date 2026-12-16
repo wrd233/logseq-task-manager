@@ -320,14 +320,25 @@ export class FeaturePanel {
       });
     };
     attachSidebars();
-    const bodyMutation=new view.MutationObserver(() => {
+    const bodyMutation=new view.MutationObserver(records => {
+      // Desktop can insert a sidebar without resizing the window or changing
+      // body classes. Inspect direct shell children only, never the outline.
+      const sidebar = (node: Node) => node.nodeType === 1 && (node as Element).matches(selectors);
+      if (!records.some(record => record.type === "attributes"
+        || Array.from(record.addedNodes).some(sidebar) || Array.from(record.removedNodes).some(sidebar))) return;
+      if (Array.from(observed).some(node => !node.isConnected)) {
+        resizeObserver?.disconnect();
+        sidebarMutation.disconnect();
+        observed.clear();
+      }
       attachSidebars();
       this.resize?.();
     });
-    bodyMutation.observe(doc.body, { attributes: true, attributeFilter: ["class"] });
+    const shell = { attributes: true, attributeFilter: ["class"], childList: true };
+    bodyMutation.observe(doc.body, shell);
     const mainContainer = doc.querySelector("#main-container");
     if (mainContainer) {
-      bodyMutation.observe(mainContainer, { attributes: true, attributeFilter: ["class"] });
+      bodyMutation.observe(mainContainer, shell);
     }
     this.stopLayout=() => { resizeObserver?.disconnect(); sidebarMutation.disconnect(); bodyMutation.disconnect(); observed.clear(); };
   }

@@ -174,7 +174,8 @@ export async function runStageSelfCheck(options: StageSelfCheckOptions): Promise
   // 4. Apple Calendar read-only bridge check (Fail Open)
   const today = dateKeyFromMs(now);
   const weekDates = weekDatesFor(today);
-  const calendar = new AppleCalendarBridge(options.appleCalendar);
+  // A diagnostic is allowed to await a real reply, never an unbounded shell.
+  const calendar = new AppleCalendarBridge({ readTimeoutMs: 2_000, ...options.appleCalendar });
   const calResult = await calendar.readHardEvents({
     startDate: weekDates[0]!,
     endDate: weekDates[6]!,

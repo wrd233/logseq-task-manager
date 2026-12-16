@@ -4,6 +4,7 @@ import type { SourceScope } from "../../workspace/source-protocol.ts";
 import type { ActiveFocusSession, StageWorkTarget } from "@task-copilot/stage-runtime";
 import { graphIdentity } from "../../graph-adapter.ts";
 import { hostDocument } from "../../host/panel-host.ts";
+import { waitForHostSignal } from "../../host/native-editor.ts";
 import { currentGraphIsDb, ensurePersistentSourceIdentity } from "../../source-identity.ts";
 import { journalDayFromMs } from "../agent-workspace/journal-inbox.ts";
 import {
@@ -58,6 +59,7 @@ interface ResolvedContainer {
   uuid: string;
   routeName: string;
   root?: BlockEntity;
+  page?: PageEntity;
 }
 
 type NavigationTarget = Pick<StageWorkTarget, "workRef" | "title" | "pageTitle" | "lastBlockUuid">;
@@ -70,7 +72,7 @@ async function graphIdNow(): Promise<string | null> {
 }
 
 function pageContainer(graphId: string, page: PageEntity): ResolvedContainer {
-  return { graphId, kind: "page", uuid: page.uuid, routeName: page.originalName ?? page.name };
+  return { graphId, kind: "page", uuid: page.uuid, routeName: page.originalName ?? page.name, page };
 }
 
 function controlledStops(rows: BlockEntity[]): FocusStopRecord[] {
@@ -102,6 +104,7 @@ export class FocusAnchorController {
     this.doc?.addEventListener("click", this.onNativeStopBlockClick, true);
     this.doc?.addEventListener("pointerdown", this.cancelNavigation, true);
     this.doc?.addEventListener("keydown", this.cancelNavigation, true);
+    this.doc?.addEventListener("beforeinput", this.cancelNavigation, true);
     if (typeof logseq !== "undefined") {
       const remove = logseq.App?.onCurrentGraphChanged?.(() => {
         this.graphEpoch++;
@@ -198,6 +201,11 @@ export class FocusAnchorController {
     return anchor ? this.bindCapture(anchor) : null;
   }
 
+  /** Shared only by the two reads at the same key press, never by a later write. */
+  capturedGraph(anchor: FocusAnchor): Promise<string | null> | undefined {
+    return this.captures.get(anchor)?.graph;
+  }
+
   async captureAnchorWithFallback(): Promise<FocusAnchor | null> {
     const fromDom = this.captureAnchor();
     if (fromDom || this.composing || this.disposed) return fromDom;
@@ -213,9 +221,8 @@ export class FocusAnchorController {
   }
 
   private async resolveCurrentContainer(): Promise<ResolvedContainer | null> {
-    const graphId = await graphIdNow();
+    const [graphId, current] = await Promise.all([graphIdNow(), logseq.Editor.getCurrentPage()]);
     if (!graphId) return null;
-    const current = await logseq.Editor.getCurrentPage();
     if (current?.uuid && typeof current.name === "string") return pageContainer(graphId, current as PageEntity);
     if (current?.uuid) {
       return { graphId, kind: "block", uuid: current.uuid, routeName: current.uuid, root: current as BlockEntity };
@@ -270,9 +277,13 @@ export class FocusAnchorController {
     return !route || route === "#/page/" + container.routeName.toLowerCase();
   }
 
-  private async onTarget(container: ResolvedContainer): Promise<boolean> {
+  private async onTarget(container: ResolvedContainer, journalDay?: number): Promise<boolean> {
+    if (!this.routeMatches(container)) return false;
     const current = await logseq.Editor.getCurrentPage();
     if (!this.routeMatches(container)) return false;
+    if (journalDay !== undefined) {
+      return current?.uuid === container.uuid && current["journal?"] === true && current.journalDay === journalDay;
+    }
     if (current?.uuid === container.uuid) return true;
     // Some file-graph releases return the owning page while the route is a block zoom.
     return container.kind === "block" && !!this.route() && !!current?.id && current.id === container.root?.page?.id;
@@ -340,7 +351,7 @@ export class FocusAnchorController {
     };
     // On a cross-page route the old + may still be mounted, then Desktop
     // paints again ~200 ms later. Only a neutral focus permits a hand-off.
-    const until = Date.now() + (routed ? 560 : 0);
+    const until = performance.now() + (routed ? 560 : 0);
     const main = doc.getElementById("main-content-container");
     const owner = doc.getElementById("task-copilot-vnext_iframe");
     const fromStage = () => {
@@ -349,17 +360,17 @@ export class FocusAnchorController {
       const active = (owner as HTMLIFrameElement).contentDocument?.activeElement;
       return !active?.closest('input, textarea, [contenteditable="true"]');
     };
-    const tick = () => new Promise<void>(resolve => setTimeout(resolve, 35));
-    if (routed) await new Promise<void>(resolve => setTimeout(resolve, 240));
+    if (routed) await new Promise<void>(resolve => (doc.defaultView ?? globalThis).setTimeout(resolve, 240));
     do {
       const add = find();
       if (add && doc.activeElement !== add && (fromStage() || doc.activeElement === main || doc.activeElement === doc.body)) {
         if (!await verify()) return ABORTED;
-        if (add.isConnected) add.focus();
+        if (add.isConnected && (fromStage() || doc.activeElement === main || doc.activeElement === doc.body)) add.focus();
       }
-      if (Date.now() >= until) break;
-      await tick();
-    } while (Date.now() < until);
+      if (performance.now() >= until) break;
+      await waitForHostSignal(doc, Math.min(until - performance.now(), doc.activeElement === add ? 560 : 80),
+        doc.activeElement === add && add ? add : undefined);
+    } while (performance.now() < until);
     if (!await verify()) return ABORTED;
     const current = find();
     if (current && doc.activeElement === current) {
@@ -388,7 +399,7 @@ export class FocusAnchorController {
       if (!valid() || origin !== this.route()) return ABORTED;
       if (!container) return NO_SOURCE;
       if (journalDay !== undefined) {
-        const page = await logseq.Editor.getPage(container.uuid);
+        const page = container.page;
         if (!page || target.workRef.kind !== "logseq" || page.uuid !== target.workRef.rootUuid
           || !page["journal?"] || page.journalDay !== journalDay) return NO_SOURCE;
       }
@@ -409,30 +420,29 @@ export class FocusAnchorController {
       const graphMatches = async () => valid() && await graphIdNow() === container.graphId && valid()
         && (journalDay === undefined || journalDayFromMs(Date.now()) === journalDay);
 
-      if (!await graphMatches() || origin !== this.route()) return ABORTED;
-      const routed = !await this.onTarget(container);
+      const [sameGraph, atTarget] = await Promise.all([graphMatches(), this.onTarget(container)]);
+      if (!sameGraph || !valid() || origin !== this.route()) return ABORTED;
+      const routed = !atTarget;
       if (routed) {
-        if (!await graphMatches() || origin !== this.route()) return ABORTED;
         await logseq.App.pushState("page", { name: container.routeName }, uuid ? { anchor: "block-content-" + uuid } : undefined);
+        // The host hash and SDK page update on different frames. Don't cross
+        // the bridge while the hash still names the old page.
+        const until = performance.now() + 650;
+        while (!await this.onTarget(container)) {
+          if (!valid() || (this.route() !== origin && !this.routeMatches(container))) return ABORTED;
+          if (performance.now() >= until) return { status: "missing", message: "没有确认原页已打开" };
+          await waitForHostSignal(this.doc, Math.min(60, until - performance.now()));
+        }
       }
-
-      // The route and the native editor mount on different frames. Waiting for the old
-      // route is fine; following the user onto a *third* route is not.
-      const until = Date.now() + 650;
-      while (!await this.onTarget(container)) {
-        if (!valid() || (this.route() !== origin && !this.routeMatches(container))) return ABORTED;
-        if (Date.now() >= until) return { status: "missing", message: "没有确认原页已打开" };
-        await new Promise<void>(resolve => setTimeout(resolve, 30));
-      }
-      if (!await graphMatches() || !this.routeMatches(container)) return ABORTED;
+      if (!valid() || !this.routeMatches(container)) return ABORTED;
       const verify = async () => {
-        if (!valid() || !await this.onTarget(container) || !await graphMatches()) return false;
-        if (journalDay === undefined) return true;
-        const current = await logseq.Editor.getCurrentPage();
-        return current?.uuid === container.uuid && current["journal?"] === true && current.journalDay === journalDay;
+        if (!valid() || !this.routeMatches(container)) return false;
+        const [graph, live] = await Promise.all([graphMatches(), this.onTarget(container, journalDay)]);
+        return graph && live && valid() && this.routeMatches(container);
       };
       if (!uuid) {
         if (journalDay !== undefined) return await this.offerJournalLine(verify, routed);
+        if (!await verify()) return ABORTED;
         return {
           status: "page-only",
           message: requested || stop ? "原段没找到，已打开原页" : "已打开原页，还没有正文，可在属性下方另起一段",
@@ -616,5 +626,6 @@ export class FocusAnchorController {
     this.doc?.removeEventListener("click", this.onNativeStopBlockClick, true);
     this.doc?.removeEventListener("pointerdown", this.cancelNavigation, true);
     this.doc?.removeEventListener("keydown", this.cancelNavigation, true);
+    this.doc?.removeEventListener("beforeinput", this.cancelNavigation, true);
   }
 }
