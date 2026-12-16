@@ -21,7 +21,7 @@ export function pageHeading(rows: readonly SourceRow[]): PageHeading | null {
       if (!field) continue;
       const key = field[1]!.toLowerCase(), value = field[2]!.trim();
       if (key === "areas" || key === "area") {
-        for (const token of value.match(/#?\[\[[^\]]+\]\]|[^,，、;；\[]+/gu) ?? []) {
+        for (const token of value.match(/#?\[\[[^\]]+\]\]|[^,，、;；[]+/gu) ?? []) {
           const name = token.trim().replace(/^#?\[\[|\]\]$/gu, "").replace(/^#?(?:Area|领域)[/／]/iu, "").trim();
           if (name) areas.add(name);
         }
