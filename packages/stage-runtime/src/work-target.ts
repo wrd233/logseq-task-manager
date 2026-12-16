@@ -8,6 +8,23 @@ export interface WorkHint {
   lastBlockUuid?: string;
 }
 
+/** Never promise a paragraph when all we know is the page. */
+export function workDestination(target?: StageWorkTarget): "block" | "page" | "missing" {
+  const ref = target?.workRef;
+  if (ref?.kind !== "logseq" || !ref.graphId?.trim() || !ref.rootUuid?.trim()) return "missing";
+  if (target?.workKey && target.workKey !== workKey(ref)) return "missing";
+  if (target?.lastBlockUuid?.trim() || ref.sourceKind === "block") return "block";
+  return ref.sourceKind === "page" ? "page" : "missing";
+}
+
+export function workDestinationLabel(target?: StageWorkTarget): "回原段" | "打开项目页" | "没留位置" {
+  switch (workDestination(target)) {
+    case "block": return "回原段";
+    case "page": return "打开项目页";
+    default: return "没留位置";
+  }
+}
+
 /** No title matching: identical names occur across graphs and project copies. */
 export function resolveWork(snap: StageSnapshot, hint: WorkHint): StageWorkTarget | undefined {
   const key = hint.projectWorkKey ?? (hint.workRef ? workKey(hint.workRef) : null);
@@ -15,12 +32,13 @@ export function resolveWork(snap: StageSnapshot, hint: WorkHint): StageWorkTarge
   const project = snap.areas.flatMap((a) => a.projects).find((p) => p.workKey === key)
     ?? snap.unassignedWorks.find((p) => p.workKey === key);
   const ref = hint.workRef ?? project?.workRef;
-  if (!ref || workKey(ref) !== key) return;
+  if (!ref || workKey(ref) !== key || (project && workKey(project.workRef) !== key)) return;
   if (ref.kind === "logseq" && snap.reflection?.graphId && snap.reflection.graphId !== ref.graphId) return;
   return {
     workKey: key, workRef: ref, title: project?.title ?? hint.title,
     ...(project && "directory" in project && typeof project.directory === "string" ? { directory: project.directory } : {}),
-    ...(hint.lastBlockUuid ? { lastBlockUuid: hint.lastBlockUuid } : {}),
+    ...(project && ref.kind === "logseq" && ref.sourceKind === "page" ? { pageTitle: project.title } : {}),
+    ...(ref.kind === "logseq" && hint.lastBlockUuid?.trim() ? { lastBlockUuid: hint.lastBlockUuid.trim() } : {}),
   };
 }
 
@@ -33,14 +51,20 @@ export function withWorkRef(snap: StageSnapshot | null, request: StageUserAction
     ? snap.time?.todaySlots.flatMap((s) => s.items).find((i) => i.id === action.dayItemId)
     : undefined;
   const weekId = "weekMoveId" in action ? action.weekMoveId ?? day?.weekMoveId : day?.weekMoveId;
-  const week = weekId ? snap.time?.weekMoves.find((move) => move.id === weekId) : undefined;
+  const week = weekId ? [...(snap.time?.weekMoves ?? []), ...(snap.time?.nextWeekMoves ?? [])].find((move) => move.id === weekId) : undefined;
   const key = action.projectWorkKey ?? day?.projectWorkKey ?? week?.projectWorkKey;
   const ref = action.workRef ?? day?.workRef ?? week?.workRef;
   if (!key && !ref) return request;
+  const identity = key ?? (ref ? workKey(ref) : null);
+  if ([action, day, week].some((source) =>
+    (source?.projectWorkKey && source.projectWorkKey !== identity) ||
+    (source?.workRef && workKey(source.workRef) !== identity))) {
+    throw new Error("安排和原文指向不同的项目，请重新选择。");
+  }
   const target = resolveWork(snap, {
     title: action.title ?? day?.title ?? week?.title ?? "",
     projectWorkKey: key ?? null, workRef: ref ?? null,
   });
   if (!target) throw new Error("没有找到当前图谱的原文，请重新选择项目。");
-  return { type: "time", action: { ...action, workRef: target.workRef } };
+  return { type: "time", action: { ...action, workRef: target.workRef, projectWorkKey: target.workKey ?? key ?? null } };
 }

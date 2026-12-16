@@ -30,6 +30,9 @@ export interface StageArea {
   id: string;
   name: string;
   workKeys: string[];
+  /** Retained across reloads. Awakening must not silently demote a former main line. */
+  roleBeforeParking?: Exclude<StageFocusRole, "parked">;
+  reactivatedAt?: number;
   pos: StagePoint;
   focusRole: StageFocusRole;
   domain: StageAreaDomain;
@@ -107,6 +110,8 @@ export interface StageInboxFlowLedgerEntry {
   originRef?: string;
   at: number;
   undone?: boolean;
+  /** The user explicitly chose to put the card back without changing an edited destination. */
+  keptDestination?: boolean;
 }
 
 export interface StageInboxPocketCounts {
@@ -352,6 +357,8 @@ export interface StageAreaNode {
   tone: StageTone;
   signalLabel: string;
   mismatch?: StageMismatchSignal;
+  /** Includes project links temporarily absent from the current graph's catalog. */
+  scopeSize?: number;
   projects: StageProjectNode[];
   crossAreaProjects: StageCrossAreaProjectRef[];
   areaAdvancements: StageAdvancementItem[];
@@ -367,6 +374,7 @@ export interface StageDormantArea {
   parked: boolean;
   parkedReason?: string;
   projectCount: number;
+  roleBeforeParking?: Exclude<StageFocusRole, "parked">;
 }
 
 export interface StageUnassignedWork {
@@ -391,6 +399,8 @@ export interface StageSnapshot {
   cooledInboxCount: number;
   inboxPockets?: StageInboxPocketCounts;
   flowLedger?: StageInboxFlowLedgerEntry[];
+  /** Transient refusal, never a completed write. */
+  ledgerConflict?: { entryId: string; message: string };
   mismatchSignals: StageMismatchSignal[];
   inboxDiagnostics?: StageInboxDiagnostics;
   time?: TimeSnapshot;
@@ -434,6 +444,8 @@ export type StageUserAction =
   | {
       type: "update-area-meta";
       areaId: string;
+      /** Optional compare-before-write for an interactive area preview. */
+      expectedArea?: { name: string; role: StageFocusRole; count: number; mainId: string | null };
       focusRole?: StageFocusRole;
       domain?: StageAreaDomain;
       quarterGoal?: string | null;
@@ -452,7 +464,7 @@ export type StageUserAction =
   | { type: "set-inbox-pocket"; inboxId: string; pocket: StageInboxPocket }
   | { type: "sweep-complete"; inboxId: string; disposition: "done" | "tomorrow" }
   | { type: "archive-to-review"; inboxId: string; areaId?: string | null; projectWorkKey?: string | null; summary?: string }
-  | { type: "undo-ledger-entry"; entryId: string }
+  | { type: "undo-ledger-entry"; entryId: string; keepDestination?: boolean }
   | { type: "refine-inbox-ai"; inboxIds?: string[] }
   | { type: "toggle-advancement-done"; advancementId: string }
   | { type: "mark-promoted-logseq"; advancementId: string }

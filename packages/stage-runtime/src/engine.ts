@@ -128,6 +128,11 @@ export function parseStageRegistry(input: unknown): StageRegistryFile {
       ...(antiGoal ? { antiGoal } : {}),
       ...(weeklyMinimum ? { weeklyMinimum } : {}),
       parked: focusRole === "parked",
+      ...(focusRole === "parked" && (rec.roleBeforeParking === "main" ||
+        rec.roleBeforeParking === "side" || rec.roleBeforeParking === "maintenance")
+        ? { roleBeforeParking: rec.roleBeforeParking } : {}),
+      ...(typeof rec.reactivatedAt === "number" && Number.isFinite(rec.reactivatedAt)
+        ? { reactivatedAt: rec.reactivatedAt } : {}),
       ...(typeof rec.parkedReason === "string" && rec.parkedReason.trim() ? { parkedReason: rec.parkedReason.slice(0, 160) } : {}),
       ...(typeof rec.annotation === "string" && rec.annotation.trim() ? { annotation: rec.annotation.slice(0, 280) } : {}),
       createdAt,
@@ -899,6 +904,29 @@ export class StageEngine {
     return true;
   }
 
+  private assignRole(area: StageArea, role: StageFocusRole, now: number): void {
+    const waking = area.parked || area.focusRole === "parked";
+    if (role === "parked") {
+      if (area.focusRole !== "parked") area.roleBeforeParking = area.focusRole;
+      delete area.reactivatedAt;
+    } else {
+      delete area.parkedReason;
+      delete area.roleBeforeParking;
+      if (waking) {
+        const others = this.registry.areas.filter((a) => a.id !== area.id && !a.parked);
+        if (others.some((a) => Math.abs(a.pos.x - area.pos.x) < 260 && Math.abs(a.pos.y - area.pos.y) < 240)) {
+          const hasMain = others.some((a) => a.focusRole === "main");
+          area.pos = defaultAreaPositionForRole(hasMain ? Math.max(0, others.length - 1) : others.length, role, hasMain);
+        }
+      }
+      // Waking an old side line is a visibility choice, not a new project update.
+      area.reactivatedAt = now;
+    }
+    area.focusRole = role;
+    area.parked = role === "parked";
+    area.updatedAt = now;
+  }
+
   private applyAreaMetaPatch(
     input: {
       areaId: string;
@@ -919,15 +947,11 @@ export class StageEngine {
         const demoteTo = input.demoteCurrentMainTo ?? "side";
         for (const other of this.registry.areas) {
           if (other.id !== area.id && other.focusRole === "main") {
-            other.focusRole = demoteTo;
-            other.parked = demoteTo === "parked";
-            other.updatedAt = now;
+            this.assignRole(other, demoteTo, now);
           }
         }
       }
-      area.focusRole = input.focusRole;
-      area.parked = input.focusRole === "parked";
-      if (!area.parked) delete area.parkedReason;
+      this.assignRole(area, input.focusRole, now);
     }
     if (input.domain !== undefined) {
       area.domain = input.domain;
@@ -974,33 +998,14 @@ export class StageEngine {
   toggleParkArea(areaId: string, parked: boolean, reason?: string, now = Date.now()): boolean {
     const area = this.registry.areas.find((a) => a.id === areaId);
     if (!area) return false;
-    this.captureUndo();
-    area.parked = parked;
-    if (parked) {
-      area.focusRole = "parked";
-      if (reason?.trim()) {
-        area.parkedReason = reason.trim().slice(0, 160);
-      }
-    } else {
-      const activeCount = this.registry.areas.filter((a) => a.id !== area.id && !a.parked && a.focusRole !== "parked").length;
-      const hasMain = this.registry.areas.some((a) => a.id !== area.id && !a.parked && a.focusRole === "main");
-      if (area.focusRole === "parked") {
-        area.focusRole = area.domain === "life" ? "maintenance" : "side";
-      }
-      const overlaps = this.registry.areas.some(
-        (other) =>
-          other.id !== area.id &&
-          !other.parked &&
-          other.focusRole !== "parked" &&
-          Math.abs(other.pos.x - area.pos.x) < 260 &&
-          Math.abs(other.pos.y - area.pos.y) < 240,
-      );
-      if (overlaps) {
-        area.pos = defaultAreaPositionForRole(hasMain ? Math.max(0, activeCount - 1) : activeCount, area.focusRole, hasMain);
-      }
-      delete area.parkedReason;
+    const role = parked ? "parked" :
+      area.roleBeforeParking ?? (area.focusRole !== "parked" ? area.focusRole : area.domain === "life" ? "maintenance" : "side");
+    if (role === "main" && this.registry.areas.some((other) => other.id !== areaId && other.focusRole === "main")) {
+      throw new Error("已有另一条主线，请先选择要保留哪一条。");
     }
-    area.updatedAt = now;
+    this.captureUndo();
+    this.assignRole(area, role, now);
+    if (parked && reason?.trim()) area.parkedReason = reason.trim().slice(0, 160);
     this.registry.updatedAt = now;
     this.version++;
     return true;
@@ -1073,6 +1078,15 @@ export class StageEngine {
       case "rename-area":
         return { mutatedRegistry: this.renameArea(action.areaId, action.name, now), archivedInboxIds: [] };
       case "update-area-meta":
+        if (action.expectedArea) {
+          const scope = action.expectedArea;
+          const area = this.registry.areas.find((a) => a.id === action.areaId);
+          const main = this.registry.areas.find((a) => a.focusRole === "main");
+          if (!area || area.name !== scope.name || area.focusRole !== scope.role ||
+            area.workKeys.length !== scope.count || (main?.id ?? null) !== scope.mainId) {
+            throw new Error("领域范围或主线已变，请重新查看后再决定。");
+          }
+        }
         return {
           mutatedRegistry: this.updateAreaMeta(
             {
@@ -1291,7 +1305,7 @@ export class StageEngine {
         );
         if (pLastMs > workNewestMs) workNewestMs = pLastMs;
         const pDays = recencyDays(pLastMs, now);
-        if (pDays <= 7) recentCount++;
+        if (pDays < 7) recentCount++;
 
         const pInboxCount = activeInboxView.filter((i) => i.matchProjectWorkKeys.includes(pKey)).length;
         const pInboxHighlight = Boolean(selectedInbox && selectedInbox.matchProjectWorkKeys.includes(pKey));
@@ -1404,13 +1418,13 @@ export class StageEngine {
         )
         .map((other) => ({ id: other.area.id, name: other.area.name, recencyDays: other.aDays }));
       if (otherActive.length === 0) continue;
-      const daysLabel = entry.effectiveIdleDays >= 999 ? "超过 7 天无记录" : `连续 ${entry.effectiveIdleDays} 天未推进`;
+      const daysLabel = entry.effectiveIdleDays >= 999 ? "超过 7 天无记录" : `${entry.effectiveIdleDays} 天未更新`;
       const signal: StageMismatchSignal = {
         areaId: entry.area.id,
         areaName: entry.area.name,
         daysSinceProgress: entry.effectiveIdleDays,
         otherActiveAreas: otherActive,
-        summary: `宣称主线「${entry.area.name}」${daysLabel}，同期活跃领域：${otherActive.map((o) => o.name).join("、")}`,
+        summary: `主线「${entry.area.name}」${daysLabel}，最近改过：${otherActive.map((o) => o.name).join("、")}`,
       };
       mismatchSignals.push(signal);
       mismatchByAreaId.set(entry.area.id, signal);
@@ -1426,6 +1440,7 @@ export class StageEngine {
         isParked ||
         (area.focusRole === "side" &&
           effectiveIdleDays >= DORMANT_DAYS &&
+          (!area.reactivatedAt || recencyDays(area.reactivatedAt, now) >= DORMANT_DAYS) &&
           aInboxCount === 0 &&
           !areaAdv.some((a) => a.state === "active") &&
           !this.ghostProposals.some((g) => g.areaId === area.id || g.targetAreaId === area.id));
@@ -1439,7 +1454,8 @@ export class StageEngine {
           recencyDays: aDays,
           parked: isParked,
           ...(area.parkedReason ? { parkedReason: area.parkedReason } : {}),
-          projectCount: projects.length,
+          projectCount: area.workKeys.length,
+          ...(area.roleBeforeParking ? { roleBeforeParking: area.roleBeforeParking } : {}),
         });
       } else {
         const mismatch = mismatchByAreaId.get(area.id);
@@ -1454,6 +1470,7 @@ export class StageEngine {
         });
         activeAreas.push({
           id: area.id,
+          scopeSize: area.workKeys.length,
           name: area.name,
           pos: area.pos,
           focusRole: area.focusRole,
