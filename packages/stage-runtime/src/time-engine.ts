@@ -144,6 +144,7 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
       const updatedAt = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : createdAt;
       const lastStopNote = cleanText(rec.lastStopNote, 240);
       const lastBlockUuid = cleanText(rec.lastBlockUuid, 128);
+      const sourceInboxId = cleanText(rec.sourceInboxId, 128);
       const lastCarryoverDate = validDate(rec.lastCarryoverDate) ? rec.lastCarryoverDate : undefined;
       const workRef = safeWorkRef(rec.workRef);
       let calendarShield: CalendarShieldInfo | undefined;
@@ -164,6 +165,7 @@ export function parseTimeRegistry(input: unknown, now = Date.now()): TimeRegistr
       }
       dayItems.push({
         id,
+        ...(sourceInboxId ? { sourceInboxId } : {}),
         date,
         slotId,
         title,
@@ -387,6 +389,8 @@ export class TimeEngine {
       workRef?: WorkRef | null;
       sourceAdvancementId?: string;
       sourceInboxId?: string;
+      lastBlockUuid?: string;
+      lastStopNote?: string;
     },
     now = Date.now(),
     recordUndo = true,
@@ -405,6 +409,8 @@ export class TimeEngine {
       ...(input.workRef ? { workRef: input.workRef } : {}),
       ...(input.sourceAdvancementId ? { sourceAdvancementId: input.sourceAdvancementId } : {}),
       ...(input.sourceInboxId ? { sourceInboxId: input.sourceInboxId } : {}),
+      ...(input.lastBlockUuid ? { lastBlockUuid: input.lastBlockUuid } : {}),
+      ...(input.lastStopNote ? { lastStopNote: input.lastStopNote } : {}),
       state: "open",
       actualMinutes: 0,
       createdAt: now,
@@ -438,6 +444,7 @@ export class TimeEngine {
   placeDayItem(
     input: {
       requestId?: string;
+      sourceInboxId?: string;
       title: string;
       date?: string;
       slotId: TimeSlotId;
@@ -480,6 +487,7 @@ export class TimeEngine {
     const linkedMove = input.weekMoveId ? this.registry.weekMoves.find((m) => m.id === input.weekMoveId) : undefined;
     const item: DaySlotItem = {
       id,
+      ...(input.sourceInboxId ? { sourceInboxId: input.sourceInboxId } : {}),
       date: targetDate,
       slotId: input.slotId,
       title,
@@ -495,7 +503,12 @@ export class TimeEngine {
       createdAt: now,
       updatedAt: now,
     };
-    this.registry.dayItems.push(item);
+    // The stored row order drives both tomorrow's view and the next morning's choice.
+    // Replacing the first of three must not make the former second first.
+    if (displacedItemId) {
+      const index = this.registry.dayItems.findIndex(row => row.id === displacedItemId);
+      this.registry.dayItems.splice(index, 0, item);
+    } else this.registry.dayItems.push(item);
     this.registry.lastWorkbenchActiveAt = now;
     this.registry.updatedAt = now;
     return {
@@ -586,6 +599,9 @@ export class TimeEngine {
             areaId: item.areaId ?? null,
             projectWorkKey: item.projectWorkKey ?? null,
             workRef: item.workRef ?? null,
+            ...(item.sourceInboxId ? { sourceInboxId: item.sourceInboxId } : {}),
+            ...(item.lastBlockUuid ? { lastBlockUuid: item.lastBlockUuid } : {}),
+            ...(item.lastStopNote ? { lastStopNote: item.lastStopNote } : {}),
           },
           now,
           false,
@@ -602,11 +618,27 @@ export class TimeEngine {
     return true;
   }
 
-  ackWorkbenchRestart(options: { settleCarryoverToWeek?: boolean } = {}, now = Date.now()): boolean {
+  ackWorkbenchRestart(
+    options: Omit<Extract<TimeUserAction, { type: "ack-workbench-restart" }>, "type"> = {},
+    now = Date.now(),
+  ): boolean {
     const today = dateKeyFromMs(now);
     const openCarryover = options.settleCarryoverToWeek
       ? this.registry.dayItems.filter((i) => i.state === "open" && i.date < today)
       : [];
+    if (options.settleCarryoverToWeek) {
+      const week = weekKeyFor(today);
+      const planned = this.registry.weekMoves.filter(m => m.weekKey === week && m.state === "open").length;
+      if ((options.expectedToday !== undefined && today !== options.expectedToday) ||
+          (options.expectedWeekKey !== undefined && week !== options.expectedWeekKey) ||
+          (options.expectedWeekOpenCount !== undefined && planned !== options.expectedWeekOpenCount)) return false;
+      const ids = options.expectedCarryoverIds;
+      if (ids !== undefined) {
+        if (!Array.isArray(ids) || openCarryover.length !== ids.length) return false;
+        const seen = new Set(ids);
+        if (seen.size !== ids.length || openCarryover.some(item => !seen.has(item.id))) return false;
+      }
+    }
     if (openCarryover.length > 0) {
       this.captureUndo();
       for (const item of openCarryover) {
@@ -1032,6 +1064,12 @@ export class TimeEngine {
     return decisions.map((d) => d.proposalId).filter((id) => !pending.has(id));
   }
 
+  // A cross-file inbox transfer has its own undo. Do not replay an older time-only
+  // snapshot over a successful transfer/withdrawal and resurrect the other copy.
+  clearUndo(): void {
+    this.undoSnapshot = null;
+  }
+
   canUndo(): boolean {
     return this.undoSnapshot !== null;
   }
@@ -1052,6 +1090,29 @@ export class TimeEngine {
     return true;
   }
 
+  private matchesMorning(action: Extract<TimeUserAction, { type: "place-day-item" }>): boolean {
+    const expected = action.expectedMorning;
+    if (!Array.isArray(expected) || !validDate(action.date) || action.slotId !== "morning") return false;
+    const actual = this.registry.dayItems.filter(i =>
+      i.date === action.date && i.slotId === action.slotId && i.state === "open");
+    if (actual.length !== expected.length || !actual.every((row, index) => {
+      const seen = expected[index];
+      return seen && seen.id === row.id && seen.updatedAt === row.updatedAt &&
+        seen.title === row.title && seen.weekMoveId === (row.weekMoveId ?? null);
+    })) return false;
+    const first = actual[0];
+    if (!first) return !action.overflowMode && !action.replaceItemId;
+    return action.overflowMode === "replace" && first.id === action.replaceItemId;
+  }
+
+  private canReplace(action: Extract<TimeUserAction, { type: "place-day-item" }>, now: number): boolean {
+    const date = action.date ?? dateKeyFromMs(now);
+    const item = this.registry.dayItems.find(row => row.id === action.replaceItemId);
+    if (!item || item.state !== "open" || item.date !== date || item.slotId !== action.slotId || item.calendarShield) return false;
+    return !item.weekMoveId || this.registry.weekMoves.some(move =>
+      move.id === item.weekMoveId && move.state === "open");
+  }
+
   applyAction(
     action: TimeUserAction,
     now = Date.now(),
@@ -1070,6 +1131,9 @@ export class TimeEngine {
       case "remove-week-move":
         return { mutatedRegistry: this.removeWeekMove(action.moveId, now) };
       case "place-day-item":
+        if (action.expectedMorning !== undefined && !this.matchesMorning(action)) return { mutatedRegistry: false };
+        if (action.overflowMode === "replace" && action.replaceItemId !== undefined &&
+            !this.canReplace(action, now)) return { mutatedRegistry: false };
         this.placeDayItem(action, now);
         return { mutatedRegistry: true };
       case "move-day-item":
@@ -1130,12 +1194,7 @@ export class TimeEngine {
         this.dismissAllTimeProposals();
         return { mutatedRegistry: false };
       case "ack-workbench-restart":
-        return {
-          mutatedRegistry: this.ackWorkbenchRestart(
-            { ...(action.settleCarryoverToWeek !== undefined ? { settleCarryoverToWeek: action.settleCarryoverToWeek } : {}) },
-            now,
-          ),
-        };
+        return { mutatedRegistry: this.ackWorkbenchRestart(action, now) };
       case "undo-time":
         return { mutatedRegistry: this.undoLastCommit() };
     }

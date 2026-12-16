@@ -71,6 +71,7 @@ export interface WeekMoveItem {
 
 export interface DaySlotItem {
   id: string;
+  sourceInboxId?: string;
   date: string; // YYYY-MM-DD
   slotId: TimeSlotId;
   title: string;
@@ -240,6 +241,15 @@ export interface TimeResolveResult {
   canUndo: boolean;
 }
 
+/** Only the rows that the person saw when choosing the first thing tomorrow.
+ * Omitted on ordinary planning, MCP and older clients. */
+export type MorningPreview = Array<{
+  id: string;
+  title: string;
+  updatedAt: number;
+  weekMoveId: string | null;
+}>;
+
 export type TimeUserAction =
   | {
       type: "add-week-move";
@@ -256,6 +266,8 @@ export type TimeUserAction =
   | { type: "remove-week-move"; moveId: string }
   | {
       type: "place-day-item";
+      sourceInboxId?: string;
+      expectedMorning?: MorningPreview;
       requestId?: string; // Optional UUID for one UI draft revision, never derived from its title.
       title: string;
       date?: string;
@@ -298,5 +310,12 @@ export type TimeUserAction =
   | { type: "create-calendar-shield"; itemId: string; startTime?: string; endTime?: string }
   | { type: "resolve-time-proposals"; decisions: TimeResolveDecision[] }
   | { type: "dismiss-all-time-proposals" }
-  | { type: "ack-workbench-restart"; settleCarryoverToWeek?: boolean }
+  | {
+      type: "ack-workbench-restart";
+      settleCarryoverToWeek?: boolean;
+      expectedToday?: string;
+      expectedWeekKey?: string;
+      expectedWeekOpenCount?: number;
+      expectedCarryoverIds?: string[];
+    }
   | { type: "undo-time" };
