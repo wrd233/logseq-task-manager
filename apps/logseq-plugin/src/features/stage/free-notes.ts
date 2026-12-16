@@ -4,6 +4,7 @@ import { hostDocument } from "../../host/panel-host.ts";
 import { findJournalPageByDay, journalDayFromMs } from "../agent-workspace/journal-inbox.ts";
 import type { FocusAnchor, FocusAnchorController } from "./focus-anchor.ts";
 import { restoreMountedCaret } from "./focus-navigation.ts";
+import { rememberProjectNote } from "./project-note-bookmarks.ts";
 
 const FREE_NOTES_HEADING = "自由随记";
 const AGENT_MARK_PROPERTY = "agent-ready";
@@ -117,7 +118,9 @@ export class FreeNotesStore {
           return prior;
         }
       }
-      return this.port.append(parent.uuid, text, attempt?.uuid);
+      const added = await this.port.append(parent.uuid, text, attempt?.uuid);
+      rememberProjectNote(scope, parent.uuid, added.uuid);
+      return added;
     });
   }
 
@@ -144,10 +147,12 @@ export class FreeNotesStore {
         await this.port.checkGraph(scope);
         if (row.uuid && current?.content === row.base && !editing) {
           await this.port.update(row.uuid, value);
-          row.base =
-            (await this.port.children(parentUuid)).find((block) => block.uuid === row.uuid)?.content ?? value;
+          const confirmed = (await this.port.children(parentUuid)).find((block) => block.uuid === row.uuid);
+          row.base = confirmed?.content ?? value;
+          if (confirmed?.content === value) rememberProjectNote(scope, parentUuid, confirmed.uuid);
         } else {
           const added = await this.port.append(parentUuid, value);
+          rememberProjectNote(scope, parentUuid, added.uuid);
           forked ||= Boolean(row.uuid);
           row.uuid = added.uuid;
           row.base = added.content;
@@ -543,6 +548,12 @@ export class FreeNotesController {
   private toolsBlockUuid: string | null = null;
   private blind: HTMLElement | null = null;
   private blindCleanup: (() => void) | undefined;
+  private tucked: { scope: FreeNotesScope; route: string | undefined; day: number; anchor: FocusAnchor; editor: Element } | undefined;
+  private readonly forgetTucked = () => {
+    this.tucked = undefined;
+    this.doc?.removeEventListener("pointerdown", this.forgetTucked, true);
+    this.doc?.removeEventListener("focusin", this.forgetTucked, true);
+  };
   private readonly drafts: BlindDrafts;
   private pad: OpenPad | null = null;
   private active = true;
@@ -628,11 +639,13 @@ export class FreeNotesController {
     if (typeof removePalette === "function") this.removePalette = removePalette;
     doc.addEventListener("keydown", this.onShortcut, true);
     const unsub = logseq.App.onRouteChanged?.(() => {
+      this.forgetTucked();
       this.blindCleanup?.();
       this.queueToolsRefresh();
     });
     if (typeof unsub === "function") this.unsubscribeRoute = unsub;
     const unsubGraph = logseq.App.onCurrentGraphChanged?.(() => {
+      this.forgetTucked();
       this.blindCleanup?.();
       clearTodayJournalCache();
       this.unmountTools();
@@ -694,8 +707,13 @@ export class FreeNotesController {
     if (!doc || !this.active || this.blind || this.focusAnchor.isComposing) return;
     const route = doc.defaultView?.location.hash;
     if (route && route !== "#/" && route !== "#/journals" && !route.startsWith("#/page/")) return;
-    const originalEditor = doc.activeElement;
-    const anchor = this.focusAnchor.captureAnchor();
+    let originalEditor = doc.activeElement;
+    // With BODY focused, a generic "first editor" lookup could expose a draft
+    // from another pane. Only a just-tucked, still-mounted source can resume.
+    const emptyFocus = !originalEditor || originalEditor === doc.body;
+    let anchor = emptyFocus ? null : this.focusAnchor.captureAnchor();
+    const tucked = emptyFocus ? this.tucked : undefined;
+    this.forgetTucked();
     this.onBeforeOpenUi?.();
     const scopePromise = this.currentScope().catch(() => null);
 
@@ -740,6 +758,16 @@ export class FreeNotesController {
         hint.textContent = "未找到原页，请先复制";
         return null;
       }
+      const sameContext = tucked && tucked.route === route && tucked.day === journalDayFromMs(Date.now())
+        && tucked.scope.graphId === scope.graphId && tucked.scope.kind === scope.kind
+        && tucked.scope.uuid === scope.uuid && tucked.scope.journalPage === scope.journalPage;
+      if (sameContext && tucked.editor.isConnected && tucked.editor.ownerDocument === doc
+        && tucked.editor.closest(".ls-block[blockid]")?.getAttribute("blockid") === tucked.anchor.uuid
+        && !tucked.editor.closest('[hidden],[aria-hidden="true"]')
+        && (!doc.documentElement.clientWidth || tucked.editor.getClientRects().length)) {
+        originalEditor = tucked.editor;
+        anchor = tucked.anchor;
+      }
       key = "tc/free-note/v1/" + JSON.stringify([
         scope.graphId, scope.kind, scope.uuid, scope.journalPage, anchor?.uuid ?? scope.uuid,
       ]);
@@ -750,6 +778,8 @@ export class FreeNotesController {
           draft = saved;
           input.value = saved.text;
           hint.textContent = "未提交 · 回车写入";
+        } else if (sameContext && !anchor) {
+          hint.textContent = "原段还有草稿，回原段再按快捷键";
         }
       } else if (input.value) checkpoint();
       return scope;
@@ -765,7 +795,7 @@ export class FreeNotesController {
         this.blindCleanup = undefined;
       }
     };
-    const dismiss = async (save: boolean, restore: boolean) => {
+    const dismiss = async (save: boolean, restore: boolean, onPaper = false) => {
       if (busy || retired) return;
       const scope = await ready;
       if (busy || retired || this.focusAnchor.isComposing) return;
@@ -797,6 +827,11 @@ export class FreeNotesController {
       if (retired) return;
       const ownedFocus = doc.activeElement === input || doc.activeElement === doc.body;
       retire();
+      if (onPaper && ownedFocus && scope && text.trim() && anchor && originalEditor?.tagName === "TEXTAREA") {
+        this.tucked = { scope, route, anchor, editor: originalEditor, day: journalDayFromMs(Date.now()) };
+        doc.addEventListener("pointerdown", this.forgetTucked, true);
+        doc.addEventListener("focusin", this.forgetTucked, true);
+      }
       if (!restore || !ownedFocus || !anchor || !scope) return;
       if (save && text.trim()) await new Promise<void>((resolve) => this.hostWindow().setTimeout(resolve, 60));
       const canReturn = () => this.active && !this.blind && !this.focusAnchor.isComposing
@@ -810,7 +845,8 @@ export class FreeNotesController {
     };
     const onOutsidePointer = (event: PointerEvent) => {
       if (this.focusAnchor.isComposing || strip.contains(event.target as Node | null)) return;
-      void dismiss(false, false).catch(this.notify);
+      const control = (event.target as Element | null)?.closest?.(".ls-block, input, textarea, button, a, [contenteditable=true]");
+      void dismiss(false, false, !control).catch(this.notify);
     };
     doc.addEventListener("pointerdown", onOutsidePointer, true);
     this.blindCleanup = retire;
@@ -1157,6 +1193,7 @@ export class FreeNotesController {
       this.refreshTimer = undefined;
     }
     this.doc?.removeEventListener("keydown", this.onShortcut, true);
+    this.forgetTucked();
     this.unmountTools();
     this.blindCleanup?.();
     this.blindCleanup = undefined;

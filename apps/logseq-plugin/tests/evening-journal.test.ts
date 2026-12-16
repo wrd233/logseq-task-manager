@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PageEntity } from "@logseq/libs/dist/LSPlugin";
+import { Window } from "happy-dom";
+import { FreeNotesStore } from "../src/features/stage/free-notes.ts";
 import {
   appendEveningNote,
   collectJournalFootprints,
@@ -186,4 +188,85 @@ test("project notes use native local-day child blocks, not journal items or adja
     change = true;
     await assert.rejects(() => readProjectFreeNotes(input), /图谱/);
   } finally { globalThis.logseq = previous; }
+});
+
+test("timestamp-less file graphs: bookmark only confirmed writes, reread current text and reject moved or stale notes", async (t) => {
+  const { readProjectFreeNotes } = await import("../src/features/stage/evening-journal.ts");
+  const previous = globalThis.logseq;
+  const win = new Window({ url: "http://localhost/" });
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: win, configurable: true });
+  let now = new Date("2026-11-30T23:59:50").getTime();
+  t.mock.method(Date, "now", () => now);
+  const id = (n: number) => "12345678-1111-4123-8abc-" + String(n).padStart(12, "0");
+  const scope = { graphId: "A:/g", kind: "page", uuid: id(1), routeName: "切换方案", title: "切换方案" } as const;
+  const parent = { uuid: id(2), content: "自由随记", parent: { uuid: id(1) } };
+  const page = { uuid: id(1), "original-name": "切换方案", "journal?": false };
+  let graph = "A";
+  let moved = false;
+  let changed = false;
+  let oldDate = false;
+  const input = { graphId: scope.graphId, date: "2026-11-30" };
+  const live = [{ uuid: id(3), content: "当时写下一句" }];
+  const calls: string[] = [];
+  globalThis.logseq = {
+    App: { getCurrentGraph: async () => ({ name: graph, url: "/g" }) },
+    DB: { datascriptQuery: async (query: string) => {
+      if (!query.includes("#uuid")) return [];  // file graph: no native :block/updated-at
+      calls.push(query);
+      if (changed) graph = "B";
+      return [
+        [{ uuid: id(3), content: "原处已改过\nid:: " + id(3), page,
+          parent: moved ? { ...parent, parent: { uuid: id(7) } } : parent,
+          ...(oldDate ? { "updated-at": now - 86400_000 } : {}) }],
+        [{ uuid: id(4), content: "无日期的旧随记", parent, page }],
+      ];
+    } },
+  } as unknown as typeof logseq;
+  const store = new FreeNotesStore({
+    roots: async () => [parent], createParent: async () => parent,
+    children: async () => live, checkGraph: async () => undefined,
+    isEditing: async () => false,
+    append: async () => live[0]!,
+    update: async (_, text) => { live[0]!.content = text; },
+  });
+  try {
+    assert.deepEqual(await readProjectFreeNotes(input), []);
+    await store.append(scope, live[0]!.content);
+    const stamp = now;
+    now += 20_000;
+    assert.deepEqual(await readProjectFreeNotes({ ...input, date: "2026-12-01" }), []);
+    const first = await readProjectFreeNotes(input);
+    assert.equal(first[0]?.blockUuid, id(3));
+    assert.equal(first[0]?.at, stamp);
+    assert.equal(first.length, 1);
+    assert.equal(first[0]!.text, "原处已改过");
+    assert.ok(calls.some(query => query.includes('#uuid "' + id(3) + '"')));
+    assert.equal(win.localStorage.length, 1);
+    const saved = win.localStorage.getItem(win.localStorage.key(0)!)!;
+    assert.ok(saved.includes(id(3)));
+    assert.doesNotMatch(saved, /当时写下|切换方案|原处已改过/u);
+    moved = true;
+    assert.deepEqual(await readProjectFreeNotes(input), []);
+    moved = false;
+    const rows = await store.read(scope, parent.uuid);
+    rows[0]!.value = "翌日续写";
+    await store.sync(scope, parent.uuid, rows);
+    oldDate = true;
+    const tomorrow = { ...input, date: "2026-12-01" };
+    assert.deepEqual(await readProjectFreeNotes(tomorrow), []);
+    oldDate = false;
+    assert.equal((await readProjectFreeNotes(tomorrow))[0]?.at, now);
+    changed = true;
+    await assert.rejects(() => readProjectFreeNotes(tomorrow), /图谱/);
+    graph = "A";
+    changed = false;
+    now += 4 * 86400_000;
+    assert.deepEqual(await readProjectFreeNotes(tomorrow), []);
+  } finally {
+    globalThis.logseq = previous;
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    await win.close();
+  }
 });

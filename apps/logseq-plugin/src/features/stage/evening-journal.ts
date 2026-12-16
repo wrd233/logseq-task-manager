@@ -3,6 +3,7 @@ import { dateKeyFromMs, offsetDate, validDate, type JournalTraceSource } from "@
 import { graphIdentity } from "../../graph-adapter.ts";
 import { currentGraphIsDb } from "../../source-identity.ts";
 import { journalDayFromMs, type JournalBlockCandidate } from "../agent-workspace/journal-inbox.ts";
+import { recentProjectNotes } from "./project-note-bookmarks.ts";
 
 /**
  * Collects today's native Logseq journal blocks for the Reflection Room's objective trace column.
@@ -52,8 +53,8 @@ interface ProjectNoteRow {
   content?: string;
   "updated-at"?: number;
   updatedAt?: number;
-  parent?: { content?: string };
-  page?: { name?: string; "original-name"?: string; originalName?: string; "journal?"?: boolean };
+  parent?: { uuid?: string; content?: string; parent?: { uuid?: string } };
+  page?: { uuid?: string; name?: string; "original-name"?: string; originalName?: string; "journal?"?: boolean };
 }
 
 /** On-demand only. The references stay inside Logseq, never in a shared catalog or Journal write. */
@@ -64,9 +65,10 @@ export async function readProjectFreeNotes(input: { graphId: string; date: strin
   await checkGraph(input.graphId);
   const start = Date.parse(input.date + "T00:00:00");
   const end = Date.parse(offsetDate(input.date, 1) + "T00:00:00");
-  const query = `[:find (pull ?b [:block/uuid :block/content :block/updated-at
-    {:block/parent [:block/content]}
-    {:block/page [:block/name :block/original-name :block/journal?]}])
+  const fields = `[:block/uuid :block/content :block/updated-at
+    {:block/parent [:block/uuid :block/content {:block/parent [:block/uuid]}]}
+    {:block/page [:block/uuid :block/name :block/original-name :block/journal?]}]`;
+  const query = `[:find (pull ?b ${fields})
     :where [?b :block/updated-at ?at] [(>= ?at ${start})] [(< ?at ${end})]
     [?b :block/parent ?parent] [?parent :block/content ?heading]
     [(clojure.string/starts-with? ?heading "自由随记")]
@@ -74,6 +76,25 @@ export async function readProjectFreeNotes(input: { graphId: string; date: strin
   const rows = await logseq.DB.datascriptQuery<Array<[ProjectNoteRow]>>(query);
   await checkGraph(input.graphId);
   if (!Array.isArray(rows)) throw new Error("项目随记暂时读不到");
+  // Logseq 0.10 file graphs may have no block timestamps. Only query UUIDs
+  // witnessed by this client on that date; never guess from an undated page.
+  const bookmarks = recentProjectNotes(input.graphId).filter((b) => b.at >= start && b.at < end);
+  const known = new Map(bookmarks.map((b) => [b.uuid, b]));
+  for (let i = 0; i < bookmarks.length; i += 32) {
+    // The SDK treats :in strings as strings rather than DataScript UUIDs.
+    // recentProjectNotes accepts only canonical UUIDs before this interpolation.
+    const ids = bookmarks.slice(i, i + 32).map((b) => `[?b :block/uuid #uuid "${b.uuid}"]`);
+    const clause = ids.length === 1 ? ids[0] : `(or ${ids.join(" ")})`;
+    const local = await logseq.DB.datascriptQuery<Array<[ProjectNoteRow]>>(`[:find (pull ?b ${fields}) :where ${clause}]`);
+    await checkGraph(input.graphId);
+    if (!Array.isArray(local)) throw new Error("项目随记暂时读不到");
+    for (const [item] of local) {
+      const ref = item?.uuid && known.get(item.uuid);
+      if (!ref || item.parent?.uuid !== ref.parent || item.parent.parent?.uuid !== ref.source
+        || (ref.kind === "page" && item.page?.uuid !== ref.source)) continue;
+      rows.push([{ ...item, "updated-at": item["updated-at"] ?? item.updatedAt ?? ref.at }]);
+    }
+  }
   const seen = new Set<string>();
   const notes: Array<{ blockUuid: string; text: string; at: number; title?: string }> = [];
   for (const [item] of rows) {

@@ -113,9 +113,13 @@ export const REFLECTION_CSS = `
 .tcs-reflection-trace.is-follow .tcs-rf-provenance { color: var(--paper-ink); }
 .tcs-rf-provenance { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .tcs-reflection-original { white-space: pre-wrap; padding: 8px 0 4px; }
-.tcs-reflection-more, .tcs-reflection-ideas { margin-top: 14px; font-size: 13px; color: var(--tcs-muted); }
-.tcs-reflection-more summary { cursor: pointer; margin-bottom: 8px; }
-.tcs-reflection-ideas { padding: 14px 0; border-top: 1px solid var(--paper-rule); }
+.tcs-reflection-ideas {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--tcs-muted);
+  padding: 14px 0;
+  border-top: 1px solid var(--paper-rule);
+}
 .tcs-reflection-idea ol { padding: 0 0 0 18px; color: var(--tcs-fg); line-height: 1.75; white-space: pre-wrap; }
 .tcs-reflection-idea time { display: inline; margin-right: 10px; }
 @container (max-width: 490px) {
@@ -132,6 +136,8 @@ export const REFLECTION_CSS = `
 }
 `;
 
+const FIRST_TRACES = 5;
+const MORE_TRACES = 12;
 const SIMPLE_QUESTIONS = [
   "今天有哪一刻，想多停一会儿？",
   "有什么事，跟早上想的不一样？",
@@ -245,6 +251,7 @@ export function createReflectionView(doc: Document, port: ReflectionViewPort): M
   let followed: string | undefined;
   let projectRecords: ReflectionTrace[] = [];
   let projectGeneration = 0;
+  let traceLimit = FIRST_TRACES;
   let lastTraceSig = "";
   let lastIdeaSig = "";
   const openOriginals = new Set<string>();
@@ -292,6 +299,7 @@ export function createReflectionView(doc: Document, port: ReflectionViewPort): M
     get("[data-rf-show-ideas]").setAttribute("aria-expanded", "false");
     ideas.hidden = true;
     projectGeneration++;
+    traceLimit = FIRST_TRACES;
     projectRecords = [];
     openOriginals.clear();
     tracesEl.replaceChildren();
@@ -341,17 +349,20 @@ export function createReflectionView(doc: Document, port: ReflectionViewPort): M
   const renderTraces = () => {
     if (aside.hidden || !bound()) return;
     const records = allTraces().sort((a, b) => (b.at ?? -1) - (a.at ?? -1));
-    const sig = JSON.stringify([records, visible?.journalAvailable]);
+    // A collapsed <details> still creates every hidden row. Materialise only what
+    // the reader asked for, keeping one project reference among the first five.
+    const top = records.slice(0, FIRST_TRACES);
+    const project = projectRecords[0];
+    if (project && !top.includes(project)) top.splice(FIRST_TRACES - 1, 1, project);
+    const shown = traceLimit === FIRST_TRACES ? top
+      : top.concat(records.filter((row) => !top.includes(row)).slice(0, traceLimit - FIRST_TRACES));
+    const remaining = records.length - shown.length;
+    const sig = JSON.stringify([shown, remaining, visible?.journalAvailable]);
     if (lastTraceSig === sig) return;
     lastTraceSig = sig;
-    const expanded = tracesEl.querySelector("details")?.open;
-    const top = records.slice(0, 5);
-    const project = projectRecords[0];
-    if (project && !top.includes(project)) top.push(project);
-    const more = records.filter((row) => !top.includes(row));
     tracesEl.innerHTML = `
-      ${top.length ? `<ul>${top.map(renderTrace).join("")}</ul>` : ""}
-      ${more.length ? `<details class="tcs-reflection-more" ${expanded ? "open" : ""}><summary>再看 ${more.length} 条</summary><ul>${more.map(renderTrace).join("")}</ul></details>` : ""}
+      ${shown.length ? `<ul>${shown.map(renderTrace).join("")}</ul>` : ""}
+      ${remaining ? inlineBtn(`再看 ${Math.min(MORE_TRACES, remaining)} 条`, "data-rf-more") : ""}
       ${!visible?.journalAvailable ? '<p class="tcs-rf-empty">这天的日记暂时读不到。</p>' : !top.length ? '<p class="tcs-rf-empty">这天还没有留下脚印。</p>' : ""}
     `;
     updateFollow();
@@ -545,7 +556,22 @@ export function createReflectionView(doc: Document, port: ReflectionViewPort): M
         renderTraces();
         renderIdeas();
         void readProjects();
-      } else projectGeneration++;
+      } else {
+        projectGeneration++;
+        traceLimit = FIRST_TRACES;
+      }
+    } else if (button.hasAttribute("data-rf-more")) {
+      const firstNew = traceLimit;
+      traceLimit += MORE_TRACES;
+      renderTraces();
+      if (!event.detail) {
+        const row = tracesEl.querySelectorAll<HTMLElement>("[data-rf-trace]")[firstNew];
+        if (row) {
+          row.tabIndex = -1;
+          row.focus({ preventScroll: true });
+          row.scrollIntoView?.({ block: "nearest" });
+        }
+      }
     } else if (button.hasAttribute("data-rf-project-retry")) {
       void readProjects();
     } else if (button.hasAttribute("data-rf-show-ideas")) {

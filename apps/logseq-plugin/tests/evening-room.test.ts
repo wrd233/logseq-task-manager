@@ -205,3 +205,39 @@ test("the final characters of a composition stay with the graph where input bega
     assert.equal(f.field().value, "暂存中文输入");
   } finally { await f.dispose(); }
 });
+
+test("a busy day shows five references first, keeps a project note in sight and never drops older originals", async () => {
+  const f = fixture();
+  try {
+    const at = Date.parse(day + "T13:00:00");
+    f.state.read = async () => Array.from({ length: 32 }, (_, i) =>
+      ({ blockUuid: "p" + i, text: "切换步骤 " + i, title: "栈桥", at: at - i * 1000 }));
+    const snapshot = reflectToday({
+      date: day, graphId: "G", journal: { graphId: "G", blocks: Array.from({ length: 8 }, (_, i) =>
+        ({ blockUuid: "j" + i, text: "下午补记 " + i, at: at + 1000 * (i + 1) })) },
+    });
+    f.view.update(snapshot);
+    f.type("留在手记里的原话");
+    f.click("[data-rf-reveal]");
+    await delay(0);
+    const mounted = () => Array.from(f.doc.querySelectorAll<HTMLElement>("[data-rf-trace]"), row => row.dataset.rfTrace);
+    assert.deepEqual(mounted(), ["journal:j7", "journal:j6", "journal:j5", "journal:j4", "project:p0"]);
+    f.click("[data-rf-more]");
+    f.view.update(snapshot);
+    assert.equal(mounted().length, 17);
+    f.view.update(journal(nextDay));
+    f.click("[data-rf-more]");
+    assert.equal(mounted().length, 29);
+    f.click("[data-rf-more]");
+    assert.equal(new Set(mounted()).size, 40);
+    assert.equal(f.doc.querySelector("[data-rf-more]"), null);
+    f.click('[data-rf-follow="project:p31"]');
+    assert.equal(f.field().value, "留在手记里的原话");
+    assert.equal(f.dates.at(-1), day);
+    f.click('[data-rf-open="project:p31"]');
+    assert.deepEqual(f.targets, [{
+      title: "切换步骤 31", workRef: { graphId: "G", rootUuid: "p31", kind: "logseq", sourceKind: "block" },
+    }]);
+    assert.equal(f.posts.length, 0);
+  } finally { await f.dispose(); }
+});

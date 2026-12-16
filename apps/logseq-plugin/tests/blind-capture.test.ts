@@ -232,3 +232,45 @@ test("editing a failed blind draft supersedes the old text instead of reviving i
     assert.equal((await f.open()).value, "");
   } finally { await f.dispose(); }
 });
+
+test("outside on blank paper, then Ctrl+. without refocus recovers only the same mounted editor and day", async (t) => {
+  const f = fixture();
+  let now = new Date("2026-12-16T19:30:00").getTime();
+  t.mock.method(Date, "now", () => now);
+  const noRefocus = async () => {
+    assert.equal(f.doc.activeElement, f.doc.body);
+    f.key(f.doc.body, ".", true);
+    await delay(0);
+    return f.doc.querySelector<HTMLInputElement>(".tc-free-blind input")!;
+  };
+  try {
+    f.type(await f.open(), "对照那张桥图");
+    f.outside();
+    await delay(0);
+    const reopened = await noRefocus();
+    assert.equal(reopened.value, "对照那张桥图");
+    f.key(reopened, "Escape");
+    await delay(0);
+    assert.equal(f.doc.activeElement, f.editor);
+    assert.equal(f.editor.selectionStart, 7);
+    for (const after of ["another-focus", "midnight", "unmounted"] as const) {
+      const old = await f.open();
+      assert.equal(old.value, "对照那张桥图");
+      f.outside();
+      await delay(0);
+      if (after === "another-focus") {
+        const button = f.doc.querySelector<HTMLButtonElement>("#elsewhere")!;
+        button.focus();
+        button.blur();
+      } else if (after === "midnight") now += 86400_000;
+      else f.editor.remove();
+      assert.equal((await noRefocus()).value, "", after);
+      const hint = f.doc.querySelector(".tc-free-blind-hint")?.textContent ?? "";
+      if (after === "unmounted") assert.match(hint, /原段.*草稿/);
+      else assert.doesNotMatch(hint, /草稿/);
+      f.outside();
+      await delay(0);
+    }
+    assert.equal(f.notes.length, 0);
+  } finally { await f.dispose(); }
+});
