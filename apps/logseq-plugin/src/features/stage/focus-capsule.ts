@@ -1007,7 +1007,8 @@ export class QuietFocusCapsule {
       return;
     }
     if (btn.hasAttribute("data-fc-retry-work")) {
-      void this.navigateWork(this.session);
+      if (this.session.lastBlockUuid) void this.restoreAnchor({ uuid: this.session.lastBlockUuid }, this.session);
+      else void this.navigateWork(this.session);
       return;
     }
     if (btn.hasAttribute("data-fc-zoom")) {

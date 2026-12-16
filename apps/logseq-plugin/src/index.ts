@@ -403,7 +403,12 @@ async function main(): Promise<void> {
     return result;
   };
   const returnToStageAnchor = async (anchor: FocusAnchor | null, session: ActiveFocusSession | null): Promise<FocusNavigationResult> => {
-    if (!session || (!session.workRef && !session.projectWorkKey)) return await focusAnchor!.navigateToAnchor(anchor);
+    if (!session) return await focusAnchor!.navigateToAnchor(anchor);
+    if (!session.workRef && !session.projectWorkKey) {
+      return session.stopNote && session.lastBlockUuid
+        ? await focusAnchor!.navigateFocusWork(session, anchor)
+        : await focusAnchor!.navigateToAnchor(anchor);
+    }
     const isFresh = focusAnchor!.beginNavigationIntent();
     const resolved = await resolveFocusSession(session);
     if (!isFresh()) return { status: "aborted" };
@@ -505,7 +510,7 @@ async function main(): Promise<void> {
     const result = await focusAnchor!.navigateJournal(graphId, day, page.uuid);
     if (result.status === "edited") return true;
     if (result.status === "page-only" || result.status === "located") {
-      void logseq.UI.showMsg("今日日记已打开，请点一下要写的位置", "warning");
+      void logseq.UI.showMsg(result.message ?? "今日日记已打开，请点一下要写的位置", "info");
       return true;
     }
     return false;

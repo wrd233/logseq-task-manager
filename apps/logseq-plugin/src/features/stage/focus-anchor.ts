@@ -306,14 +306,46 @@ export class FocusAnchorController {
     return this.navigateTarget({
       title: "今日日记",
       workRef: { kind: "logseq", graphId, rootUuid: pageUuid, sourceKind: "page" },
-    }, null, day);
+    }, null, { journalDay: day });
+  }
+
+  // Desktop creates a block even when its content is "". Hand focus to its
+  // real + affordance instead: Enter means "start a line", not "edit yesterday's
+  // import", and a visit alone remains read-only.
+  private async offerJournalLine(verify: () => Promise<boolean>, routed: boolean): Promise<FocusNavigationResult> {
+    const doc = this.doc!;
+    const find = () => {
+      const main = doc.getElementById("main-content-container");
+      const candidates = main?.querySelectorAll<HTMLElement>(
+        '.add-button-link-wrap[tabindex="0"], .ls-block:not([blockid]) > .flex-row > .flex-1[tabindex="0"]',
+      );
+      const visible = Array.from(candidates ?? []).filter(el =>
+        !el.closest('[hidden],[aria-hidden="true"],#right-sidebar,.references-blocks,.block-ref')
+        && (!doc.documentElement.clientWidth || el.getClientRects().length));
+      return visible.length === 1 ? visible[0] : null;
+    };
+    const until = Date.now() + (routed ? 600 : 0);
+    while (!find() && Date.now() < until) await new Promise<void>(resolve => setTimeout(resolve, 25));
+    if (!await verify()) return ABORTED;
+    const add = find();
+    if (add) {
+      add.focus();
+      if (doc.activeElement === add && await verify() && doc.activeElement === add) {
+        return { status: "page-only", message: "按 Enter 在今日日记另起一行" };
+      }
+    }
+    return { status: "page-only", message: "今日日记已打开，请点一下要写的位置" };
   }
 
   /**
    * An explicit paragraph is a promise; never substitute an unrelated paragraph.
    * A writing request with no such promise may choose the best native body.
    */
-  async navigateTarget(target: NavigationTarget, anchor?: FocusAnchor | null, journalDay?: number): Promise<FocusNavigationResult> {
+  async navigateTarget(
+    target: NavigationTarget,
+    anchor?: FocusAnchor | null,
+    { journalDay, manualStop }: { journalDay?: number; manualStop?: string } = {},
+  ): Promise<FocusNavigationResult> {
     if (this.composing || this.disposed) return ABORTED;
     if (!this.doc) return NO_SOURCE;
     if (this.lookup) this.lookup.started = true;
@@ -331,14 +363,13 @@ export class FocusAnchorController {
       }
       const rows = await this.containerChildren(container);
       const bodies = writingBlocks(container.root ? [...rows, { ...container.root, children: [] }] : rows);
-      // Prefer a native blank line. Otherwise continue at the end of the
-      // latest ordinary top-level paragraph; never create a placeholder.
       const journalLine = journalDay === undefined ? undefined : [...rows].reverse().find(row =>
-        !!row.uuid && typeof row.content === "string" && !row.content.trim())
-        ?? [...rows].reverse().find(row => bodies.has(row.uuid)
-          && !/^(?:自由随记\s*$|(?:TODO|LATER|DOING|NOW|DONE|CANCELED)\s)/u.test(row.content?.split("\n")[0] ?? ""));
-      const requested = anchor?.uuid ?? target.lastBlockUuid;
-      const stop = controlledStops(rows)[0]?.anchor;
+        !!row.uuid && typeof row.content === "string" && !row.content.trim() && !row.children?.length);
+      const requested = anchor?.uuid ?? target.lastBlockUuid ?? (container.kind === "block" ? container.uuid : undefined);
+      const stops = controlledStops(rows);
+      const stop = stops.length === 1 ? stops[0]?.anchor : undefined;
+      if (manualStop !== undefined && (!requested || stop !== requested || stops[0]?.text !== manualStop
+        || this.readRememberedAnchor(container) !== requested || !bodies.has(requested))) return NO_SOURCE;
       const uuid = journalDay !== undefined ? journalLine?.uuid : requested
         ? (bodies.has(requested) ? requested : null)
         : [stop, this.readRememberedAnchor(container)].find(id => id && bodies.has(id))
@@ -370,7 +401,7 @@ export class FocusAnchorController {
         return current?.uuid === container.uuid && current["journal?"] === true && current.journalDay === journalDay;
       };
       if (!uuid) {
-        if (journalDay !== undefined) return { status: "page-only", message: "今日日记已打开，请另起一行" };
+        if (journalDay !== undefined) return await this.offerJournalLine(verify, routed);
         return {
           status: "page-only",
           message: requested || stop ? "原段没找到，已打开原页" : "已打开原页，还没有正文，可在属性下方另起一段",
@@ -391,6 +422,21 @@ export class FocusAnchorController {
   }
 
   async navigateFocusWork(session: ActiveFocusSession, anchor?: FocusAnchor | null): Promise<FocusNavigationResult> {
+    // A typed timer title isn't an address. The saved UUID can be a page
+    // witness only when the unique live stop AND this graph's remembered
+    // source agree with this session. Never search for a page by title.
+    if (!session.workRef && !session.projectWorkKey && session.stopNote && session.lastBlockUuid) {
+      if (anchor && anchor.uuid !== session.lastBlockUuid) return NO_SOURCE;
+      const valid = this.beginNavigationIntent();
+      const graphId = await graphIdNow().catch(() => null);
+      if (!valid()) return ABORTED;
+      if (!graphId) return NO_SOURCE;
+      return this.navigateTarget({
+        title: session.title,
+        workRef: { kind: "logseq", graphId, sourceKind: "page", rootUuid: session.lastBlockUuid },
+        lastBlockUuid: session.lastBlockUuid,
+      }, anchor, { manualStop: session.stopNote });
+    }
     if (session.workRef?.kind !== "logseq") return NO_SOURCE;
     return this.navigateTarget({
       workRef: session.workRef,

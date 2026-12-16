@@ -562,6 +562,66 @@ test("a 503px comparison pane leaves both papers inside the writing column, incl
   }
 });
 
+test("manual timer follows its own verified pause across pages, never its label or an unrelated block", async t => {
+  const f = fixture(); t.after(f.close);
+  const manual = { ...session, workRef: null, title: "另一个同名项目", stopNote: "明天核对两轮靠泊" };
+  const stop = { uuid: "controlled", content: "上次停点 · 明天核对两轮靠泊\ntc-stop-anchor:: last" };
+  f.state.rows.unshift(stop);
+  f.focus.rememberAnchor({ graphId: workRef.graphId, kind: "page", routeName: page.name, uuid: page.uuid }, "last");
+  const res = await f.focus.navigateFocusWork(manual, { uuid: "last" });
+  assert.equal(res.status, "edited");
+  assert.deepEqual(f.events, ["route:" + page.name, "edit:last"]);
+  f.route(initial.name);
+  f.events.length = 0;
+  for (const bad of [
+    { ...manual, stopNote: "另一处停点" },
+    { ...manual, projectWorkKey: "unresolved" },
+    { ...manual, lastBlockUuid: "body" },
+  ]) assert.equal((await f.focus.navigateFocusWork(bad, { uuid: "last" })).status, "missing");
+  f.state.graph = { ...graph, url: "file:///other" };
+  assert.equal((await f.focus.navigateFocusWork(manual)).status, "missing");
+  f.state.graph = graph;
+  f.state.rows.unshift({ ...stop, uuid: "second" });
+  assert.equal((await f.focus.navigateFocusWork(manual)).status, "missing");
+  f.state.rows.splice(0, 2);
+  assert.equal((await f.focus.navigateFocusWork(manual)).status, "missing");
+  assert.deepEqual(f.events, []);
+});
+
+test("an explicit block remains the destination when its first child is also writable", async t => {
+  const f = fixture(); t.after(f.close);
+  const root = { uuid: "branch", content: "这才是目标", page: { id: page.id }, children: [rows[2]!] };
+  f.state.rows.push(root);
+  const scope = { ...workRef, sourceKind: "block" as const, rootUuid: root.uuid };
+  const result = await f.focus.navigateTarget({ ...target, workRef: scope });
+  assert.equal(result.status, "edited");
+  assert.deepEqual(f.events, ["route:branch", "edit:branch"]);
+});
+
+test("a full journal offers the native new-line control instead of editing the last imported note", async t => {
+  const f = fixture(); t.after(f.close);
+  const now = new Date();
+  const day = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+  const journal = { ...page, "journal?": true, journalDay: day };
+  Object.assign(f.editor, {
+    getPage: async () => journal,
+    getCurrentPage: async () => f.state.page.uuid === journal.uuid ? journal : initial,
+  });
+  f.state.rows.push({ uuid: "managed", content: "**[想法]** 桥洞 （来自 栈桥演练）" });
+  f.route(page.name);
+  const add = f.doc.createElement("div");
+  add.className = "add-button-link-wrap"; add.tabIndex = 0;
+  f.doc.querySelector("main")!.append(add);
+  add.addEventListener("click", () => f.events.push("create"));
+  const res = await f.focus.navigateJournal(workRef.graphId, day, journal.uuid);
+  assert.deepEqual(f.events, [], "opening the journal must not alter an existing row or insert a blank");
+  assert.equal(f.doc.activeElement, add);
+  assert.match(res.message ?? "", /Enter/u);
+  add.remove();
+  assert.equal((await f.focus.navigateJournal(workRef.graphId, day, journal.uuid)).status, "page-only");
+  assert.deepEqual(f.events, []);
+});
+
 test("journal handoff verifies the day's native editor, skips metadata and never creates placeholder text", async t => {
   const f = fixture(); t.after(f.close);
   const now = new Date();
