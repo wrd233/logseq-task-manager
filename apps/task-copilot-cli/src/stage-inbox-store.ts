@@ -281,25 +281,27 @@ export async function prepareWeeklyReview(options: {
   return { file, id, title: "复盘/" + week, proof: { digest: digest(block), insertedLineBreak } };
 }
 
-export async function undoWeeklyReview(directory: string, entry: StoredFlow): Promise<FlowFileChange | null> {
+export async function undoWeeklyReview(directory: string, entry: StoredFlow): Promise<FlowFileChange | string> {
   const week = isoWeekKeyFromMs(entry.at);
   const path = join(directory, "复盘___" + week + ".md");
   const id = reviewBlockId(week, entry.inboxId);
   // Recompute the path; an old row, switched graph or changed setting is
   // never authority to write to an arbitrary saved absolute path.
-  if (entry.reviewFilePath !== path || entry.targetId !== id || !entry.proof) return null;
+  if (!entry.proof || !entry.targetId) return "旧记录没有标明复盘原段。";
+  if (entry.reviewFilePath !== path || entry.targetId !== id) return "复盘位置已变化。";
   const before = await readFlowFile(path);
-  if (!before || before.split(id).length !== 2) return null;
+  if (!before?.includes(id)) return "没找到复盘原段。";
+  if (before.split(id).length !== 2) return "无法确认是哪一段复盘。";
   const marker = before.indexOf("\n    id:: " + id);
-  if (marker < 0) return null;
+  if (marker < 0) return "复盘位置已变化。";
   const start = before.lastIndexOf("\n", marker - 1) + 1;
   const end = before.indexOf("\n", marker + 1) + 1;
   const block = before.slice(start, end);
-  if (!end || !block.startsWith("  - ") || digest(block) !== entry.proof.digest) return null;
+  if (!end || !block.startsWith("  - ") || digest(block) !== entry.proof.digest) return "这段复盘已改过。";
   const rest = before.slice(end);
   // A child, continuation or extra property belongs to the user, even if
   // the first line is untouched. Only remove the block before a peer or EOF.
-  if (!/^(?:[ \t]*\r?\n)*(?: {0,2}(?:- |\* |#)|\s*$)/u.test(rest)) return null;
+  if (!/^(?:[ \t]*\r?\n)*(?: {0,2}(?:- |\* |#)|\s*$)/u.test(rest)) return "这段复盘下有补充。";
   let prefix = before.slice(0, start);
   if (!rest && entry.proof.insertedLineBreak) prefix = prefix.replace(/\r?\n$/u, "");
   return { path, before, after: prefix + rest };

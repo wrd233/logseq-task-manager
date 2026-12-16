@@ -1,4 +1,7 @@
 import test from "node:test";
+import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -289,4 +292,131 @@ test("两次原子替换之间意外停止：只在精确匹配的目标上补�
   await assert.rejects(readFile(marker, "utf8"), { code: "ENOENT" });
   await assert.rejects(reopened.applyAction(toReview()), /已经/u);
   assert.equal(await readFile(path, "utf8"), once);
+});
+
+test("另一编辑器在最终发布前同目录换入新文件：收件未变，原处完整保留外部版本", async t => {
+  const { open, inboxPath, stageWorkspaceDirectory } = await fixture(t);
+  const hub = open();
+  const result = await hub.applyAction(toReview());
+  const path = result.reviewFilePath!;
+  const state = await readFile(inboxPath, "utf8");
+  const competing = join(stageWorkspaceDirectory, "editor.tmp");
+  const replacement = (await readFile(path, "utf8")).replace(source, "同步工具刚刚保存的新版本");
+  await writeFile(competing, replacement);
+  const { rename, link } = fs;
+  let saved = false;
+  const compete = async (destination: unknown) => {
+    if (!saved && destination === path) {
+      saved = true;
+      await rename(competing, path);
+    }
+  };
+  // Exercise a real atomic save in the gap, not just an edit before the click.
+  fs.rename = async (from, to) => { await compete(to); await rename(from, to); };
+  fs.link = async (from, to) => { await compete(to); await link(from, to); };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(hub.applyAction(undo(result.snapshot.flowLedger![0]!.id)), /同步|改动|变化/u);
+  } finally {
+    fs.rename = rename;
+    fs.link = link;
+    syncBuiltinESMExports();
+  }
+  assert.equal(saved, true);
+  assert.equal(await readFile(path, "utf8"), replacement);
+  assert.equal(await readFile(inboxPath, "utf8"), state);
+  assert.equal((await open().snapshot()).inbox.some(row => row.id === first), false);
+});
+
+test("索引已经提交、只漏清理标记：以后人工改写的文件优先，不重放旧目标", async t => {
+  const { open, inbox, stateDirectory } = await fixture(t);
+  const saved = await open().applyAction(toReview());
+  const path = saved.reviewFilePath!;
+  const once = await readFile(path, "utf8");
+  const nextInbox = await inbox();
+  const marker = join(stateDirectory, "stage-inbox-transfer.json");
+  await writeFile(marker, JSON.stringify({
+    file: basename(path), pathHash: digest(path), oldTarget: null, newTarget: digest(once), oldInbox: null, nextInbox,
+  }));
+  const newer = once + "\n- 次日补录的现场意见\n";
+  await writeFile(path, newer);
+  await open().snapshot();
+  assert.deepEqual(await inbox(), nextInbox);
+  assert.equal(await readFile(path, "utf8"), newer);
+  await assert.rejects(readFile(marker, "utf8"), { code: "ENOENT" });
+});
+
+test("周项排进日程又挪到明晚：撤回原收件不能连带动这条日程", async t => {
+  const { open, time, inbox } = await fixture(t);
+  const hub = open();
+  const result = await hub.applyAction(toWeek());
+  const entry = result.snapshot.flowLedger![0]!;
+  await hub.applyAction({
+    type: "time", action: { type: "place-day-item", title: source, slotId: "morning", weekMoveId: entry.targetId! },
+  });
+  const id = (await time()).dayItems[0]!.id;
+  const date = result.snapshot.time!.tomorrowDate;
+  await hub.applyAction({ type: "time", action: { type: "move-day-item", itemId: id, date, slotId: "evening" } });
+  const moved = await time();
+  assert.equal(moved.dayItems[0]!.date, date);
+  assert.equal(moved.dayItems[0]!.slotId, "evening");
+  const reopened = open();
+  const refused = await reopened.applyAction(undo(entry.id));
+  assert.match(refused.snapshot.ledgerConflict?.message ?? "", /已排进日程.*保留安排/u);
+  assert.deepEqual(await time(), moved);
+  assert.deepEqual((await inbox()).archivedIds, [first]);
+  await reopened.applyAction(undo(entry.id, true));
+  assert.deepEqual(await time(), moved);
+  assert.deepEqual((await inbox()).archivedIds, []);
+});
+
+test("换名字后意外中止：首次读时间的 MCP 和工作台都必须见到恢复的原周计划", async t => {
+  const { open, timePath, inboxPath, stateDirectory, inbox } = await fixture(t);
+  const hub = open();
+  await hub.applyAction({ type: "time", action: { type: "add-week-move", title: "原来的安排" } });
+  const original = await readFile(timePath, "utf8");
+  await hub.applyAction(toWeek());
+  const changed = await readFile(timePath, "utf8");
+  const nextInbox = await inbox();
+  const nonce = randomUUID();
+  const marker = join(stateDirectory, "stage-inbox-transfer.json");
+  const saved = join(stateDirectory, ".flow-" + nonce + ".previous");
+  const stage = join(stateDirectory, ".flow-" + nonce + ".tmp");
+  await writeFile(marker, JSON.stringify({
+    nonce, file: basename(timePath), pathHash: digest(timePath), oldTarget: digest(original), newTarget: digest(changed),
+    oldInbox: null, nextInbox,
+  }));
+  await rm(inboxPath);
+  await fs.rename(timePath, stage);
+  await writeFile(saved, original);
+  const reopened = open();
+  const mcp = await reopened.getTimeHub().snapshot();
+  assert.deepEqual(mcp.weekMoves.map(row => row.title), ["原来的安排"]);
+  const workbench = await reopened.snapshot();
+  assert.deepEqual(workbench.time!.weekMoves, mcp.weekMoves);
+  assert.ok(workbench.inbox.some(row => row.id === first));
+  assert.equal(await readFile(timePath, "utf8"), original);
+  for (const path of [stage, saved, marker, inboxPath]) await assert.rejects(readFile(path), { code: "ENOENT" });
+});
+
+test("发布后、清理临时名字前中止：保留完整复盘、补齐一次索引", async t => {
+  const { open, stageWorkspaceDirectory, stateDirectory, inboxPath, inbox } = await fixture(t);
+  const result = await open().applyAction(toReview());
+  const path = result.reviewFilePath!;
+  const changed = await readFile(path, "utf8");
+  const nonce = randomUUID();
+  const marker = join(stateDirectory, "stage-inbox-transfer.json");
+  const stage = join(stageWorkspaceDirectory, ".flow-" + nonce + ".tmp");
+  await writeFile(marker, JSON.stringify({
+    nonce, file: basename(path), pathHash: digest(path), oldTarget: null, newTarget: digest(changed),
+    oldInbox: null, nextInbox: await inbox(),
+  }));
+  await rm(inboxPath);
+  await fs.link(path, stage);
+  const restored = await open().snapshot();
+  assert.deepEqual((await inbox()).archivedIds, [first]);
+  assert.equal(restored.flowLedger?.length, 1);
+  assert.equal(await readFile(path, "utf8"), changed);
+  assert.equal((await fs.stat(path)).nlink, 1);
+  for (const candidate of [marker, stage]) await assert.rejects(readFile(candidate), { code: "ENOENT" });
 });

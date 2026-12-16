@@ -233,6 +233,7 @@ export class StageHub {
   private readonly engine = new StageEngine();
   private readonly sseClients = new Set<ServerResponse>();
   private readonly waiters = new Set<Waiter>();
+  private inboxRecovery: Promise<void> | undefined;
   private consumedInboxIds = new Set<string>();
   private archivedInboxSignatures = new Set<string>();
   private readonly latestSignatureById = new Map<string, string>();
@@ -295,6 +296,17 @@ export class StageHub {
         ...(options.appleCalendar ? { appleCalendar: options.appleCalendar } : {}),
         ...(options.activateLogseq ? { activateLogseq: options.activateLogseq } : {}),
       });
+    this.timeHub.beforeFirstRead(() => this.restoreTransfers());
+  }
+
+  private restoreTransfers(): Promise<void> {
+    this.inboxRecovery ??= recoverInboxFlow(this.inboxStatePath, async () =>
+      this.reviewDirectory((await readJournalSignals(this.stateDirectory))?.graphPath)
+    ).catch((error: unknown) => {
+      this.inboxRecovery = undefined;
+      throw error;
+    });
+    return this.inboxRecovery;
   }
 
   getTimeHub(): TimeHub {
@@ -397,8 +409,7 @@ export class StageHub {
         throw new WorkspaceError("STAGE_DATA_UNREADABLE", "暂时无法读取季度安排，原文件未改动。请检查后重试。");
       }
     }
-    await recoverInboxFlow(this.inboxStatePath, async () =>
-      this.reviewDirectory((await readJournalSignals(this.stateDirectory))?.graphPath));
+    await this.restoreTransfers();
     const [inboxState, journalSignals, pendingCaptures] = await Promise.all([
       readStageInboxState(this.inboxStatePath),
       readJournalSignals(this.stateDirectory),
@@ -974,20 +985,18 @@ export class StageHub {
       const save = (file?: FlowFileChange) => this.storeTransfer({
         ...entry, undone: true, ...(keep ? { keptDestination: true } : {}),
       }, aliases, file);
-      let changed = false;
+      let reason: string | undefined;
       if (keep) await save();
       else if (entry.destination === "weekly-review") {
         const file = await undoWeeklyReview(await this.reviewDirectory(), entry);
-        if (file) await save(file);
-        else changed = true;
+        if (typeof file === "string") reason = file;
+        else await save(file);
       } else if (["week-move", "day-slot", "released"].includes(entry.destination)) {
-        changed = !await this.timeHub.transferInbox(entry, aliases, now, scope, save);
+        reason = await this.timeHub.transferInbox(entry, aliases, now, scope, save);
       } else await save();
-      if (changed) {
-        const what = entry.destination === "weekly-review" ? "复盘" : "安排";
-        const message = entry.proof
-          ? what + "已改动、被引用或找不到原处。仅放回收件，不改" + what + "？"
-          : "旧记录无法核实" + what + "。仅放回收件，保留原处？";
+      if (reason) {
+        const message = reason + (reason.startsWith("没找到") ? "只放回收件？" :
+          entry.destination === "weekly-review" ? "保留复盘原文，只放回收件？" : "保留安排，只放回收件？");
         // Reply only to the caller. Never broadcast a confirmation to other tabs.
         return { snapshot: { ...await this.snapshot(), ledgerConflict: { entryId: entry.id, message } }, archivedInboxIds: [] };
       }
@@ -1022,11 +1031,10 @@ export class StageHub {
           (row.keptDestination || (row.undone && !row.proof)) && isoWeekKeyFromMs(row.at) === isoWeekKeyFromMs(now))) {
         rejectFlow("本周复盘里已保留原记录，没再写一份。");
       }
-      const snap = await this.snapshot();
-      const item = snap.inbox.find(row => row.id === target.id);
-      const area = snap.areas.find(row => row.id === (action.areaId ?? item?.matchAreaIds[0]));
-      const project = snap.areas.flatMap(row => row.projects).find(row =>
-        row.workKey === (action.projectWorkKey ?? item?.matchProjectWorkKeys[0]));
+      // A possible match is not a user-confirmed backlink.
+      const snap = action.areaId || action.projectWorkKey ? await this.snapshot() : undefined;
+      const area = snap?.areas.find(row => row.id === action.areaId);
+      const project = snap?.areas.flatMap(row => row.projects).find(row => row.workKey === action.projectWorkKey);
       const written = await prepareWeeklyReview({
         directory: await this.reviewDirectory(), inboxId: target.id, aliases,
         summary: action.summary?.trim() || target.text, sourceLabel: source.sourceLabel,
@@ -2095,10 +2103,24 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
     ${STAGE_VIEW_CSS}
     .tcs-standalone-status { font-size: 11px; color: var(--tcs-muted); display: inline-flex; align-items: center; gap: 5px; }
+    .tcs-root .sa-facts { color: var(--tcs-muted); font-size: 12px; line-height: 1.6; }
+    .tcs-root .sa-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    .tcs-root .sa-proof { padding: 8px 0; font-size: 12px; line-height: 1.6; }
+    .tcs-root .sa-sheet { max-height: calc(100% - 40px); overflow: auto; }
+    .tcs-root .sa-sheet button:not(.tcs-btn) { border: 0; background: none; color: var(--tcs-primary); padding: 5px 0; font: inherit; text-align: left; cursor: pointer; }
+    .tcs-root .sa-sheet details { padding: 6px 0; }
+    .tcs-root .sa-sheet summary { cursor: pointer; }
+    .tcs-root .sa-sheet .tcs-restart-line { margin: 5px 0; }
+    .tcs-root .tcs-inbox-chip-btn { min-height: 27px; }
+    .tcs-root .tcs-inbox-actions { align-items: center; column-gap: 8px; }
+    .tcs-root .tcs-inbox-actions details { font-size: 12px; color: var(--tcs-muted); }
+    .tcs-root .tcs-inbox-actions summary { padding: 5px 0; cursor: pointer; }
+    .tcs-root .tcs-inbox-actions details:not([open]) summary { list-style: none; }
   </style>
 </head>
 <body>
   <div id="stage-root" style="width:100vw;height:100vh;"></div>
+  <div id="stage-feedback" hidden role="status" style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2000;max-width:80%;background:#332e28;color:#ede4d4;padding:10px 16px;border-radius:10px"></div>
   <div id="stage-offline" hidden role="status" style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2000;max-width:90%;background:#332e28;color:#ede4d4;padding:8px 16px;border-radius:12px">
     <span></span> <button type="button" style="color:#f3cd96;background:none;border:0;padding:10px;cursor:pointer">重新连接</button>
   </div>
@@ -2117,7 +2139,9 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
       let draggingInboxId = null;
       let areaDrag = null;
       let prevZoom = 0;
-      let restartSlideIndex = 0;
+      let batchUndo = null;
+      let ledgerConflict = null;
+      const feedback = document.getElementById("stage-feedback");
       const dismissedRestarts = new Set();
       let saInboxTab = "sweep";
       let saPickedTab = false;
@@ -2129,7 +2153,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
       async function api(path, body) {
         const res = await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
         const data = await res.json();
-        if (!res.ok) throw new Error(data?.error?.message || "STAGE_FAILED");
+        if (!res.ok) throw Object.assign(new Error(data?.error?.message || "STAGE_FAILED"), { code: data?.error?.code });
         return data.value;
       }
 
@@ -2137,6 +2161,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
       let lastRead = "";
       let writing = false;
       function disconnected(text) {
+        feedback.hidden = true;
         notice.hidden = false;
         notice.querySelector("span").textContent = text || (lastRead
           ? "伴随服务未连接，最后同步于 " + lastRead
@@ -2146,6 +2171,8 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
       }
       function received(next) {
         if (!next || !next.viewport) throw new Error("未收到安排");
+        if (!notice.hidden) feedback.hidden = true;
+        if (ledgerConflict && !next.flowLedger?.some(e => !e.undone && e.id === ledgerConflict.entryId)) ledgerConflict = null;
         snap = next;
         lastRead = new Date().toLocaleString("zh-CN", { hour12: false });
         notice.hidden = true;
@@ -2161,12 +2188,28 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
       async function dispatch(action) {
         if (!notice.hidden || writing) return false;
         writing = true;
+        feedback.hidden = true;
         try {
           const out = await api("/stage/action", { action });
+          if (action.type === "undo-ledger-entry") ledgerConflict = out.snapshot?.ledgerConflict || null;
+          if (action.type === "time" && action.action.settleCarryoverToWeek) batchUndo = out.snapshot?.version;
           received(out?.snapshot);
+          if (ledgerConflict) {
+            rootEl.querySelector("[data-sa-ledger-cancel]")?.focus();
+            return false;
+          }
+          if (out?.warning) {
+            feedback.textContent = out.warning;
+            feedback.hidden = false;
+            return false;
+          }
           return true;
-        } catch {
-          disconnected("未能确认是否保存，请重连核对后再试。");
+        } catch (error) {
+          if (["TIME_ACTION_REJECTED", "TIME_WRITE_FAILED", "INVALID_INPUT", "GRAPH_SCOPE_CHANGED", "CALENDAR_WRITE_FAILED"].includes(error.code)) {
+            feedback.textContent = error.message;
+            feedback.hidden = false;
+            await refresh();
+          } else disconnected("未能确认是否保存，请重连核对后再试。");
           return false;
         } finally { writing = false; }
       }
@@ -2188,14 +2231,19 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         let stageHtml = "";
         if (activeTab === "week" && snap.time) {
           const cap = snap.time.weekCapacity;
+          const calendar = snap.time.calendarDiagnostics;
+          const available = calendar?.status === "ok" && (!calendar.availability || calendar.availability === "ok");
           stageHtml = '<div class="tcs-time-wrap ' + anim + '">' +
-            '<div class="tcs-cal-strip"><div class="tcs-cal-days">' +
-            cap.dailyOverview.map((d) => '<span class="tcs-cal-day ' + (d.isToday ? "is-today" : "") + (d.busyMinutes > 0 ? " is-busy" : "") + '">' + esc(d.summary) + '</span>').join("") +
-            '</div><span>' + esc(cap.summary) + '</span></div>' +
-            '<div class="tcs-panel"><div style="display:flex;justify-content:space-between;align-items:center"><strong>本周推进块（' + cap.openMoveCount + '/' + cap.recommendedMax + '）</strong><span class="tcs-badge tcs-badge-mist">' + esc(cap.weekKey) + '</span></div>' +
-            (snap.time.weekMoves.length === 0 ? '<div class="tcs-blank-hint">本周尚未装入推进块</div>' : snap.time.weekMoves.map((m) =>
-              '<div class="tcs-move-row ' + (m.state === "done" ? "is-done" : "") + '"><div style="display:flex;justify-content:space-between;gap:8px"><strong>' + esc(m.title) + '</strong><span style="font-size:11px;color:var(--tcs-muted)">已投入 ' + m.actualMinutes + 'm</span></div>' +
-              '<div style="display:flex;gap:5px"><button class="tcs-btn tcs-btn-sm" data-sa-week-day="' + esc(m.id) + '|morning">排今日上午</button><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-week-toggle="' + esc(m.id) + '">' + (m.state === "done" ? "重开" : "完成") + '</button></div></div>'
+            (available ? '<div class="tcs-cal-strip"><div class="tcs-cal-days">' +
+              cap.dailyOverview.map((d) => '<span class="tcs-cal-day ' + (d.isToday ? "is-today" : "") + (d.busyMinutes > 0 ? " is-busy" : "") + '">' + esc(d.summary) + '</span>').join("") +
+              '</div><span>' + esc(cap.summary) + '</span></div>' : "") +
+            '<div class="tcs-panel"><div class="sa-row"><strong>本周安排' + (cap.openMoveCount ? " · 待做 " + cap.openMoveCount : "") +
+              '</strong><span class="sa-facts">' + esc(cap.weekKey) + ' 起' + (available ? "" : " · " + esc(cap.summary)) + '</span></div>' +
+            (snap.time.weekMoves.length === 0 ? '<div class="tcs-blank-hint">这周还没排事</div>' : snap.time.weekMoves.map((m) =>
+              '<div class="tcs-move-row ' + (m.state === "done" ? "is-done" : "") + '"><div class="sa-row"><strong>' + esc(m.title) + '</strong>' +
+              (m.actualMinutes ? '<span class="sa-facts">已投入 ' + m.actualMinutes + ' 分钟</span>' : "") + '</div>' +
+              '<div style="display:flex;gap:5px">' + (m.state === "done" ? "" : '<button class="tcs-btn tcs-btn-sm" data-sa-week-day="' + esc(m.id) + '|morning">排今日上午</button>') +
+              '<button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-week-toggle="' + esc(m.id) + '">' + (m.state === "done" ? "重开" : "完成") + '</button></div></div>'
             ).join("")) +
             '</div></div>';
         } else if (activeTab === "reflect") {
@@ -2235,7 +2283,8 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
               '</div></div>').join("") + '</div></div>';
         } else if (snap.viewport.zoomLevel === 0) {
           if (snap.areas.length === 0) {
-            stageHtml = '<div class="tcs-empty ' + anim + '"><strong>尚未建立季节领域星图</strong><div style="font-size:12px;color:var(--tcs-muted)">已发现 ' + snap.catalogCount + ' 项工作目录与 ' + snap.inbox.length + ' 条 Inbox。可一键生成初始虚态星图，或在 Codex / Antigravity 中调用 stage_propose_areas。</div><button class="tcs-btn tcs-btn-primary" data-coldstart>生成初始星图</button></div>';
+            stageHtml = '<div class="tcs-empty ' + anim + '"><strong>还没有领域</strong>' +
+              (snap.catalogCount ? '<button class="tcs-btn" data-coldstart>为 ' + snap.catalogCount + ' 项工作试分组</button>' : '') + '</div>';
           } else {
             const maxH = snap.areas.reduce((m, a) => Math.max(m, Math.round((a.pos ? a.pos.y : 0) + 290)), 460);
             const maxW = snap.areas.reduce((m, a) => Math.max(m, Math.round((a.pos ? a.pos.x : 0) + 296)), 640);
@@ -2257,7 +2306,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
                 (roleGhost ? '<div class="tcs-tone-ghost" style="margin-top:7px;padding:6px 8px;border-radius:7px;font-size:11.5px"><div style="font-weight:600;color:var(--tcs-primary)">' + esc(roleGhost.title) + '</div><div style="color:var(--tcs-muted);margin-top:2px">' + esc(roleGhost.reason) + '</div><div style="display:flex;justify-content:flex-end;gap:5px;margin-top:5px"><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss="' + esc(roleGhost.id) + '">× 散去</button><button class="tcs-btn tcs-btn-sm tcs-btn-primary" data-accept="' + esc(roleGhost.id) + '">✓ 确认</button></div></div>' : '') +
                 (a.annotation ? '<div class="tcs-badge-ghost" style="margin-top:8px;padding:4px 8px;border-radius:7px;font-size:11.5px">注：' + esc(a.annotation) + '</div>' : '') +
                 '</div>';
-            }).join("") + '</div><div class="tcs-dormant-bar"><span>当前活跃领域：' + snap.areas.length + ' 个' + (snap.unassignedWorks && snap.unassignedWorks.length > 0 ? ' · 暂放未归类：' + snap.unassignedWorks.length + ' 项' : '') + '</span><span>空间方位已锚定</span></div></div>';
+            }).join("") + '</div><div class="tcs-dormant-bar"><span>当前活跃领域：' + snap.areas.length + ' 个' + (snap.unassignedWorks && snap.unassignedWorks.length > 0 ? ' · 暂放未归类：' + snap.unassignedWorks.length + ' 项' : '') + '</span></div></div>';
           }
         } else if (snap.viewport.zoomLevel === 1 && area) {
           stageHtml = '<div class="tcs-l1-wrap ' + anim + '"><div class="tcs-l1-hero"><strong>' + esc(area.name) + '</strong> <span class="tcs-badge ' + (area.focusRole === "main" ? "tcs-badge-main" : "tcs-badge-mist") + '">' + esc(roleLabel(area.focusRole)) + '</span><div style="font-size:12px;color:var(--tcs-muted);margin-top:3px">' + esc(area.pulseLabel) + '</div>' +
@@ -2275,7 +2324,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           const ghosts = snap.ghostProposals.filter((g) => g.projectWorkKey === proj.workKey);
           stageHtml = '<div class="tcs-l2-wrap ' + anim + '"><div class="tcs-l2-flex"><div class="tcs-l2-parent" data-node-id="' + esc(proj.workKey) + '" data-drop-proj="' + esc(area.id) + '|' + esc(proj.workKey) + '"><div style="font-size:11px;color:var(--tcs-muted)">' + esc(area.name) + '</div><strong style="font-size:15px">' + esc(proj.title) + '</strong><div class="tcs-card-sub" style="margin-top:5px">' + esc(proj.subtitle || proj.pulseLabel) + '</div><div style="font-size:11.5px;color:var(--tcs-muted);margin-top:6px">' + esc(proj.pulseLabel) + '</div></div>' +
             '<div class="tcs-l2-children">' +
-            (proj.childWorks && proj.childWorks.length > 0 ? '<div class="tcs-branch-section"><span>原生嵌套子对象（' + proj.childWorks.length + '）</span></div>' + proj.childWorks.slice(0, 8).map((c) => '<div class="tcs-l2-node"><strong>' + esc(c.title) + '</strong><div style="font-size:11.5px;color:var(--tcs-muted);margin-top:3px">' + esc(c.subtitle) + '</div></div>').join("") : '') +
+            (proj.childWorks && proj.childWorks.length > 0 ? '<div class="tcs-branch-section"><span>子项（' + proj.childWorks.length + '）</span></div>' + proj.childWorks.slice(0, 8).map((c) => '<div class="tcs-l2-node"><strong>' + esc(c.title) + '</strong><div style="font-size:11.5px;color:var(--tcs-muted);margin-top:3px">' + esc(c.subtitle) + '</div></div>').join("") : '') +
             proj.advancements.map((adv) => '<div class="tcs-l2-node"><strong>' + esc(adv.title) + '</strong><div style="font-size:11.5px;color:var(--tcs-muted);margin-top:3px">' + esc(adv.reason) + '</div></div>').join("") +
             ghosts.map((g, i) => '<div class="tcs-l2-node tcs-tone-ghost tcs-anim-sprout" style="animation-delay:' + (i * 120) + 'ms"><strong>' + esc(g.title) + '</strong><div style="font-size:11.5px;color:var(--tcs-muted);margin:4px 0 8px">' + esc(g.reason) + '</div><div style="display:flex;justify-content:flex-end;gap:6px"><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-dismiss="' + esc(g.id) + '">× 散去</button><button class="tcs-btn tcs-btn-sm tcs-btn-primary" data-accept="' + esc(g.id) + '">✓ 留下</button></div></div>').join("") +
             '</div></div></div>';
@@ -2310,53 +2359,76 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         }
         const renderInboxCard = (i) => {
           const badges = [];
-          if (i.immuneToCooling) badges.push('<span class="tcs-badge tcs-badge-mismatch">免 14 天冷却</span>');
-          if (i.failSafe) badges.push('<span class="tcs-badge tcs-badge-amber">兜底防漏</span>');
           if (i.sprouting && i.threadLabel) badges.push('<span class="tcs-badge tcs-badge-teal">' + esc(i.threadLabel) + '</span>');
           if (i.pendingJournalFlush) badges.push('<span class="tcs-badge tcs-badge-ghost">待落日记</span>');
-          const acts = i.cooled ? "" : i.pocket === "sweep"
-            ? '<div class="tcs-inbox-actions"><button class="tcs-inbox-chip-btn is-primary" data-sa-sweep-done="' + esc(i.id) + '">办完划掉</button><button class="tcs-inbox-chip-btn" data-sa-sweep-tomorrow="' + esc(i.id) + '">锁进明日</button><button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|commit">转别忘</button><button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|spark">退回想法</button></div>'
-            : i.pocket === "commit"
-              ? '<div class="tcs-inbox-actions"><button class="tcs-inbox-chip-btn is-primary" data-sa-sweep-done="' + esc(i.id) + '">已办妥</button><button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|sweep">降为小尾巴</button><button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|spark">退回想法</button></div>'
-              : '<div class="tcs-inbox-actions"><button class="tcs-inbox-chip-btn is-primary" data-sa-review="' + esc(i.id) + '">沉淀周复盘</button><button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|sweep">转小尾巴</button><button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|commit">转别忘</button><button class="tcs-inbox-chip-btn" data-sa-archive-one="' + esc(i.id) + '">释怀</button></div>';
+          const pocket = (key, label) => '<button class="tcs-inbox-chip-btn" data-sa-pocket="' + esc(i.id) + '|' + key + '">' + label + '</button>';
+          const done = '<button class="tcs-inbox-chip-btn" data-sa-sweep-done="' + esc(i.id) + '">从清单划掉</button>';
+          const main = i.pocket === "commit"
+            ? '<button class="tcs-inbox-chip-btn is-primary" data-sa-inbox-week="' + esc(i.id) + '">放入本周</button>' + done
+            : i.pocket === "spark" ? '<button class="tcs-inbox-chip-btn is-primary" data-sa-review="' + esc(i.id) + '">写入周复盘</button>' +
+              '<button class="tcs-inbox-chip-btn" data-sa-archive-one="' + esc(i.id) + '">归档</button>'
+            : done + '<button class="tcs-inbox-chip-btn" data-sa-sweep-tomorrow="' + esc(i.id) + '">明天再看</button>';
+          const acts = i.cooled
+            ? '<button class="tcs-inbox-chip-btn" data-sa-archive-one="' + esc(i.id) + '">归档</button>'
+            : '<div class="tcs-inbox-actions">' + main + '<details><summary>移到</summary>' +
+            (i.pocket === "commit" ? "" : pocket("commit", "别忘")) + (i.pocket === "spark" ? "" : pocket("spark", "想法")) +
+            (i.pocket === "sweep" ? "" : pocket("sweep", "小尾巴")) + '</details></div>';
           return '<div class="tcs-inbox-card ' + (snap.viewport.selectedInboxId === i.id ? "tcs-tone-amber tcs-amber-resonate" : "") + (i.cooled ? " is-dimmed" : "") + '" draggable="true" data-inbox-id="' + esc(i.id) + '">' +
             (badges.length > 0 ? '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px">' + badges.join("") + '</div>' : '') +
             '<div style="font-size:12px">' + esc(i.text) + '</div><div style="font-size:10.5px;color:var(--tcs-muted);margin-top:4px">' + esc(i.sourceLabel) + (i.ageDays > 0 ? ' · ' + i.ageDays + '天前' : '') + '</div>' + acts + '</div>';
         };
         const cooledHtml = saInboxTab === "spark" && cooledInbox.length > 0
-          ? '<details class="tcs-cooled-box"><summary><span>14 天自然收起（' + cooledInbox.length + ' · 不含承诺）</span><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-archive-cooled>一键释怀</button></summary><div class="tcs-cooled-list">' + cooledInbox.map(renderInboxCard).join("") + '</div></details>'
+          ? '<details class="tcs-cooled-box"><summary>已收起的旧想法（' + cooledInbox.length + '）</summary><div class="tcs-cooled-list">' + cooledInbox.map(renderInboxCard).join("") + '</div></details>'
           : "";
         const saPocketTabs = '<div class="tcs-pocket-tabs">' +
           '<button class="tcs-pocket-tab ' + (saInboxTab === "sweep" ? "is-active" : "") + '" data-sa-inbox-tab="sweep">小尾巴 ' + sweepInbox.length + '</button>' +
           '<button class="tcs-pocket-tab ' + (saInboxTab === "commit" ? "is-active" : "") + '" data-sa-inbox-tab="commit">别忘 ' + commitInbox.length + '</button>' +
           '<button class="tcs-pocket-tab ' + (saInboxTab === "spark" ? "is-active" : "") + '" data-sa-inbox-tab="spark">想法 ' + sparkInbox.length + '</button>' +
-          '<button class="tcs-pocket-tab ' + (saInboxTab === "ledger" ? "is-active" : "") + '" data-sa-inbox-tab="ledger">台账 ' + ledgerList.filter((e) => !e.undone).length + '</button>' +
+          '<button class="tcs-pocket-tab ' + (saInboxTab === "ledger" ? "is-active" : "") + '" data-sa-inbox-tab="ledger">去向 ' + ledgerList.filter((e) => !e.undone).length + '</button>' +
           '</div>';
         const curSaList = saInboxTab === "sweep" ? sweepInbox : saInboxTab === "commit" ? commitInbox : sparkInbox;
+        const renderFlow = (entry) => {
+          const conflict = !entry.undone && ledgerConflict?.entryId === entry.id;
+          const action = entry.undone
+            ? '<span class="sa-facts">' + (entry.keptDestination ? "已放回收件，未改原处" : "已撤回") + '</span>'
+            : conflict ? "" : '<button class="tcs-inbox-chip-btn" data-sa-undo-ledger="' + esc(entry.id) + '">撤回</button>';
+          return '<div class="tcs-ledger-row ' + (entry.undone ? "is-undone" : "") + '">' +
+            '<div class="sa-row"><span class="sa-facts">' + esc(entry.destinationLabel) + '</span>' + action + '</div>' +
+            '<div>' + esc(entry.text) + '</div>' +
+            (conflict ? '<div class="sa-proof" role="alert">' + esc(ledgerConflict.message) +
+              '<div class="sa-row"><button class="tcs-inbox-chip-btn" data-sa-ledger-cancel>取消</button>' +
+              '<button class="tcs-inbox-chip-btn is-primary" data-sa-ledger-keep="' + esc(entry.id) + '">仅放回收件</button></div></div>' : "") + '</div>';
+        };
+        const liveFlows = ledgerList.filter(row => !row.undone);
+        const history = ledgerList.filter(row => row.undone);
         const saInboxBody = saInboxTab === "ledger"
-          ? (ledgerList.length === 0 ? '<div style="padding:14px;font-size:12px;color:var(--tcs-muted)">近 7 天暂无流转记录</div>' : ledgerList.map((e) => '<div class="tcs-ledger-row ' + (e.undone ? "is-undone" : "") + '"><div style="display:flex;justify-content:space-between;gap:6px"><span class="tcs-badge tcs-badge-teal">' + esc(e.destinationLabel) + '</span>' + (!e.undone ? '<button class="tcs-inbox-chip-btn" data-sa-undo-ledger="' + esc(e.id) + '">撤回</button>' : '<span>已撤回</span>') + '</div><div>' + esc(e.text) + '</div></div>').join(""))
-          : (curSaList.length === 0 ? '<div style="padding:14px;font-size:12px;color:var(--tcs-muted)">当前口袋为空</div>' : curSaList.map(renderInboxCard).join("")) + cooledHtml;
+          ? (ledgerList.length === 0 ? '<p class="sa-facts">近 7 天没有记录</p>' : liveFlows.map(renderFlow).join("") +
+            (history.length ? '<details class="sa-proof"><summary style="cursor:pointer">已撤回（' + history.length + '）</summary>' +
+              history.map(renderFlow).join("") + '</details>' : ""))
+          : (curSaList.length === 0 ? '<p class="sa-facts">暂无收件</p>' : curSaList.map(renderInboxCard).join("")) + cooledHtml;
 
         const activeRestart = snap.restartDeck && !dismissedRestarts.has(snap.restartDeck.id) ? snap.restartDeck : null;
         let restartHtml = "";
-        if (activeRestart && activeRestart.slides && activeRestart.slides.length > 0) {
-          restartSlideIndex = Math.max(0, Math.min(activeRestart.slides.length - 1, restartSlideIndex));
-          const sl = activeRestart.slides[restartSlideIndex];
-          const isFirst = restartSlideIndex === 0;
-          const isLast = restartSlideIndex === activeRestart.slides.length - 1;
-          restartHtml = '<div class="tcs-restart-overlay"><div class="tcs-restart-card tcs-anim-in">' +
-            '<div class="tcs-restart-meta"><span>' + esc(sl.kicker) + '</span><div style="display:flex;align-items:center;gap:10px"><span>' + sl.index + ' / ' + sl.total + '</span><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-restart-skip>Esc 跳过</button></div></div>' +
-            '<div class="tcs-restart-main"><div class="tcs-restart-heading">' + esc(sl.heading) + '</div><div class="tcs-restart-lines">' +
-            sl.lines.slice(0, 3).map((l) => '<div class="tcs-restart-line">' + esc(l) + '</div>').join("") +
-            '</div></div>' +
-            '<div class="tcs-restart-foot"><span class="tcs-restart-kbd">' + (isLast ? "方向左键 上一页 · Esc 跳过" : "空格 / 方向右键 下一页 · Esc 跳过") + '</span><div class="tcs-restart-actions">' +
-            (!isFirst ? '<button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-restart-prev>上一页</button>' : '') +
-            (isLast
-              ? (activeRestart.canSettleCarryover ? '<button class="tcs-btn tcs-btn-sm" data-sa-restart-settle>旧遗留退回本周</button>' : '') +
-                (activeRestart.exitAreaId ? '<button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-restart-exit="maintenance">转入维护</button><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-restart-exit="parked">移入搁置</button>' : '') +
-                '<button class="tcs-btn tcs-btn-sm tcs-btn-primary" data-sa-restart-start>' + esc(activeRestart.primaryActionLabel) + '</button>'
-              : '<button class="tcs-btn tcs-btn-sm tcs-btn-primary" data-sa-restart-next>下一页</button>') +
-            '</div></div></div></div>';
+        if (activeRestart) {
+          const promises = activeRestart.promises || [];
+          const changes = activeRestart.changes || [];
+          const carry = activeRestart.carryover;
+          const note = (id, title) => '<button type="button" data-sa-note="' + esc(id) + '">' + esc(title) + '</button>';
+          const project = (id, title) => snap.areas.some(a => a.projects.some(p => p.workKey === id))
+            ? '<button type="button" data-sa-project="' + esc(id) + '">' + esc(title) + '</button>'
+            : '<span>' + esc(title) + '</span>';
+          restartHtml = '<div class="tcs-restart-overlay"><div class="tcs-restart-card sa-sheet" role="dialog" aria-label="这几天">' +
+            '<div class="sa-row"><strong>' + esc(activeRestart.title) + '</strong>' +
+              '<button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-restart-skip>稍后看</button></div>' +
+            promises.map(p => '<div class="tcs-restart-line">' + note(p.id, p.text) +
+              '<div class="sa-facts">' + [p.date ? "约定 " + p.date : "", p.recorded ? "记录 " + p.recorded : ""].filter(Boolean).map(esc).join(" · ") + '</div></div>').join("") +
+            (activeRestart.slides[0]?.lines || []).map((text, i) => '<div class="tcs-restart-line">' +
+              (i === 0 ? project(activeRestart.projectWorkKey, text) : esc(text)) + '</div>').join("") +
+            (changes.length ? '<details><summary>其他更新 ' + changes.length + '</summary>' + changes.map(row =>
+              '<div class="sa-proof">' + (row.kind === "note" ? note(row.id, row.title) : project(row.id, row.title)) +
+              ' <span class="sa-facts">' + esc(new Date(row.updatedAt).toLocaleDateString("zh-CN")) + '</span></div>').join("") + '</details>' : "") +
+            (carry ? '<div class="sa-proof">' + esc(carry.label) + '</div><button class="tcs-btn tcs-btn-sm" data-sa-restart-settle>放回本周</button>' : "") +
+            '</div></div>';
         }
 
         rootEl.innerHTML =
@@ -2366,19 +2438,21 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           (activeTab === "season" ? '<button class="tcs-btn" data-zoom-out ' + (snap.viewport.zoomLevel === 0 && !cold ? "disabled" : "") + '>拉远</button><span style="font-size:12px;font-weight:600">' + (area ? esc(area.name) + (proj ? " / " + esc(proj.title) : "") : "") + '</span>' : '') +
           '</div>' +
           '<div class="tcs-bar-right"><span class="tcs-standalone-status"><span class="tcs-dot" style="background:var(--tcs-success)"></span>最近同步于 ' + esc(lastRead) + '</span>' +
-          (activeTab === "season" ? '<button class="tcs-btn" data-coldstart>生成初始星图</button>' : '') +
+          (activeTab === "season" && snap.areas.length ? '<button class="tcs-btn" data-coldstart>调整分组</button>' : '') +
+          (snap.time?.canUndo && batchUndo === snap.version ? '<button class="tcs-btn" data-sa-carry-undo>撤销放回本周</button>' : '') +
           (snap.canUndo ? '<button class="tcs-btn tcs-btn-ghost" data-undo>撤销</button>' : '') +
           '<button class="tcs-btn tcs-btn-ghost" data-toggle-theme>' + (theme === "dark" ? "浅色" : "深色") + '</button></div></div>' +
           '<div class="tcs-body"><div class="tcs-stage-wrap"><div class="tcs-stage">' + stageHtml + '</div>' + radarHtml + pillHtml + restartHtml + '</div>' +
-          '<aside class="tcs-inbox-pane"><div class="tcs-inbox-head"><strong>随想三口袋 (' + activeInbox.length + ')</strong><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-refine-ai>AI 轻梳理</button></div>' + saPocketTabs + icloudDiag + '<div class="tcs-inbox-list">' +
+          '<aside class="tcs-inbox-pane"><div class="tcs-inbox-head"><strong>收件 (' + activeInbox.length + ')</strong><button class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sa-refine-ai>AI 轻梳理</button></div>' + saPocketTabs + icloudDiag + '<div class="tcs-inbox-list">' +
           saInboxBody +
           '</div></aside></div></div>';
       }
 
       rootEl.addEventListener("click", (e) => {
-        const t = e.target.closest("[data-sa-inbox-tab],[data-sa-refine-ai],[data-sa-sweep-done],[data-sa-sweep-tomorrow],[data-sa-pocket],[data-sa-review],[data-sa-archive-one],[data-sa-undo-ledger],[data-sa-restart-skip],[data-sa-restart-prev],[data-sa-restart-next],[data-sa-restart-settle],[data-sa-restart-exit],[data-sa-restart-start],[data-sa-tab],[data-sa-week-day],[data-sa-week-toggle],[data-sa-carry],[data-sa-focus],[data-sa-shield],[data-sa-day-toggle],[data-sa-focus-pause],[data-sa-focus-finish],[data-zoom-out],[data-coldstart],[data-undo],[data-toggle-theme],[data-cs-commit],[data-cs-dismiss],[data-accept],[data-dismiss],[data-accept-all],[data-dismiss-all],[data-archive-cooled],[data-open-proj],[data-open-area],[data-inbox-id]");
+        if (e.target.closest("summary")) return;
+        const t = e.target.closest("[data-sa-inbox-tab],[data-sa-refine-ai],[data-sa-sweep-done],[data-sa-sweep-tomorrow],[data-sa-pocket],[data-sa-review],[data-sa-archive-one],[data-sa-undo-ledger],[data-sa-restart-skip],[data-sa-restart-settle],[data-sa-project],[data-sa-note],[data-sa-inbox-week],[data-sa-ledger-keep],[data-sa-ledger-cancel],[data-sa-carry-undo],[data-sa-tab],[data-sa-week-day],[data-sa-week-toggle],[data-sa-carry],[data-sa-focus],[data-sa-shield],[data-sa-day-toggle],[data-sa-focus-pause],[data-sa-focus-finish],[data-zoom-out],[data-coldstart],[data-undo],[data-toggle-theme],[data-cs-commit],[data-cs-dismiss],[data-accept],[data-dismiss],[data-accept-all],[data-dismiss-all],[data-open-proj],[data-open-area],[data-inbox-id]");
         if (!t || !snap) return;
-        if (t.dataset.saInboxTab) { saInboxTab = t.dataset.saInboxTab; saPickedTab = true; render(); return; }
+        if (t.dataset.saInboxTab) { feedback.hidden = true; saInboxTab = t.dataset.saInboxTab; saPickedTab = true; render(); return; }
         if (t.hasAttribute("data-sa-refine-ai")) { void dispatch({ type: "refine-inbox-ai" }); return; }
         if (t.dataset.saSweepDone) { e.stopPropagation(); void dispatch({ type: "sweep-complete", inboxId: t.dataset.saSweepDone, disposition: "done" }); return; }
         if (t.dataset.saSweepTomorrow) { e.stopPropagation(); void dispatch({ type: "sweep-complete", inboxId: t.dataset.saSweepTomorrow, disposition: "tomorrow" }); return; }
@@ -2386,44 +2460,51 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         if (t.dataset.saReview) { e.stopPropagation(); void dispatch({ type: "archive-to-review", inboxId: t.dataset.saReview }); return; }
         if (t.dataset.saArchiveOne) { e.stopPropagation(); void dispatch({ type: "archive-inbox-items", inboxIds: [t.dataset.saArchiveOne] }); return; }
         if (t.dataset.saUndoLedger) { e.stopPropagation(); void dispatch({ type: "undo-ledger-entry", entryId: t.dataset.saUndoLedger }); return; }
+        if (t.dataset.saInboxWeek) {
+          const item = snap.inbox.find(row => row.id === t.dataset.saInboxWeek);
+          if (item) void dispatch({ type: "time", action: {
+            type: "add-week-move", title: item.text.slice(0, 120), sourceInboxId: item.id,
+          } });
+          return;
+        }
+        if (t.hasAttribute("data-sa-ledger-cancel")) { ledgerConflict = null; render(); return; }
+        if (t.dataset.saLedgerKeep && ledgerConflict?.entryId === t.dataset.saLedgerKeep) {
+          void dispatch({ type: "undo-ledger-entry", entryId: t.dataset.saLedgerKeep, keepDestination: true });
+          return;
+        }
+        if (t.hasAttribute("data-sa-carry-undo") && batchUndo === snap.version) {
+          void dispatch({ type: "time", action: { type: "undo-time" } });
+          return;
+        }
         const activeRestart = snap.restartDeck && !dismissedRestarts.has(snap.restartDeck.id) ? snap.restartDeck : null;
-        if (t.hasAttribute("data-sa-restart-skip") && activeRestart) {
+        if (activeRestart && t.hasAttribute("data-sa-restart-skip")) {
           dismissedRestarts.add(activeRestart.id);
-          restartSlideIndex = 0;
-          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } });
-          return;
-        }
-        if (t.hasAttribute("data-sa-restart-next") && activeRestart) {
-          restartSlideIndex = Math.min(activeRestart.slides.length - 1, restartSlideIndex + 1);
           render();
           return;
         }
-        if (t.hasAttribute("data-sa-restart-prev") && activeRestart) {
-          restartSlideIndex = Math.max(0, restartSlideIndex - 1);
-          render();
+        if (activeRestart && t.hasAttribute("data-sa-restart-settle") && activeRestart.carryover) {
+          const { expectedToday, expectedWeekKey, expectedCarryoverIds, expectedWeekOpenCount } = activeRestart.carryover;
+          void dispatch({ type: "time", action: {
+            type: "ack-workbench-restart", settleCarryoverToWeek: true,
+            expectedToday, expectedWeekKey, expectedCarryoverIds, expectedWeekOpenCount,
+          } });
           return;
         }
-        if (t.hasAttribute("data-sa-restart-settle") && activeRestart) {
+        if (activeRestart && (t.dataset.saNote || t.dataset.saProject)) {
           dismissedRestarts.add(activeRestart.id);
-          restartSlideIndex = 0;
-          void dispatch({ type: "time", action: { type: "ack-workbench-restart", settleCarryoverToWeek: true } });
-          return;
-        }
-        if (t.dataset.saRestartExit && activeRestart) {
-          const role = t.dataset.saRestartExit;
-          dismissedRestarts.add(activeRestart.id);
-          restartSlideIndex = 0;
-          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } }).then((ok) => {
-            if (ok && activeRestart.exitAreaId) return dispatch({ type: "update-area-meta", areaId: activeRestart.exitAreaId, focusRole: role });
-          });
-          return;
-        }
-        if (t.hasAttribute("data-sa-restart-start") && activeRestart) {
-          dismissedRestarts.add(activeRestart.id);
-          restartSlideIndex = 0;
-          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } }).then((ok) =>
-            ok && dispatch({ type: "time", action: { type: "start-focus", title: activeRestart.suggestedActionTitle, slotId: "morning", areaId: activeRestart.areaId || null, projectWorkKey: activeRestart.projectWorkKey || null } })
-          );
+          const item = snap.inbox.find(row => row.id === t.dataset.saNote);
+          const area = snap.areas.find(a => a.projects.some(p => p.workKey === t.dataset.saProject));
+          if (item) {
+            saPickedTab = true;
+            saInboxTab = item.pocket;
+            render();
+            const card = Array.from(rootEl.querySelectorAll("[data-inbox-id]")).find(el => el.dataset.inboxId === item.id);
+            if (card) { card.tabIndex = -1; card.focus(); card.scrollIntoView({ block: "nearest" }); }
+          } else if (area) {
+            void dispatch({ type: "set-viewport", source: "standalone", viewport: {
+              activeTab: "season", zoomLevel: 2, areaId: area.id, projectWorkKey: t.dataset.saProject,
+            } });
+          }
           return;
         }
         if (t.dataset.saTab) { void dispatch({ type: "set-viewport", source: "standalone", viewport: { activeTab: t.dataset.saTab } }); return; }
@@ -2440,7 +2521,6 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         if (t.dataset.saDayToggle) { void dispatch({ type: "time", action: { type: "toggle-day-item-done", itemId: t.dataset.saDayToggle } }); return; }
         if (t.hasAttribute("data-sa-focus-pause") && snap.time && snap.time.activeFocus) { void dispatch({ type: "time", action: { type: snap.time.activeFocus.status === "paused" ? "resume-focus" : "pause-focus" } }); return; }
         if (t.hasAttribute("data-sa-focus-finish")) { void dispatch({ type: "time", action: { type: "finish-focus" } }); return; }
-        if (t.hasAttribute("data-archive-cooled")) { e.preventDefault(); e.stopPropagation(); void dispatch({ type: "archive-cooled-inbox" }); return; }
         if (t.hasAttribute("data-toggle-theme")) { theme = theme === "dark" ? "light" : "dark"; render(); return; }
         if (t.hasAttribute("data-coldstart")) { void dispatch({ type: "trigger-cold-start", agent: "standalone" }); return; }
         if (t.hasAttribute("data-undo")) { void dispatch({ type: "undo" }); return; }
@@ -2511,24 +2591,12 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
 
       window.addEventListener("keydown", (e) => {
         const activeRestart = snap && snap.restartDeck && !dismissedRestarts.has(snap.restartDeck.id) ? snap.restartDeck : null;
-        if (activeRestart) {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            dismissedRestarts.add(activeRestart.id);
-            restartSlideIndex = 0;
-            void dispatch({ type: "time", action: { type: "ack-workbench-restart" } });
-            return;
-          }
-          if (e.key === "ArrowRight" || e.key === " " || e.code === "Space") {
-            e.preventDefault();
-            if (restartSlideIndex < activeRestart.slides.length - 1) { restartSlideIndex++; render(); }
-            return;
-          }
-          if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            if (restartSlideIndex > 0) { restartSlideIndex--; render(); }
-            return;
-          }
+        if (e.isComposing || e.keyCode === 229) return;
+        if (activeRestart && e.key === "Escape") {
+          e.preventDefault();
+          dismissedRestarts.add(activeRestart.id);
+          render();
+          return;
         }
         if (e.key === "Escape" && snap && snap.viewport.zoomLevel > 0) {
           const z = snap.viewport.zoomLevel;

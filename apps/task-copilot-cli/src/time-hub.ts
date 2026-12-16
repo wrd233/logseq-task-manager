@@ -75,12 +75,19 @@ export class TimeHub {
   private checkpoint: TimeEngine | undefined;
   private placementDigests = new Map<string, string>();
   private registryDigest: string | null = null;
+  private recoverPending: (() => Promise<void>) | undefined;
 
   constructor(options: TimeHubOptions) {
     this.stateDirectory = resolve(options.stateDirectory);
     this.registryPath = join(this.stateDirectory, "time-stage.json");
     this.calendar = new AppleCalendarBridge(options.appleCalendar);
     this.activateLogseqFn = options.activateLogseq ?? activateRunningLogseq;
+  }
+
+  // MCP can read time before any Stage request arrives. Both readers must
+  // join the same recovery rather than caching a temporarily absent file.
+  beforeFirstRead(recover: () => Promise<void>): void {
+    this.recoverPending = recover;
   }
 
   private ensureLoaded(): Promise<void> {
@@ -92,6 +99,8 @@ export class TimeHub {
   }
 
   private async loadRegistry(): Promise<void> {
+    await this.recoverPending?.();
+    this.recoverPending = undefined;
     try {
       const bytes = await readFile(this.registryPath, "utf8");
       this.registryDigest = digest(bytes);
@@ -165,21 +174,22 @@ export class TimeHub {
   async transferInbox(
     request: InboxPlacement | StoredFlow, aliases: readonly string[], now: number, scope: PlacementScope,
     commit: (file?: FlowFileChange, destination?: PlacementTarget) => Promise<void>,
-  ): Promise<boolean> {
+  ): Promise<string | undefined> {
     return this.withState(async () => {
       const before = await readFlowFile(this.registryPath);
       if ((before === null ? null : digest(before)) !== this.registryDigest) {
-        if ("destination" in request) return false;
+        if ("destination" in request) return "周计划文件已在别处改动。";
         rejectFlow("原安排已在别处改动，请重新打开后核对。");
       }
       const candidate = this.engine.fork();
       let destination: PlacementTarget | undefined;
       let receipt: PlacementReceipt | undefined;
       if ("destination" in request) {
-        if (!withdrawInboxPlacement(candidate, request, aliases, now, before)) return false;
+        const conflict = withdrawInboxPlacement(candidate, request, aliases, now, before);
+        if (conflict) return conflict;
         if (request.destination === "released") {
           await commit();
-          return true;
+          return undefined;
         }
       } else {
         receipt = placementReceipt(request, scope);
@@ -195,7 +205,7 @@ export class TimeHub {
       this.engine = candidate;
       this.registryDigest = digest(after);
       this.placementDigests = new Map(placementDigests);
-      return true;
+      return undefined;
     });
   }
 

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, rename, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, open, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { WorkspaceError } from "@task-copilot/contracts";
 import { dateKeyFromMs, type StageInboxFlowLedgerEntry, type TimeEngine, type TimeRegistryFile, type TimeUserAction } from "@task-copilot/stage-runtime";
@@ -42,6 +42,11 @@ export function planInboxPlacement(candidate: TimeEngine, action: InboxPlacement
       (action.type === "place-day-item" && !["morning", "afternoon", "evening"].includes(action.slotId))) {
     rejectFlow("请刷新收件并核对安排。");
   }
+  if (action.type === "place-day-item" && action.overflowMode === "replace" && action.replaceItemId &&
+      !before.dayItems.some(item => item.id === action.replaceItemId && item.state === "open" &&
+        item.date === (action.date ?? dateKeyFromMs(now)) && item.slotId === action.slotId)) {
+    rejectFlow("被换下的安排已变化，请重新选择。");
+  }
   const result = candidate.applyAction(action, now);
   if (!result.mutatedRegistry) rejectFlow("原安排已变化，请先核对。");
   const after = candidate.getRegistry();
@@ -72,36 +77,41 @@ export function planInboxPlacement(candidate: TimeEngine, action: InboxPlacement
 
 export function withdrawInboxPlacement(
   candidate: TimeEngine, entry: StoredFlow, aliases: readonly string[], now: number, bytes: string | null,
-): boolean {
+): string | undefined {
   const registry = candidate.getRegistry();
   const weekly = entry.destination === "week-move";
   const rows = [...registry.weekMoves, ...registry.dayItems];
   const linked = rows.filter(row => matchesSource(row, aliases));
-  if (entry.destination === "released") return linked.length === 0; // old clients archived separately
+  if (entry.destination === "released") return linked.length ? "旧记录没有标明对应安排。" : undefined;
   const id = entry.targetId;
   const proof = entry.proof;
-  if (!proof || !id || !bytes || linked.length !== 1 || linked[0]?.id !== id ||
-      linked[0]?.sourceInboxId !== entry.inboxId || rows.filter(row => row.id === id).length !== 1) return false;
+  if (!proof || !id) return "旧记录没有标明对应安排。";
+  if (!bytes || !rows.some(row => row.id === id)) return "没找到原安排。";
+  if (linked.length !== 1 || linked[0]?.id !== id ||
+      linked[0]?.sourceInboxId !== entry.inboxId || rows.filter(row => row.id === id).length !== 1) return "无法确认对应的安排。";
   const field = weekly ? "weekMoveId" : "dayItemId";
   const referenced = (target: string) => registry.activeFocus?.[field] === target ||
     registry.focusHistory.some(row => row[field] === target) ||
     candidate.getGhostProposals().some(row => row[field] === target);
   const raw = JSON.parse(bytes) as TimeRegistryFile;
   const rawRows = weekly ? raw.weekMoves : raw.dayItems;
-  if (referenced(id) || (weekly && registry.dayItems.some(row => row.weekMoveId === id)) ||
-      rowDigest(linked[0]) !== proof.digest || rowDigest(rawRows.find(row => row.id === id)) !== proof.digest) return false;
+  if (weekly && registry.dayItems.some(row => row.weekMoveId === id)) return "这件事已排进日程。";
+  if (referenced(id)) return "这件事已用于计时或其他安排。";
+  if (rowDigest(linked[0]) !== proof.digest || rowDigest(rawRows?.find(row => row.id === id)) !== proof.digest) {
+    return linked[0].state === "done" ? "这件事已标为完成。" : "这条安排已改过。";
+  }
   if (proof.displaced) {
     const old = proof.displaced;
     const row = registry.dayItems.find(item => item.id === old.id);
     if (!row || referenced(old.id) || rowDigest(row) !== old.digest ||
-        rowDigest(raw.dayItems.find(item => item.id === old.id)) !== old.digest) return false;
+        rowDigest(raw.dayItems.find(item => item.id === old.id)) !== old.digest) return "被换下的安排已有变化。";
     Object.assign(row, { state: "open", date: old.date, updatedAt: old.updatedAt });
   }
   if (weekly) registry.weekMoves = registry.weekMoves.filter(row => row.id !== id);
   else registry.dayItems = registry.dayItems.filter(row => row.id !== id);
   registry.updatedAt = now;
   candidate.replaceRegistry(registry);
-  return true;
+  return undefined;
 }
 
 export interface FlowFileChange {
@@ -135,24 +145,103 @@ export async function readFlowFile(path: string): Promise<string | null> {
   }
 }
 
-// Check the exact bytes again immediately before replacing a file. In particular,
-// an editor or sync service may have saved the review after our initial read.
-async function replaceChecked(path: string, before: string | null, after: string | null): Promise<void> {
+// The private inbox is owned by one queued writer. Markdown is not: Logseq
+// and file sync can save by renaming a sibling over our path. A read followed
+// by rename(temp, path) would silently replace such a save in the gap.
+async function replaceInbox(path: string, before: string | null, after: string): Promise<void> {
   const temp = join(dirname(path), ".flow-" + randomUUID() + ".tmp");
   try {
-    if (after !== null) {
-      const mode = before === null ? 0o600 : (await lstat(path)).mode & 0o777;
-      await writeFile(temp, after, { flag: "wx", mode });
-    }
-    if (await readFlowFile(path) !== before) rejectFlow("原文件刚有改动，请核对后再试。");
-    if (after === null) await unlink(path);
-    else await rename(temp, path);
+    await writeFile(temp, after, { flag: "wx", mode: 0o600 });
+    if (await readFlowFile(path) !== before) rejectFlow("收件刚有改动，请核对后再试。");
+    await rename(temp, path);
   } finally {
     await unlink(temp).catch(() => undefined);
   }
 }
 
+function slots(path: string, nonce: string) {
+  if (!/^[a-f0-9-]{36}$/u.test(nonce)) throw interrupted();
+  const stem = join(dirname(path), ".flow-" + nonce);
+  return { stage: stem + ".tmp", saved: stem + ".previous" };
+}
+
+/**
+ * Move, then verify the actual old inode, then publish without overwriting.
+ * A sync writer winning either race keeps its bytes. The old name can be
+ * absent briefly; recoverInboxFlow uses the same private slots after a crash.
+ * This is not a lock on a foreign process retaining an open file descriptor.
+ */
+async function publishTarget(path: string, before: string | null, after: string | null, nonce: string) {
+  const { stage, saved } = slots(path, nonce);
+  let moved = false;
+  let installed = false;
+  try {
+    if (after !== null) {
+      const mode = before === null ? 0o600 : (await lstat(path)).mode & 0o777;
+      await writeFile(stage, after, { flag: "wx", mode });
+    }
+    if (await readFlowFile(path) !== before) rejectFlow("原文件刚有改动，请核对后再试。");
+    if (before !== null) {
+      await rename(path, saved);
+      moved = true;
+      if (await readFlowFile(saved) !== before) rejectFlow("原文件刚有改动，请核对后再试。");
+    }
+    if (after !== null) {
+      await link(stage, path); // fails with EEXIST rather than replacing the other writer
+      installed = true;
+      await unlink(stage);
+    }
+    if (moved) {
+      if (await readFlowFile(saved) !== before) throw interrupted();
+      await unlink(saved);
+    }
+  } catch (error) {
+    if (installed) throw interrupted();
+    if (moved) {
+      try {
+        await link(saved, path);
+      } catch (restore) {
+        // The sync winner owns the name. Only discard our known, unmodified
+        // preimage. An independently modified old inode must remain recoverable.
+        if ((restore as NodeJS.ErrnoException).code !== "EEXIST" || await readFlowFile(saved) !== before) throw interrupted();
+      }
+      await unlink(saved);
+    }
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") rejectFlow("原文件已同步新版本，未覆盖。请核对后再试。");
+    throw error;
+  } finally {
+    await unlink(stage).catch(() => undefined);
+  }
+}
+
+async function recoverSlots(path: string, intent: TransferIntent): Promise<void> {
+  if (!intent.nonce) return;
+  const { stage, saved } = slots(path, intent.nonce);
+  for (const candidate of [stage, saved]) {
+    const info = await lstat(candidate).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+      return null;
+    });
+    if (!info) continue;
+    const live = await lstat(path).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+      return null;
+    });
+    if (live && live.dev === info.dev && live.ino === info.ino && info.isFile()) {
+      // Interrupted between link and unlink: the same complete inode has two names.
+      await unlink(candidate);
+      continue;
+    }
+    const bytes = await readFlowFile(candidate);
+    if (candidate === saved && !live) await link(saved, path);
+    else if (bytes === null) throw interrupted();
+    else if (![intent.oldTarget, intent.newTarget].includes(digest(bytes))) throw interrupted();
+    await unlink(candidate);
+  }
+}
+
 interface TransferIntent {
+  nonce?: string;
   file: string;
   pathHash: string;
   oldTarget: string | null;
@@ -163,7 +252,8 @@ interface TransferIntent {
 
 const hashOrNull = (body: string | null) => body === null ? null : digest(body);
 const intentPath = (inbox: string) => join(dirname(inbox), "stage-inbox-transfer.json");
-const interrupted = () => new WorkspaceError("TIME_WRITE_FAILED", "上次收件与原处没能核对，请先检查周安排和复盘，不要重复写入。");
+class FlowInterrupted extends WorkspaceError {}
+const interrupted = () => new FlowInterrupted("TIME_WRITE_FAILED", "上次收件与原处没能核对，请先检查周安排和复盘，不要重复写入。");
 
 /**
  * Only the two owning stores call this, under their write queues. Retain a
@@ -176,10 +266,12 @@ export async function commitInboxFlow(inbox: string, next: StageInboxStateFile, 
   if (await readFlowFile(marker) !== null) throw interrupted();
   try {
     if (!target) {
-      await replaceChecked(inbox, prev, JSON.stringify(next));
+      await replaceInbox(inbox, prev, JSON.stringify(next));
       return;
     }
+    const nonce = randomUUID();
     const intent: TransferIntent = {
+      nonce,
       file: basename(target.path), pathHash: digest(target.path),
       oldTarget: hashOrNull(target.before), newTarget: digest(target.after),
       oldInbox: hashOrNull(prev), nextInbox: next,
@@ -187,13 +279,14 @@ export async function commitInboxFlow(inbox: string, next: StageInboxStateFile, 
     await atomicJson(marker, intent);
     let targetWritten = false;
     try {
-      await replaceChecked(target.path, target.before, target.after);
+      await publishTarget(target.path, target.before, target.after, nonce);
       targetWritten = true;
-      await replaceChecked(inbox, prev, JSON.stringify(next));
+      await replaceInbox(inbox, prev, JSON.stringify(next));
     } catch (error) {
+      if (error instanceof FlowInterrupted) throw error;
       if (targetWritten) {
         try {
-          await replaceChecked(target.path, target.after, target.before);
+          await publishTarget(target.path, target.after, target.before, nonce);
         } catch {
           throw interrupted();
         }
@@ -216,13 +309,16 @@ export async function recoverInboxFlow(inbox: string, reviews: () => Promise<str
   const intent = JSON.parse(pending) as TransferIntent;
   const current = await readFlowFile(inbox);
   const next = JSON.stringify(intent.nextInbox);
+  // The inbox rename is last. If it already landed, a newer target is
+  // the user's subsequent edit. Clean only the intent; never replay a write.
   if (next !== current) {
     if (intent.nextInbox?.schemaVersion !== 2 || hashOrNull(current) !== intent.oldInbox) throw interrupted();
     const path = intent.file === "time-stage.json" ? join(dirname(inbox), intent.file)
       : /^复盘___\d{4}-W\d{2}\.md$/u.test(intent.file) ? join(await reviews(), intent.file) : null;
     if (!path || digest(path) !== intent.pathHash) throw interrupted();
+    await recoverSlots(path, intent);
     const actual = hashOrNull(await readFlowFile(path));
-    if (actual === intent.newTarget) await replaceChecked(inbox, current, next);
+    if (actual === intent.newTarget) await replaceInbox(inbox, current, next);
     else if (actual !== intent.oldTarget) throw interrupted();
   }
   await unlink(marker);
