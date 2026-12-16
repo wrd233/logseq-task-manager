@@ -165,3 +165,56 @@ test("one missing weekday stays unknown; last week's actual focus is not lost be
   assert.equal(snap.previousWeekFocus?.minutes, 20);
   assert.equal(snap.previousWeekFocus?.latest.stopNote, "海图已校对");
 });
+
+test("an older return-sheet undo cannot overwrite another window's week placement or replay", () => {
+  const plan = new TimeEngine();
+  for (let i = 1; i <= 7; i++) {
+    plan.placeDayItem({ title: "上次的事 " + i, date: "2026-12-28", slotId }, dusk);
+  }
+  assert.ok(plan.ackWorkbenchRestart({ settleCarryoverToWeek: true, undoOrigin: "A" }, dusk));
+  assert.equal(plan.buildSnapshot(dusk).undoOrigin, "A");
+  const tokenA = plan.buildSnapshot(dusk).undoToken;
+  assert.ok(tokenA);
+  const afterA = plan.getRegistry();
+  const b = plan.addWeekMove({ title: "下周看图", weekKey: "2027-01-04" }, dusk);
+  const tokenB = plan.buildSnapshot(dusk).undoToken;
+  assert.ok(tokenB);
+  assert.equal(plan.buildSnapshot(dusk).undoOrigin, undefined, "unrelated edits cannot inherit an earlier origin");
+  assert.notEqual(tokenA, tokenB, "independent writes in the same millisecond");
+  const afterB = plan.getRegistry();
+
+  assert.equal(plan.applyAction({ type: "undo-time", expectedUndoToken: tokenA }, dusk).mutatedRegistry, false);
+  assert.deepEqual(plan.getRegistry(), afterB);
+  assert.equal(plan.buildSnapshot(dusk).undoToken, tokenB);
+  const fork = plan.fork();
+  assert.equal(fork.applyAction({ type: "undo-time", expectedUndoToken: tokenB }, dusk).mutatedRegistry, true);
+  assert.deepEqual(fork.getRegistry(), afterA);
+  assert.equal(fork.buildSnapshot(dusk).undoToken, undefined);
+  assert.ok(plan.getRegistry().weekMoves.some(m => m.id === b.id), "a tentative undo leaves the committed engine untouched");
+  assert.equal(fork.applyAction({ type: "undo-time", expectedUndoToken: tokenB }, dusk).mutatedRegistry, false);
+  const [proposal] = fork.proposeTimePlan({
+    agent: "test", proposals: [{ kind: "week-add-move", title: "新提议", reason: "本周待确认" }],
+  }, dusk);
+  assert.ok(fork.applyAction({
+    type: "resolve-time-proposals", decisions: [{ action: "accept", proposalId: proposal!.id }], undoOrigin: "B",
+  }, dusk).mutatedRegistry);
+  assert.equal(fork.buildSnapshot(dusk).undoOrigin, "B");
+  assert.equal(fork.applyAction({ type: "undo-time", expectedUndoToken: tokenB }, dusk).mutatedRegistry, false);
+  assert.equal(fork.applyAction({ type: "undo-time" }, dusk).mutatedRegistry, true, "existing caller contract still works");
+});
+
+test("a restorable full snapshot cannot erase later timer or calendar changes", () => {
+  const plan = new TimeEngine();
+  const item = plan.placeDayItem({ title: "核对灯标", date, slotId }, dusk).item;
+  const tokenA = plan.buildSnapshot(dusk).undoToken;
+  assert.ok(tokenA);
+  plan.startFocus({ dayItemId: item.id }, dusk);
+  assert.equal(plan.applyAction({ type: "undo-time", expectedUndoToken: tokenA }, dusk).mutatedRegistry, false);
+  assert.equal(plan.getActiveFocus()?.title, "核对灯标");
+  const next = plan.placeDayItem({ title: "看灯图", date, slotId }, dusk).item;
+  const tokenB = plan.buildSnapshot(dusk).undoToken;
+  assert.ok(tokenB);
+  plan.setCalendarShield(next.id, { date, startTime: "09:00", endTime: "10:00", calendarName: "测试", eventId: "shield", createdAt: dusk }, dusk);
+  assert.equal(plan.applyAction({ type: "undo-time", expectedUndoToken: tokenB }, dusk).mutatedRegistry, false);
+  assert.equal(plan.getRegistry().dayItems.find(i => i.id === next.id)?.calendarShield?.eventId, "shield");
+});

@@ -232,6 +232,10 @@ export interface TimeSnapshot {
   workbenchGapDays: number;
   restartDismissedToday: boolean;
   canUndo: boolean;
+  /** Ephemeral identity of the one pending restoration, not persisted. */
+  undoToken?: string;
+  /** The initiating request, only when it owns the offered undo. */
+  undoOrigin?: string;
 }
 
 export interface TimeResolveDecision {
@@ -317,7 +321,7 @@ export type TimeUserAction =
   | { type: "ack-focus-navigation"; sessionId?: string }
   | { type: "set-footprint-calendar"; enabled: boolean; calendarName?: string }
   | { type: "create-calendar-shield"; itemId: string; startTime?: string; endTime?: string }
-  | { type: "resolve-time-proposals"; decisions: TimeResolveDecision[] }
+  | { type: "resolve-time-proposals"; decisions: TimeResolveDecision[]; undoOrigin?: string }
   | { type: "dismiss-all-time-proposals" }
   | {
       type: "ack-workbench-restart";
@@ -326,5 +330,6 @@ export type TimeUserAction =
       expectedWeekKey?: string;
       expectedWeekOpenCount?: number;
       expectedCarryoverIds?: string[];
+      undoOrigin?: string;
     }
-  | { type: "undo-time" };
+  | { type: "undo-time"; expectedUndoToken?: string };

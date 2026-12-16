@@ -286,7 +286,12 @@ function makeId(prefix: string, seq: number, now: number): string {
 export class TimeEngine {
   private registry: TimeRegistryFile;
   private ghostProposals: TimeGhostProposal[] = [];
-  private undoSnapshot: { registry: TimeRegistryFile; restoredProposals: TimeGhostProposal[] } | null = null;
+  private undoSnapshot: {
+    registry: TimeRegistryFile;
+    restoredProposals: TimeGhostProposal[];
+    token: string;
+    origin?: string;
+  } | null = null;
   private seq = 1;
 
   constructor(initial?: TimeRegistryFile, now = Date.now()) {
@@ -307,6 +312,7 @@ export class TimeEngine {
   }
 
   replaceRegistry(next: TimeRegistryFile): void {
+    this.clearUndo();
     this.registry = structuredClone(next);
   }
 
@@ -314,10 +320,16 @@ export class TimeEngine {
     return structuredClone(this.ghostProposals);
   }
 
-  private captureUndo(restoredProposals: TimeGhostProposal[] = []): void {
+  private captureUndo(restoredProposals: TimeGhostProposal[] = [], origin?: string): void {
+    const cleanOrigin = cleanText(origin, 128);
+    // getRandomValues also works on a local HTTP host without randomUUID.
+    const token = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, "0")).join("");
     this.undoSnapshot = {
       registry: structuredClone(this.registry),
       restoredProposals: structuredClone(restoredProposals),
+      token,
+      ...(cleanOrigin ? { origin: cleanOrigin } : {}),
     };
   }
 
@@ -346,7 +358,10 @@ export class TimeEngine {
         mutated = true;
       }
     }
-    if (mutated) this.registry.updatedAt = now;
+    if (mutated) {
+      this.clearUndo();
+      this.registry.updatedAt = now;
+    }
     return mutated;
   }
 
@@ -640,10 +655,12 @@ export class TimeEngine {
       }
     }
     if (openCarryover.length > 0) {
-      this.captureUndo();
+      this.captureUndo([], options.undoOrigin);
       for (const item of openCarryover) {
         this.triageCarryover({ itemId: item.id, decision: "to-week" }, now, false);
       }
+    } else {
+      this.clearUndo();
     }
     this.registry.lastWorkbenchActiveAt = now;
     this.registry.restartDismissedDate = today;
@@ -654,6 +671,7 @@ export class TimeEngine {
   setCalendarShield(itemId: string, shield: CalendarShieldInfo, now = Date.now()): boolean {
     const item = this.registry.dayItems.find((i) => i.id === itemId);
     if (!item) return false;
+    this.clearUndo();
     item.calendarShield = shield;
     item.updatedAt = now;
     this.registry.updatedAt = now;
@@ -661,6 +679,7 @@ export class TimeEngine {
   }
 
   setFootprintCalendar(enabled: boolean, calendarName?: string, now = Date.now()): void {
+    this.clearUndo();
     this.registry.footprintCalendarEnabled = enabled;
     const clean = cleanText(calendarName, 80);
     if (clean) this.registry.footprintCalendarName = clean;
@@ -724,6 +743,7 @@ export class TimeEngine {
       ...(lastBlockUuid ? { lastBlockUuid } : {}),
     };
 
+    this.clearUndo();
     this.registry.activeFocus = session;
     this.registry.lastWorkbenchActiveAt = now;
     this.registry.updatedAt = now;
@@ -747,6 +767,7 @@ export class TimeEngine {
     if (active.status === "paused" && !stopNote && !lastBlockUuid) {
       return structuredClone(active);
     }
+    this.clearUndo();
     if (active.status === "running") {
       const deltaSec = Math.max(0, Math.floor((now - active.resumedAt) / 1000));
       active.accumulatedSeconds += deltaSec;
@@ -778,6 +799,7 @@ export class TimeEngine {
   resumeFocus(now = Date.now()): ActiveFocusSession | null {
     const active = this.registry.activeFocus;
     if (!active || active.status === "running") return active ? structuredClone(active) : null;
+    this.clearUndo();
     active.status = "running";
     active.resumedAt = now;
     delete active.pausedAt;
@@ -789,6 +811,7 @@ export class TimeEngine {
     const active = this.registry.activeFocus;
     if (!active || active.pendingNavigationAt === undefined) return false;
     if (sessionId && active.id !== sessionId) return false;
+    this.clearUndo();
     delete active.pendingNavigationAt;
     return true;
   }
@@ -800,6 +823,7 @@ export class TimeEngine {
     const active = this.registry.activeFocus;
     if (!active) return null;
     if (input.sessionId && active.id !== input.sessionId) return null;
+    this.clearUndo();
     const runningSec = active.status === "running" ? Math.max(0, Math.floor((now - active.resumedAt) / 1000)) : 0;
     const totalSeconds = active.accumulatedSeconds + runningSec;
     const durationMinutes = totalSeconds >= 30 ? Math.max(1, Math.round(totalSeconds / 60)) : 0;
@@ -857,6 +881,7 @@ export class TimeEngine {
   attachFootprintEventId(recordId: string, eventId: string): boolean {
     const rec = this.registry.focusHistory.find((r) => r.id === recordId);
     if (!rec) return false;
+    this.clearUndo();
     rec.footprintEventId = eventId;
     return true;
   }
@@ -927,7 +952,8 @@ export class TimeEngine {
     return created;
   }
 
-  resolveTimeProposals(decisions: readonly TimeResolveDecision[], now = Date.now()): TimeResolveResult {
+  resolveTimeProposals(decisions: readonly TimeResolveDecision[], now = Date.now(), undoOrigin?: string): TimeResolveResult {
+    const previousUndo = this.undoSnapshot;
     const committedIds: string[] = [];
     const dismissedIds: string[] = [];
     const affected: TimeGhostProposal[] = [];
@@ -937,7 +963,7 @@ export class TimeEngine {
       if (found) affected.push(found);
     }
     if (affected.some((p) => decisions.find((d) => d.proposalId === p.id)?.action === "accept")) {
-      this.captureUndo(affected);
+      this.captureUndo(affected, undoOrigin);
     }
 
     const today = dateKeyFromMs(now);
@@ -1046,6 +1072,7 @@ export class TimeEngine {
       }
     }
 
+    if (!committedIds.length) this.undoSnapshot = previousUndo;
     return {
       committedIds,
       dismissedIds,
@@ -1078,8 +1105,9 @@ export class TimeEngine {
     return this.registry.activeFocus ? structuredClone(this.registry.activeFocus) : null;
   }
 
-  undoLastCommit(): boolean {
-    if (!this.undoSnapshot) return false;
+  undoLastCommit(expectedUndoToken?: string): boolean {
+    if (!this.undoSnapshot ||
+        (expectedUndoToken !== undefined && this.undoSnapshot.token !== expectedUndoToken)) return false;
     this.registry = structuredClone(this.undoSnapshot.registry);
     for (const p of this.undoSnapshot.restoredProposals) {
       if (!this.ghostProposals.some((g) => g.id === p.id)) {
@@ -1200,7 +1228,7 @@ export class TimeEngine {
         // Handled asynchronously by TimeHub with AppleCalendarBridge; engine state updated via setCalendarShield
         return { mutatedRegistry: false };
       case "resolve-time-proposals": {
-        const resolved = this.resolveTimeProposals(action.decisions, now);
+        const resolved = this.resolveTimeProposals(action.decisions, now, action.undoOrigin);
         return { mutatedRegistry: resolved.committedIds.length > 0, resolved };
       }
       case "dismiss-all-time-proposals":
@@ -1209,7 +1237,7 @@ export class TimeEngine {
       case "ack-workbench-restart":
         return { mutatedRegistry: this.ackWorkbenchRestart(action, now) };
       case "undo-time":
-        return { mutatedRegistry: this.undoLastCommit() };
+        return { mutatedRegistry: this.undoLastCommit(action.expectedUndoToken) };
     }
   }
 
@@ -1357,6 +1385,10 @@ export class TimeEngine {
       workbenchGapDays,
       restartDismissedToday,
       canUndo: this.undoSnapshot !== null,
+      ...(this.undoSnapshot ? {
+        undoToken: this.undoSnapshot.token,
+        ...(this.undoSnapshot.origin ? { undoOrigin: this.undoSnapshot.origin } : {}),
+      } : {}),
     };
   }
 }
