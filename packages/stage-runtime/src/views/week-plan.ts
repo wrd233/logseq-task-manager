@@ -1,4 +1,5 @@
 import { workKey } from "@task-copilot/contracts";
+import { datedDestination } from "../attention-facts.ts";
 import { calendarIssue, compactHours, compactMinutes, dateLabel, destinationLabel } from "../time-model.ts";
 import { focusRoleLabel } from "../pulse.ts";
 import type { StageFocusRole, StageSnapshot } from "../types.ts";
@@ -154,7 +155,7 @@ export function renderWeekPlan(stageEl: HTMLElement, snap: StageSnapshot, animCl
                                  <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-day="${esc(m.id)}|afternoon" title="${destinationLabel(time.today,"afternoon")}">今天下午</button>` : ""
                           }
                           ${m.state === "open" && !tomorrow ?
-                                `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-tomorrow="${esc(m.id)}|morning">${destinationLabel(time.tomorrowDate,"morning")}</button>`
+                                `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-to-tomorrow="${esc(m.id)}|morning">${datedDestination(time.tomorrowDate, time.today, "morning")}</button>`
                               : ""
                           }
                           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-week-toggle="${esc(m.id)}">${m.state === "done" ? "重开" : "完成"}</button>

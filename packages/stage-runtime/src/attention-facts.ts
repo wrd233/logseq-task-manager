@@ -41,13 +41,19 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
     const specific = Boolean(links.dayItemId || links.weekMoveId);
     if (!specific && key && seen.has(key)) return;
     if (!links.dayItemId && links.weekMoveId && scheduledWeeks.has(links.weekMoveId)) return;
-    const previous = key ? time?.recentFocusRecords.find(rec =>
-      (!specific || (links.dayItemId && rec.dayItemId === links.dayItemId) ||
-        (links.weekMoveId && rec.weekMoveId === links.weekMoveId) || rec.title === hint.title ||
-        catalog.get(key)?.title === hint.title) &&
-      (!rec.projectWorkKey || rec.projectWorkKey === key) && (!rec.workRef || workKey(rec.workRef) === key) &&
-      (rec.projectWorkKey || rec.workRef) && (rec.stopNote || rec.lastBlockUuid)) : undefined;
-    const anchor = hint.lastBlockUuid ?? previous?.lastBlockUuid;
+    const ownStop = stopText(note);
+    const ownAnchor = hint.lastBlockUuid?.trim();
+    // A dated row may share both title and project (even a parent week item)
+    // with another row. Prefer the most specific identity, and don't combine a
+    // local stop with a location from a separate history entry.
+    const previous = key && !ownStop && !ownAnchor && time?.activeFocus?.id !== id
+      ? time?.recentFocusRecords.find(rec =>
+        (links.dayItemId ? rec.dayItemId === links.dayItemId
+          : links.weekMoveId ? rec.weekMoveId === links.weekMoveId : true) &&
+        (!rec.projectWorkKey || rec.projectWorkKey === key) && (!rec.workRef || workKey(rec.workRef) === key) &&
+        (rec.projectWorkKey || rec.workRef) && (rec.stopNote || rec.lastBlockUuid))
+      : undefined;
+    const anchor = ownAnchor || previous?.lastBlockUuid;
     const target = resolveWork(snap, { ...hint, ...(anchor ? { lastBlockUuid: anchor } : {}) });
     if (!target && !links.dayItemId && !links.weekMoveId && time?.activeFocus?.id !== id) return;
     // Two dated actions can belong to the same project. Their IDs, not their
@@ -56,7 +62,7 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
     if (links.weekMoveId) scheduledWeeks.add(links.weekMoveId);
     const area = areaId ? snap.areas.find(a => a.id === areaId) : undefined;
     const project = target?.workKey ? catalog.get(target.workKey) : undefined;
-    const stop = stopText(note) || (target ? stopText(previous?.stopNote) : "");
+    const stop = ownStop || (target ? stopText(previous?.stopNote) : "");
     const annotation = stopText(project?.annotation);
     const modified = project?.updatedAt ?? updatedAt;
     const update = modified && modified > 0 && modified <= snap.generatedAt

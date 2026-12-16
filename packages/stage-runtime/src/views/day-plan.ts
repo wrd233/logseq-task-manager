@@ -111,7 +111,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
         ${effect && displaced ? `若替换，「${esc(captureText(displaced.title))}」${effect}。` : "原有安排不替换。"}</span>
       <div style="display:flex;gap:4px;flex-wrap:wrap;">
         ${effect ? '<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-friction-resolve="replace">换成这件</button>' : ""}
-        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延到 ${destinationLabel(offsetDate(pendingFriction.date ?? activeDate, 1), pendingFriction.slotId)}</button>
+        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延到 ${datedDestination(offsetDate(pendingFriction.date ?? activeDate, 1), time.today, pendingFriction.slotId)}</button>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="stack">都保留</button>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="cancel">取消</button>
       </div>
@@ -261,7 +261,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
                   </div>
                   <span class="tcs-hover-acts">
                     <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-sweep-done="${esc(item.id)}">从清单划掉</button>
-                    <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sweep-tomorrow="${esc(item.id)}">留到 ${destinationLabel(time.tomorrowDate)}</button>
+                    <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sweep-tomorrow="${esc(item.id)}">留到 ${datedDestination(time.tomorrowDate, time.today)}</button>
                     <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
                     <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
                   </span>
@@ -326,7 +326,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
     <div class="tcs-paper-wrap ${isTomorrow ? "" : "is-single"} ${animCls}">
       <div class="tcs-paper-top">
         <div class="tcs-paper-date-group">
-          <span class="tcs-paper-date">${esc(dateLabel(activeDate))}</span>
+          <span class="tcs-paper-date">${esc(activeDate.slice(0, 4) === time.today.slice(0, 4) ? dateLabel(activeDate) : datedDestination(activeDate, time.today))}</span>
           <div class="tcs-seg-text" role="tablist" aria-label="今日与明日视角">
             <button type="button" class="${!isTomorrow ? "is-active" : ""}" data-day-mode="today">今天</button>
             <button type="button" class="${isTomorrow ? "is-active" : ""}" data-day-mode="tomorrow">明天</button>

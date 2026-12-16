@@ -7,6 +7,8 @@ import { buildMorningChoices } from "../src/attention-facts.ts";
 import { morningView } from "../src/views/morning-view.ts";
 import { shutdownView } from "../src/views/shutdown-view.ts";
 import { weekendCandidates, weekendView } from "../src/views/weekend-view.ts";
+import { renderDayPlan } from "../src/views/day-plan.ts";
+import { renderWeekPlan } from "../src/views/week-plan.ts";
 import { quarterView } from "../src/views/quarter-view.ts";
 import type { StageInboxRawItem } from "../src/types.ts";
 
@@ -84,8 +86,8 @@ test("the three address levels never borrow from an equal title or another proje
   const { snap, works } = projects();
   const plan = new TimeEngine();
   plan.placeDayItem({ date: TODAY, slotId: "morning", title: "一号灯" }, now);
-  plan.placeDayItem({ date: TODAY, slotId: "morning", title: "一号灯", workRef: works[0]!.workRef }, now);
-  plan.startFocus({ title: "一号灯", workRef: works[0]!.workRef }, now - 86400000);
+  const { item } = plan.placeDayItem({ date: TODAY, slotId: "morning", title: "一号灯", workRef: works[0]!.workRef }, now);
+  plan.startFocus({ dayItemId: item.id }, now - 86400000);
   plan.finishFocus({ stopNote: "等船长回电", lastBlockUuid: "A" }, now - 86000000);
   snap.time = plan.buildSnapshot(now);
   const [bare, real, other] = buildMorningChoices(snap);
@@ -95,6 +97,43 @@ test("the three address levels never borrow from an equal title or another proje
   assert.match(morningView(snap, real, config), /回原段/u);
   assert.match(real?.note ?? "", /等船长回电/u);
   assert.doesNotMatch(other?.note ?? "", /等船长/u);
+});
+
+test("same-project, same-title rows never borrow another stop or anchor, including linked days", () => {
+  for (const linked of [false, true]) {
+    const { snap, works } = projects();
+    const plan = new TimeEngine();
+    const ref = works[0]!.workRef;
+    const weekMoveId = linked ? plan.addWeekMove({ title: "一号灯", workRef: ref }, now).id : undefined;
+    const a = plan.placeDayItem({ date: TODAY, slotId: "morning", title: "一号灯", workRef: ref, ...(weekMoveId ? { weekMoveId } : {}) }, now).item;
+    const b = plan.placeDayItem({ date: TODAY, slotId: "morning", title: "一号灯", workRef: ref, ...(weekMoveId ? { weekMoveId } : {}) }, now).item;
+    plan.startFocus({ dayItemId: b.id }, now - 86400000);
+    plan.finishFocus({ stopNote: "实查旧线", lastBlockUuid: "right" }, now - 86000000);
+    plan.startFocus({ dayItemId: a.id }, now - 72000000);
+    plan.finishFocus({ stopNote: "确认海图", lastBlockUuid: "wrong" }, now - 71000000);
+    const state = plan.getRegistry();
+    const row = state.dayItems.find(i => i.id === b.id)!;
+    delete row.lastBlockUuid;
+    for (const ownsNote of [false, true]) {
+      if (ownsNote) row.lastStopNote = "换另一处试灯";
+      else delete row.lastStopNote;
+      snap.time = new TimeEngine(state).buildSnapshot(now);
+      const choices = buildMorningChoices(snap);
+      const own = choices.find(c => c.dayItemId === a.id);
+      const other = choices.find(c => c.dayItemId === b.id);
+      assert.equal(own?.target?.lastBlockUuid, "wrong");
+      assert.equal(other?.target?.lastBlockUuid, ownsNote ? undefined : "right");
+      assert.equal(other?.note, ownsNote ? "换另一处试灯" : "实查旧线");
+      assert.match(morningView(snap, other, config), ownsNote ? /打开项目页/u : /回原段/u);
+    }
+    delete state.focusHistory[0]!.lastBlockUuid;
+    delete state.focusHistory[0]!.stopNote;
+    delete row.lastStopNote;
+    snap.time = new TimeEngine(state).buildSnapshot(now);
+    const noEvidence = buildMorningChoices(snap).find(c => c.dayItemId === b.id);
+    assert.equal(noEvidence?.target?.lastBlockUuid, undefined);
+    assert.doesNotMatch(noEvidence?.note ?? "", /确认海图/u);
+  }
 });
 
 test("quarter distinguishes saved values from a draft, names affected projects and uses actual evidence", () => {
@@ -179,4 +218,25 @@ test("dusk keeps later promises below the decision, with one copy and its source
     for (const item of others) assert.ok(html.slice(0, decision).includes(item.text), item.id);
   }
   assert.doesNotMatch(shutdownView(make([])), /之后的约定/u);
+});
+
+test("every crossing-year planning action says which year it changes", () => {
+  const dec31 = new Date(2026, 11, 31, 18).getTime();
+  const plan = new TimeEngine();
+  plan.addWeekMove({ title: "照看港口" }, dec31);
+  const snap = new StageEngine().buildSnapshot([], [{
+    ...inbox("发件前擦去旧地址", "sweep", "2026-12-31"),
+    createdAt: dec31, updatedAt: dec31, pocketHint: "sweep",
+  }], dec31, undefined, undefined, plan.buildSnapshot(dec31));
+  const panel = { innerHTML: "", dataset: {} } as unknown as HTMLElement;
+  renderWeekPlan(panel, snap, "");
+  assert.match(panel.innerHTML, /data-week-to-tomorrow="[^"]+">2027 年 1 月 1 日（周五）上午/u);
+  const options = { dayViewMode: "today" as const, finishingFocusInline: false,
+    pendingFriction: { title: "看灯", slotId: "morning" as const, date: "2026-12-31", message: "" },
+    recentlyPlacedIds: new Set<string>(), canOpenOriginal: true, sweepReadyNow: true };
+  renderDayPlan(panel, snap, "", options);
+  assert.match(panel.innerHTML, /顺延到 2027 年 1 月 1 日（周五）上午/u);
+  assert.match(panel.innerHTML, /data-sweep-tomorrow="sweep">留到 2027 年 1 月 1 日（周五）/u);
+  renderDayPlan(panel, snap, "", { ...options, dayViewMode: "tomorrow", pendingFriction: null });
+  assert.match(panel.innerHTML, /class="tcs-paper-date">2027 年 1 月 1 日（周五）/u);
 });
