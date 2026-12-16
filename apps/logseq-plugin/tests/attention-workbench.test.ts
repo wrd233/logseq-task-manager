@@ -128,3 +128,40 @@ test("deferring a tomorrow conflict names and saves the day after tomorrow, not 
   assert.equal(d.plan.getRegistry().dayItems.find((i) => i.title === "第二件")?.date, "2026-12-16");
   assert.match(d.get("[data-tcs-toast]").textContent ?? "", /12 月 16 日（周三）上午/u);
 });
+test("restart into the default map cannot hide a failed draft, even while retrying after blur", async (t) => {
+  const d = desk(t, "today");
+  const field = '[data-slot-add-form="morning"] input';
+  const value = "最后两个字还在";
+  d.input(field, value).focus();
+  d.fail(true);
+  await d.submit('[data-slot-add-form="morning"]');
+  d.get(field).blur();
+  const snapshot = d.data();
+  d.view.update({ ...snapshot, connection: { status: "offline", lastSyncedAt: NOW } });
+  d.view.update({ ...snapshot, connection: { status: "online" }, viewport: { ...snapshot.viewport, activeTab: "season" } });
+  assert.equal(d.get<HTMLInputElement>(field).value, value);
+  assert.equal(d.get(".tcs-root").dataset.activeTab, "today");
+});
+
+test("50 captures and 7 old plans leave one promise visible; reading a block never changes the timer", async (t) => {
+  const opened: string[] = [];
+  const d = desk(t, "today", { onOpenTargetInLogseq(target) { opened.push(target.workRef.kind === "logseq" ? target.workRef.rootUuid : "wrong"); } });
+  for (let i = 0; i < 7; i++) d.plan.placeDayItem({ title: "旧事 " + i, slotId: "afternoon", date: "2026-12-07" }, NOW - 7 * 86400000);
+  d.plan.placeDayItem({ title: "审核退款条件", workRef: ORIGINAL, date: "2026-12-14", slotId: "morning" }, NOW - 3 * 86400000);
+  const captures = Array.from({ length: 50 }, (_, i) => ({
+    id: String(i), text: i === 1 ? "答应小王 12 月 18 日交付判据" : i === 47 ? "答应老严明天回电" : "顺手回消息 " + i,
+    status: "new", createdAt: NOW, updatedAt: NOW,
+  }));
+  d.view.update(d.engine.buildSnapshot([catalog], captures, NOW, undefined, undefined, d.plan.buildSnapshot(NOW)));
+  assert.equal(document.querySelector(".tcs-restart-card"), null);
+  assert.equal(d.get<HTMLDetailsElement>("[data-prior-plans]").open, false);
+  assert.equal(d.get("[data-prior-plans]").querySelectorAll("[data-carryover]").length, 21);
+  assert.equal(document.querySelectorAll("[data-pinned-commitment]").length, 1);
+  assert.match(d.get("[data-pinned-commitment]").textContent ?? "", /老严/u);
+  assert.equal(d.get("[data-tcs-inbox-pane]").classList.contains("is-collapsed"), true);
+  assert.equal(document.querySelectorAll("[data-inbox-id]").length, 0);
+  await d.click("[data-day-resume]");
+  assert.deepEqual(opened, ["refund"]);
+  assert.equal(d.plan.getRegistry().activeFocus, null);
+  assert.equal(d.sent.length, 0);
+});

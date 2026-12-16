@@ -1,4 +1,6 @@
 import { createFieldDrafts, type DraftRevision } from "./field-drafts.ts";
+import { sculpt, stopText } from "./keyword-sculpt.ts";
+import { promiseLine } from "./promise-line.ts";
 import { resolveWork, withWorkRef } from "./work-target.ts";
 import { DEFAULT_SWEEP_WINDOW_TIME, pocketLabel } from "./inbox-classifier.ts";
 import { areaDomainLabel, defaultAreaPositionForRole, focusRoleLabel } from "./pulse.ts";
@@ -985,7 +987,7 @@ function renderCapDots(count: number, limit: number, accent = false): string {
 
 export function mountSharedStageView(container: HTMLElement, port: StageViewPort): MountedStageView {
   const ownerDoc = container.ownerDocument ?? (typeof document !== "undefined" ? document : null);
-  const root = document.createElement("div");
+  const root = (ownerDoc ?? document).createElement("div");
   root.className = "tcs-root";
   root.dataset.activeTab = "season";
   let surfaceOverride: "auto" | "light" | "dark" = "auto";
@@ -1040,10 +1042,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-bc" data-tcs-bc></div>
       </div>
       <div class="tcs-bar-right">
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-open-changes hidden>看变化</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-discuss title="${port.onDiscussInDsh ? "在 DSH 讨论当前画面" : "向 Agent 讨论当前画面"}">${port.onDiscussInDsh ? "在 DSH 讨论" : "向 Agent 讨论"}</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-coldstart title="生成初始领域星图">初始星图</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-undo style="display:none">撤销</button>
-        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox title="小尾巴 0 · 别忘 0 · 想法 0">三口袋 0·0·0</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox title="收件">收件</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-surface-toggle>${root.dataset.theme === "dark" ? "暗纸" : "宣纸"}</button>
         ${port.showStandaloneButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-popout title="在独立浏览器窗口打开">独立窗</button>` : ""}
         ${port.showCloseButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-close title="关闭 / Esc">✕</button>` : ""}
@@ -1073,7 +1076,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       </div>
       <aside class="tcs-inbox-pane" data-tcs-inbox-pane>
         <div class="tcs-inbox-head">
-          <span style="font-weight:600">随想三口袋 <span data-tcs-inbox-count class="tcs-badge tcs-badge-mist" style="margin-left:4px">0</span></span>
+          <span style="font-weight:600">收件 <span data-tcs-inbox-count class="tcs-badge tcs-badge-mist" style="margin-left:4px"></span></span>
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-refine-inbox-ai title="使用已配置的轻量模型梳理拆分与归类建议（仅提示不改原笔记）">AI 轻梳理</button>
         </div>
         <div class="tcs-pocket-tabs" data-tcs-inbox-tabs></div>
@@ -1093,6 +1096,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const coldStartBtn = root.querySelector<HTMLButtonElement>("[data-tcs-coldstart]")!;
   const undoBtn = root.querySelector<HTMLButtonElement>("[data-tcs-undo]")!;
   const inboxToggleBtn = root.querySelector<HTMLButtonElement>("[data-tcs-toggle-inbox]")!;
+  const changesBtn = root.querySelector<HTMLButtonElement>("[data-open-changes]")!;
   const popoutBtn = root.querySelector<HTMLButtonElement>("[data-tcs-popout]");
   const closeBtn = root.querySelector<HTMLButtonElement>("[data-tcs-close]");
   const legendEl = root.querySelector<HTMLElement>("[data-tcs-legend]")!;
@@ -1124,7 +1128,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let prevZoomLevel: StageZoomLevel = 0;
   let hoveredInboxId: string | null = null;
   let draggingInboxId: string | null = null;
-  let inboxCollapsed = false;
+  let inboxCollapsed = true;
   let inboxCollapsedBeforeReflect: boolean | null = null;
   let lastActiveTab: StageViewTab = "season";
   let reflectionView: MountedReflectionView | null = null;
@@ -1149,7 +1153,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let beaconTimer: ReturnType<typeof setTimeout> | null = null;
   let activeRestartDeck: RestartDeck | null = null;
   let restartSlideIndex = 0;
-  const dismissedRestartIds = new Set<string>();
+
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let areaDrag: { areaId: string; startX: number; startY: number; origX: number; origY: number } | null = null;
   let disposed = false;
@@ -1360,7 +1364,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const dismissRestartDeck = (ackServer = true) => {
     const deck = activeRestartDeck;
     if (!deck) return;
-    dismissedRestartIds.add(deck.id);
     activeRestartDeck = null;
     restartSlideIndex = 0;
     renderRestartDeck();
@@ -2097,13 +2100,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const focusedArea = findArea(snap.viewport.areaId);
     const focusedProjKey = snap.viewport.projectWorkKey;
     if (activeInboxTab === "sweep") {
-      inboxSubEl.textContent = `今日小尾巴 · 平时静默，${sweepWindowTime} 清扫统一收尾`;
+      inboxSubEl.textContent = `小事 · ${sweepWindowTime} 再看也可以`;
     } else if (activeInboxTab === "commit") {
-      inboxSubEl.textContent = "别忘 / 已答应 · 硬编码免 14 天冷却，不悄悄消失";
+      inboxSubEl.textContent = "答应过的事会一直留在这里";
     } else if (activeInboxTab === "spark") {
       inboxSubEl.textContent = focusedArea
         ? `随手想法 · 「${focusedArea.name}」相关项已上浮`
-        : "随手想法 · 零负罪沉淀，拖拽安放或沉淀周复盘";
+        : "把想法放进项目，或留到周末";
     } else {
       inboxSubEl.textContent = "流转台账 · 近 7 天处理去向，支持一键撤回";
     }
@@ -2213,7 +2216,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       if (!item.cooled) {
         if (item.pocket === "sweep") {
           actionRow = `
-            <button type="button" class="tcs-inbox-chip-btn is-primary" data-sweep-done="${esc(item.id)}">办完划掉</button>
+            <button type="button" class="tcs-inbox-chip-btn is-primary" data-sweep-done="${esc(item.id)}">从清单划掉</button>
             <button type="button" class="tcs-inbox-chip-btn" data-sweep-tomorrow="${esc(item.id)}">留到 ${destinationLabel(snap.time?.tomorrowDate ?? offsetDate(dateKey(), 1))}</button>
             <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
             <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
@@ -2221,7 +2224,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         } else if (item.pocket === "commit") {
           actionRow = `
             <button type="button" class="tcs-inbox-chip-btn is-primary" data-inbox-to-week="${esc(item.id)}">装入本周</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-sweep-done="${esc(item.id)}">已办妥</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-sweep-done="${esc(item.id)}">从清单划掉</button>
             <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|sweep">降为小尾巴</button>
             <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
           `;
@@ -2484,7 +2487,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                             <div class="tcs-paper-row-meta">
                               ${areaName ? `<span class="tcs-paper-row-area">${esc(areaName)}</span>` : ""}已投入 ${compactMinutes(m.actualMinutes)}
                             </div>
-                            ${m.lastStopNote ? `<div class="tcs-paper-row-stop">${esc(m.lastStopNote)}</div>` : ""}
+                            ${m.lastStopNote ? `<div class="tcs-paper-row-stop">${sculpt(stopText(m.lastStopNote))}</div>` : ""}
                           </div>
                           <span class="tcs-hover-acts">
                             ${
@@ -2585,8 +2588,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const carryoverHtml =
       !isTomorrow && time.carryoverItems.length > 0
         ? `
-      <div class="tcs-paper-carry">
-        <div class="tcs-paper-carry-head">昨日遗留（${time.carryoverItems.length}）</div>
+      <details class="tcs-paper-carry" data-prior-plans>
+        <summary class="tcs-paper-carry-head">先前安排（${time.carryoverItems.length}）</summary>
         ${time.carryoverItems
           .map(
             (c) => `
@@ -2605,7 +2608,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           </div>`,
           )
           .join("")}
-      </div>`
+      </details>`
         : "";
 
     const frictionHtml = pendingFriction
@@ -2698,12 +2701,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                           ? `<div class="tcs-paper-row-meta">${areaName ? `<span class="tcs-paper-row-area">${esc(areaName)}</span>` : ""}${esc(metaParts.join(" · "))}</div>`
                           : ""
                       }
-                      ${item.lastStopNote ? `<div class="tcs-paper-row-stop">${esc(item.lastStopNote)}</div>` : ""}
+                      ${item.lastStopNote ? `<div class="tcs-paper-row-stop">${sculpt(stopText(item.lastStopNote))}</div>` : ""}
                     </div>
                     <span class="tcs-hover-acts">
                       ${
                         !isTomorrow && item.state === "open"
-                          ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-focus="${esc(item.id)}">开始专注</button>`
+                          ? `${resolveWork(snap, item) && port.onOpenTargetInLogseq
+                              ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-resume="${esc(item.id)}">${item.lastBlockUuid ? "继续原段" : "打开原文"}</button>` : ""}
+                            ${!activeFocus ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-focus="${esc(item.id)}">${resolveWork(snap, item) ? "继续并计时" : "开始计时"}</button>` : ""}`
                           : ""
                       }
                       ${
@@ -2736,7 +2741,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const sweepReady = isSweepWindowActive(sweepWindowTime) && sweepItems.length > 0;
     const sweepStripHtml = !isTomorrow
       ? `
-      <details class="tcs-paper-sweep ${sweepReady ? "is-ready" : ""}" ${sweepReady ? "open" : ""}>
+      <details class="tcs-paper-sweep ${sweepReady ? "is-ready" : ""}" >
         <summary>
           <span style="font-size:12.5px;font-weight:600;color:${sweepReady ? "var(--tcs-warning)" : "var(--tcs-muted)"};">
             下午清扫时刻（${esc(sweepWindowTime)}） · 小尾巴 ${sweepItems.length}
@@ -2758,7 +2763,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                       </div>
                     </div>
                     <span class="tcs-hover-acts">
-                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-sweep-done="${esc(item.id)}">办完划掉</button>
+                      <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-sweep-done="${esc(item.id)}">从清单划掉</button>
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-sweep-tomorrow="${esc(item.id)}">留到 ${destinationLabel(snap.time?.tomorrowDate ?? offsetDate(dateKey(), 1))}</button>
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
                       <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
@@ -2830,20 +2835,20 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             </div>
           </div>
           ${
-            !isTomorrow && morningOpenItem && !activeFocus
-              ? `<button type="button" class="tcs-btn tcs-btn-primary" data-day-focus="${esc(morningOpenItem.id)}">进入上午主线</button>`
+            !isTomorrow && morningOpenItem && !activeFocus && resolveWork(snap, morningOpenItem) && port.onOpenTargetInLogseq
+              ? `<button type="button" class="tcs-btn tcs-btn-primary" data-day-resume="${esc(morningOpenItem.id)}">${morningOpenItem.lastBlockUuid ? "继续原段" : "打开上午的原文"}</button>`
               : ""
           }
         </div>
         ${focusHtml}
         ${calNotice}
-        ${carryoverHtml}
+        ${promiseLine(snap)}
         ${frictionHtml}
         ${ghostHtml}
         ${
           isTomorrow
             ? `<div class="tcs-paper-cols"><div>${slotsHtml}</div>${tomorrowRightHtml}</div>`
-            : `<div>${slotsHtml}${sweepStripHtml}${todayFooterHtml}</div>`
+            : `<div>${slotsHtml}${carryoverHtml}${sweepStripHtml}${todayFooterHtml}</div>`
         }
       </div>
     `;
@@ -2933,6 +2938,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     connectionMessage.textContent = off ? (lastSync
       ? `伴随服务未连接 · 只读，最后同步于 ${formatShortTime(lastSync)}`
       : "伴随服务未连接，暂时读不到安排。") : "";
+    // A restarted Companion defaults to the season map. Keep the writer's current
+    // planning surface in view until they leave it; background refresh is not navigation.
+    if (port.source === "logseq" && snapshot && !userDispatchDepth && snapshot.viewport.updatedAt === next.viewport.updatedAt
+      && snapshot.reflection?.graphId === next.reflection?.graphId &&
+      (drafts.composing || root.querySelector<HTMLInputElement>("[data-plan-draft]:focus") ||
+        Array.from(root.querySelectorAll<HTMLInputElement>("[data-plan-draft]")).some((field) => field.value))) {
+      next = { ...next, viewport: snapshot.viewport };
+    }
     const sig = stageRenderSignature(next);
     if (sig === lastRenderSignature) {
       snapshot = next;
@@ -2940,7 +2953,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     const nextTab: StageViewTab = next.viewport.activeTab ?? "season";
     const stayingInReflect = nextTab === "reflect" && lastActiveTab === "reflect" && Boolean(reflectionView && stageEl.contains(reflectionView.element));
-    if (drafts.composing || (userDispatchDepth === 0 && isEditingInsideStage() && !stayingInReflect)) {
+    if (drafts.composing || ((off || userDispatchDepth === 0) && isEditingInsideStage() && !stayingInReflect)) {
       pendingSnapshot = next;
       return;
     }
@@ -2988,6 +3001,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
 
     const activeTab: StageViewTab = next.viewport.activeTab ?? "season";
+    changesBtn.hidden = !next.restartDeck || activeTab === "reflect";
     const isSeason = activeTab === "season";
     const isReflect = activeTab === "reflect";
     if (isReflect && lastActiveTab !== "reflect") {
@@ -3024,6 +3038,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       "is-sweep-ready",
       isSweepWindowActive(pockets?.sweepWindowTime ?? DEFAULT_SWEEP_WINDOW_TIME) && sweepCnt > 0,
     );
+    inboxToggleBtn.setAttribute("aria-expanded", String(!isReflect && !inboxCollapsed));
     inboxPaneEl.classList.toggle("is-collapsed", isReflect || inboxCollapsed);
 
     // Header contextual controls
@@ -3070,7 +3085,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           ledger: next.flowLedger ?? [],
         });
       rf.update(rfSnap);
-    } else if (unknown && !next.time && !isSeason) {
+    } else if (unknown && !next.time) {
       stageEl.innerHTML = `<div class="tcs-empty">连上伴随服务后再看安排。</div>`;
     } else if (activeTab === "week") {
       renderWeekView(next, animCls);
@@ -3090,25 +3105,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
 
     drafts.restore();
-    renderInbox(next);
-    renderOverlays(next);
-    renderL3(next);
-
-    if (!activeRestartDeck) {
-      if (next.restartDeck && !dismissedRestartIds.has(next.restartDeck.id)) {
-        openRestartDeck(next.restartDeck);
-      } else if (activeTab === "season" && next.viewport.zoomLevel === 2 && next.viewport.projectWorkKey) {
-        const area = findArea(next.viewport.areaId);
-        const proj = findProject(next.viewport.areaId, next.viewport.projectWorkKey);
-        if (area && proj && proj.recencyDays >= WORK_RESUME_RESTART_DAYS) {
-          const deckId = `restart-work-${proj.workKey}`;
-          if (!dismissedRestartIds.has(deckId)) {
-            const workDeck = buildWorkRestartDeck({ project: proj, area, snapshot: next });
-            if (workDeck) openRestartDeck(workDeck);
-          }
-        }
-      }
+    if (!inboxCollapsed && !isReflect) renderInbox(next);
+    else {
+      inboxListEl.replaceChildren();
+      inboxTabsEl.replaceChildren();
+      inboxCountEl.textContent = "";
     }
+    renderOverlays(next);
+    if (isSeason) renderL3(next);
+    else l3El.style.display = "none";
+
     renderRestartDeck();
 
     if (typeof requestAnimationFrame === "function") {
@@ -3230,8 +3236,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     showToast(text);
   });
+  changesBtn.addEventListener("click", () => {
+    if (snapshot?.restartDeck && !drafts.composing) openRestartDeck(snapshot.restartDeck);
+  });
   inboxToggleBtn.addEventListener("click", () => {
     inboxCollapsed = !inboxCollapsed;
+    if (!inboxCollapsed && snapshot) renderInbox(snapshot);
+    inboxToggleBtn.setAttribute("aria-expanded", String(!inboxCollapsed));
     inboxPaneEl.classList.toggle("is-collapsed", inboxCollapsed);
     drawTethers();
   });
@@ -3344,8 +3355,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       return;
     }
     if (target.closest("[data-restart-settle-carryover]") && activeRestartDeck) {
-      const deck = activeRestartDeck;
-      dismissedRestartIds.add(deck.id);
       activeRestartDeck = null;
       restartSlideIndex = 0;
       renderRestartDeck();
@@ -3359,7 +3368,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (restartExitRole && activeRestartDeck) {
       const deck = activeRestartDeck;
       const role = restartExitRole === "parked" ? "parked" : "maintenance";
-      dismissedRestartIds.add(deck.id);
       activeRestartDeck = null;
       restartSlideIndex = 0;
       renderRestartDeck();
@@ -3380,7 +3388,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     if (target.closest("[data-restart-start]") && activeRestartDeck) {
       const deck = activeRestartDeck;
-      dismissedRestartIds.add(deck.id);
       activeRestartDeck = null;
       restartSlideIndex = 0;
       renderRestartDeck();
@@ -3563,6 +3570,15 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           : decision === "to-week" ? `已退回 ${destinationLabel(snapshot.time?.weekKey ?? dateKey())}这一周` : "已从先前安排移除";
         void runAction({ type: "time", action: { type: "triage-carryover", itemId, decision } }, msg);
       }
+      return;
+    }
+    const dayResume = target.closest<HTMLElement>("[data-day-resume]")?.dataset.dayResume;
+    if (dayResume) {
+      const item = snapshot.time?.todaySlots.flatMap((s) => s.items).find((it) => it.id === dayResume);
+      const original = item && resolveWork(snapshot, item);
+      if (original && port.onOpenTargetInLogseq) {
+        void Promise.resolve(port.onOpenTargetInLogseq(original)).catch(() => showToast("没有找到原文，仍在原页。"));
+      } else showToast("未找到原文，未开始计时。");
       return;
     }
     const dayFocus = target.closest<HTMLElement>("[data-day-focus]")?.dataset.dayFocus;
@@ -3761,7 +3777,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const sweepDoneId = target.closest<HTMLElement>("[data-sweep-done]")?.dataset.sweepDone;
     if (sweepDoneId) {
       event.stopPropagation();
-      void runAction({ type: "sweep-complete", inboxId: sweepDoneId, disposition: "done" }, "已完成并记入近 7 天流转台账");
+      void runAction({ type: "sweep-complete", inboxId: sweepDoneId, disposition: "done" }, "已记入台账，日记原文保留");
       return;
     }
     const sweepTomorrowId = target.closest<HTMLElement>("[data-sweep-tomorrow]")?.dataset.sweepTomorrow;
