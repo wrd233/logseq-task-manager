@@ -62,7 +62,7 @@ html,body{margin:0;height:100%;overflow:hidden}
 .wb-content-navigation>button{border:0;border-bottom:2px solid transparent;border-radius:0;padding:4px 0;min-height:29px;font-size:13px}
 .wb-content-navigation>button[aria-current=true]{border-bottom-color:var(--wb-accent);color:var(--wb-accent);font-weight:650}
 .wb-review-entry{margin-left:auto;color:var(--wb-muted)}
-.wb-attention:before{content:'●';font-size:8px;margin-right:5px;color:var(--wb-attention)}
+.wb-attention{text-decoration:underline;text-decoration-color:var(--wb-attention);text-underline-offset:4px}
 .wb-work-notice{padding:5px 0 6px;font-size:12px;color:var(--wb-muted)}
 .wb-menu{flex:none}.wb-menu>summary{cursor:pointer;list-style:none;font-size:13px;padding:5px 7px;border-radius:7px;min-height:30px;box-sizing:border-box}.wb-menu>summary::-webkit-details-marker{display:none}.wb-menu>summary:after{content:' ▾';color:var(--wb-muted)}.wb-menu[open]>summary{background:var(--wb-soft)}
 .wb-icon-menu>summary{font-size:17px!important;font-weight:650;line-height:1.1;padding:6px 8px!important;color:var(--wb-muted)}

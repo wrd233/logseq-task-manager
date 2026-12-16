@@ -36,7 +36,7 @@ export interface GlobalStageHostPort {
   promoteTodo(item: StageAdvancementItem, project: StageProjectNode | null): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   onOpenSurface?(): void;
-  onCloseSurface?(): void;
+  onCloseSurface?(restoreFocus: boolean): void;
   readLocalTodayJournal?(): Promise<{ graphId: string; date: string; blocks: JournalTraceSource[] } | null>;
   saveLocalEveningNote?(input: { requestId: string; date: string; graphId?: string; text: string }): Promise<void>;
   notify(message: string, status?: "success" | "warning"): void;
@@ -201,8 +201,10 @@ export class GlobalStageOverlay {
         ...(this.port.openTargetInLogseq
           ? {
               onOpenTargetInLogseq: async (target) => {
-                const reached = await this.port.openTargetInLogseq!(target);
-                if (reached !== false) this.close(false);
+                // Give up the fullscreen iframe before asking the native editor for focus.
+                // Hiding it after editBlock can blur the newly focused textarea on Desktop.
+                this.close(false);
+                await this.port.openTargetInLogseq!(target);
               },
             }
           : {}),
@@ -269,7 +271,7 @@ export class GlobalStageOverlay {
     this.backdrop?.remove();
     this.backdrop = null;
     if (wasOpen) {
-      this.port.onCloseSurface?.();
+      this.port.onCloseSurface?.(restoreFocus);
     }
     if (restoreFocus && this.previousFocus && document.contains(this.previousFocus)) {
       this.previousFocus.focus({ preventScroll: true });

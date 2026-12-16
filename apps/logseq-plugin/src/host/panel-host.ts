@@ -72,7 +72,7 @@ export function enterFullscreenMainUI(): void {
   window.setTimeout(reinforce, 40);
 }
 
-export function leaveFullscreenMainUI(): void {
+export function leaveFullscreenMainUI(restoreEditingCursor = true): void {
   if (!fullscreenSurfaceActive) return;
   fullscreenSurfaceActive = false;
   if (activePanelRelayout) {
@@ -80,7 +80,7 @@ export function leaveFullscreenMainUI(): void {
     return;
   }
   if (typeof logseq !== "undefined" && typeof logseq.hideMainUI === "function") {
-    logseq.hideMainUI({ restoreEditingCursor: true });
+    logseq.hideMainUI({ restoreEditingCursor });
   }
 }
 

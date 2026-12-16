@@ -163,7 +163,8 @@ export async function readRecentJournalBlocks(
   const query = `[:find (pull ?b [:block/uuid :block/content :block/properties :block/updated-at {:block/page [:db/id :block/name :block/original-name :block/journal? :block/journal-day]}]) :where [?p :block/journal? true] [?p :block/journal-day ?day] [(>= ?day ${cutoffDay})] [?b :block/page ?p] [?b :block/content ?content]]`;
   const rows = (await logseq.DB.datascriptQuery(query)) as Array<[JournalBlockCandidate]> | null;
   check();
-  return (rows ?? []).map(([row]) => row).filter((row): row is JournalBlockCandidate => Boolean(row && row.uuid));
+  if (!Array.isArray(rows)) throw new Error("未能核验日记读取结果。");
+  return rows.map(([row]) => row).filter((row): row is JournalBlockCandidate => Boolean(row && row.uuid));
 }
 
 export async function findJournalPageByDay(targetDay: number): Promise<PageEntity | null> {

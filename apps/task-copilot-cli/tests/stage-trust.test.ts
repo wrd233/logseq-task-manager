@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppleCalendarBridge, type AppleCalendarBridgeOptions } from "../src/apple-calendar.ts";
+import { dateKey, offsetDate, weekKeyFor } from "@task-copilot/stage-runtime";
 import { TimeHub } from "../src/time-hub.ts";
+import { startWorkspaceServer } from "../src/workspace-server.ts";
 import { StageHub, renderStandaloneStageHtml } from "../src/stage-hub.ts";
 
 const range = {
@@ -32,7 +34,7 @@ test("calendar absence, denied access, malformed response and genuinely empty re
 });
 
 const fixture = async () => {
-  const dir = await mkdtemp(join(tmpdir(), "tc-stage-trust-"));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "tc-stage-trust-")));
   const options = {
     stateDirectory: dir,
     inboxDirectory: join(dir, "inbox"),
@@ -157,4 +159,124 @@ test("stale calendar events remain readable while capacity estimates await a fre
   assert.equal(first.diagnostics.availability, "ok");
   assert.notEqual(stale.diagnostics.availability, "ok");
   assert.equal(stale.diagnostics.throughDate, undefined);
+});
+
+test("one submitted revision, including after a lost reply and restart, is one operation, not one title", async () => {
+  const { options, dispose } = await fixture();
+  let hub = new StageHub(options);
+  const requestId = "6568c4ae-dcf3-4fb1-8a6e-62d66bf3a10b";
+  const graphId = "graph:fixture-A";
+  const action = { type: "place-day-item" as const, title: "从表二续写", date: dateKey(), slotId: "afternoon" as const, requestId };
+  const place = (patch: Partial<typeof action> = {}) =>
+    hub.applyAction({ type: "time", action: { ...action, ...patch } }, "logseq");
+  try {
+    await hub.reportActiveGraph({ graphId });
+    await assert.rejects(place({ requestId: "invalid" }));
+    const results = await Promise.all([place(), place(), place()]);
+    for (const out of results) {
+      const rows = out.snapshot.time?.todaySlots[1]?.items;
+      assert.deepEqual(rows?.map(x => x.id), ["ditem-" + requestId]);
+    }
+    hub.dispose();
+    hub = new StageHub(options);
+    const replay = await place();
+    assert.equal(replay.snapshot.time?.todaySlots[1]?.items.length, 1);
+    assert.equal(replay.snapshot.time?.canUndo, false, "replay after restart does not create an undo entry");
+    await assert.rejects(place({ date: offsetDate(action.date, 1) }));
+    await assert.rejects(place({ title: "标题已改" }));
+    await assert.rejects(hub.applyAction({ type: "time", action: { ...action, slotId: "morning" } }, "logseq"));
+    await assert.rejects(hub.applyAction({ type: "time", action }, "standalone"));
+    await assert.rejects(hub.applyAction({ type: "time", action: {
+      type: "add-week-move", title: action.title, weekKey: weekKeyFor(action.date), requestId,
+    } }, "logseq"));
+    await hub.reportActiveGraph({ graphId: "graph:fixture-B" });
+    await assert.rejects(place());
+    await hub.reportActiveGraph({ graphId });
+    const next = await place({ requestId: "7f17026c-1146-4b1f-916f-e5a314e05306" });
+    assert.equal(next.snapshot.time?.todaySlots[1]?.items.length, 2, "an intentional second identical title is allowed");
+  } finally { hub.dispose(); await dispose(); }
+});
+
+test("week placement retry does not consume undo, resurrect undone work, or displace another item", async () => {
+  const { options, dispose } = await fixture();
+  const hub = new StageHub(options);
+  try {
+    await hub.reportActiveGraph({ graphId: "graph:fixture-W" });
+    const requestId = "e11e5058-eded-4f74-89f2-e37f08283244";
+    const action = { type: "add-week-move" as const, requestId, weekKey: weekKeyFor(dateKey()), title: "本周对照" };
+    const put = () => hub.applyAction({ type: "time", action }, "logseq");
+    await put();
+    const replay = await put();
+    assert.deepEqual(replay.snapshot.time?.weekMoves.map(m => m.id), ["wmove-" + requestId]);
+    const undone = await hub.applyAction({ type: "time", action: { type: "undo-time" } });
+    assert.deepEqual(undone.snapshot.time?.weekMoves, []);
+    await assert.rejects(put());
+    assert.equal((await hub.snapshot()).time?.weekMoves.length, 0);
+  } finally { hub.dispose(); await dispose(); }
+});
+
+test("only confirmed Journal writes for this graph appear in the two-day acknowledgment window", async () => {
+  const { options, dispose } = await fixture();
+  let hub = new StageHub(options);
+  const graphId = "graph:personal";
+  const record = async (requestId: string, date: string) => {
+    await hub.applyAction({ type: "save-evening-note", requestId, date, graphId, text: "亲手写的" });
+    await hub.ackPendingJournalCapture({ graphId, captureId: "evening:" + requestId, blockUuid: requestId, journalDate: date, pageName: "日志" });
+  };
+  try {
+    await hub.reportActiveGraph({ graphId });
+    await record("old-note", offsetDate(dateKey(), -2));
+    await record("yesterday-note", offsetDate(dateKey(), -1));
+    await record("today-note", dateKey());
+    hub.dispose();
+    hub = new StageHub(options);
+    assert.deepEqual((await hub.snapshot()).reflection?.acknowledgedNoteIds, ["yesterday-note", "today-note"]);
+    const ack = { captureId: "evening:today-note", blockUuid: "today-note", graphId, journalDate: dateKey(), pageName: "日志" };
+    assert.equal((await hub.ackPendingJournalCapture(ack)).acknowledged, true);
+    assert.equal((await hub.ackPendingJournalCapture({ ...ack, graphId: "graph:other" })).acknowledged, false);
+    assert.equal((await hub.ackPendingJournalCapture({ ...ack, captureId: "evening:unknown" })).acknowledged, false);
+    await assert.rejects(hub.applyAction({
+      type: "save-evening-note", requestId: "today-note", graphId, date: dateKey(), text: "新的内容",
+    }));
+    await hub.reportActiveGraph({ graphId: "graph:other" });
+    assert.deepEqual((await hub.snapshot()).reflection?.acknowledgedNoteIds ?? [], []);
+  } finally { hub.dispose(); await dispose(); }
+});
+
+test("plugin and standalone bind the same revision to their authenticated route, not to client hints", async () => {
+  const { options, dispose } = await fixture();
+  const server = await startWorkspaceServer(options);
+  const { baseUrl, instanceId, token } = server.descriptor;
+  try {
+    const { pluginToken } = JSON.parse(await readFile(server.pluginDescriptorPath, "utf8")) as { pluginToken: string };
+    const post = async (path: string, data: object, expected = 200) => {
+      const response = await fetch(baseUrl + path, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json", "x-workspace-instance": instanceId,
+          ...(path.startsWith("/plugin/") ? { "x-workspace-plugin": pluginToken } : { Authorization: "Bearer " + token }),
+        },
+        body: JSON.stringify(data),
+      });
+      const body = await response.json() as { value?: { time?: { weekMoves: { id: string }[] } }; error?: { code: string } };
+      assert.equal(response.status, expected);
+      if (expected !== 200) assert.equal(body.error?.code, "TIME_ACTION_REJECTED");
+      return body.value;
+    };
+    await post("/plugin/stage/graph", { graphId: "graph:http" });
+    const action = {
+      type: "add-week-move", title: "核对附图", weekKey: weekKeyFor(dateKey()),
+      requestId: "22489c70-9736-4197-aa9e-e178478b2b86",
+    };
+    // Discard the action reply before verifying through the other supported endpoint.
+    await post("/plugin/time/action", { action });
+    const stageWrite = { action: { type: "time", action, source: "logseq" } };
+    await post("/plugin/stage/action", stageWrite);
+    await post("/stage/action", stageWrite, 400);
+    await post("/stage/time/action", { action }, 400);
+    await post("/plugin/stage/graph", { graphId: "graph:another" });
+    await post("/plugin/time/action", { action }, 400);
+    await post("/plugin/stage/graph", { graphId: "graph:http" });
+    assert.deepEqual((await post("/plugin/stage/state", {}))?.time?.weekMoves.map(m => m.id), ["wmove-" + action.requestId]);
+  } finally { await server.close(); await dispose(); }
 });

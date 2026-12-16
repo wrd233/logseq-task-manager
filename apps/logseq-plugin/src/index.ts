@@ -574,16 +574,18 @@ async function main(): Promise<void> {
     onOpenSurface: () => {
       enterFullscreenMainUI();
     },
-    onCloseSurface: () => {
-      leaveFullscreenMainUI();
+    onCloseSurface: restoreFocus => {
+      leaveFullscreenMainUI(restoreFocus);
     },
     readProjectFreeNotes,
     readLocalTodayJournal: async () => {
-      const graph = await logseq.App.getCurrentGraph();
-      if (!graph) return null;
-      const blocks = await readRecentJournalBlocks(() => undefined, 2);
-      const { date, blocks: traces } = collectJournalFootprints(blocks);
-      return { graphId: graphIdentity(graph), date, blocks: traces };
+      const graphId = await readStageGraphId();
+      if (!graphId) return null;
+      const now = Date.now();
+      const blocks = await readRecentJournalBlocks(() => undefined, 2, now);
+      if (disposed || await readStageGraphId() !== graphId) return null;
+      const { date, blocks: traces } = collectJournalFootprints(blocks, now);
+      return { graphId, date, blocks: traces };
     },
     saveLocalEveningNote: async (input) => {
       const graph = await logseq.App.getCurrentGraph();

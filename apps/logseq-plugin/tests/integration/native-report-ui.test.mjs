@@ -495,3 +495,22 @@ test('the writing entry lands on native body, not the project property row',asyn
     assert.equal(f.blocks.get('root').content,'PARA:: [[PARA/Project]]\nAreas:: [[港口运维]]\nstate:: active');
   } finally {await f.close();}
 });
+
+test('the stop marker remains intact on disk but hidden in both reading styles',async()=>{
+  const f=await reportFixture(1400);
+  const marker='上次停点 · 明天先核对回退通道\ntc-stop-anchor:: 655a1001-1682-4a02-aa01-024303a96002';
+  try {
+    f.content('b0',marker);
+    await f.tick();
+    assert.match(row(f,'b0').querySelector('.wb-body').textContent,/明天先核对回退通道/u);
+    assert.doesNotMatch(row(f,'b0').querySelector('.wb-body').textContent,/tc-stop-anchor/u);
+    const compare=[...row(f,'b0').querySelectorAll('button')].find(button=>button.textContent==='对照原文');
+    assert.ok(compare);
+    compare.click();
+    assert.equal(row(f,'b0').querySelector('[aria-label="原文对照"]').textContent,marker);
+    compare.click();
+    await f.work.reportAPI.setMode('structure');
+    assert.doesNotMatch(row(f,'b0').querySelector('.wb-body').textContent,/tc-stop-anchor/u);
+    assert.equal(f.blocks.get('b0').content,marker);
+  } finally {await f.close();}
+});

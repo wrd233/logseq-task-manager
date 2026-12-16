@@ -1,3 +1,4 @@
+import { readingExcerptText } from "../work-view/report-body.ts";
 import { workKey } from "@task-copilot/contracts";
 import type { NoteCatalogWork } from "./work-catalog.ts";
 import { button, disclosureMenu, element, FeaturePanel } from "../../host/panel-host.ts";
@@ -175,7 +176,10 @@ export class WorkCatalogView {
         const entry=button("",()=>void this.perform(()=>this.work.resumeRecent(item.scope)));
         entry.dataset.key=item.scope.rootUuid;entry.className="wb-search-entry"+(index===0?" wb-search-resume":"");
         entry.append(element("span",item.title,"wb-search-title"));
-        if(index===0)entry.append(element("small",item.excerpt?`上次读到：${item.excerpt}`:"继续上次阅读"));
+        if (index === 0) {
+          const excerpt = readingExcerptText(item.excerpt);
+          entry.append(element("small", excerpt ? `上次读到：${excerpt}` : "继续上次阅读"));
+        }
         this.recent.append(entry);
       });
     }

@@ -1,8 +1,16 @@
+/** Presentation only. Explicit Markdown comparison and native source retain every character. */
+export function withoutControlledStopMarker(content: string): string {
+  if (!/^上次停点 · [^\r\n]+\r?\ntc-stop-anchor::[ ]+(?:true|[0-9a-f-]{36})(?:\r?\n|$)/iu.test(content)) {
+    return content;
+  }
+  return content.replace(/\r?\ntc-stop-anchor::[^\r\n]*/u, "");
+}
+
 /** Native block metadata is separate from prose. Leave fences and literal examples intact. */
 function reportBody(content: string): { markdown: string; collapsed: boolean } {
   let fence: {mark: string; length: number} | null=null;
   let collapsed = false;
-  const markdown = content.split(/(?<=\n)/u).filter(line=>{
+  const markdown = withoutControlledStopMarker(content).split(/(?<=\n)/u).filter(line=>{
     const text=line.replace(/\r?\n$/u,"");
     const delimiter=/^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
     if(fence){
@@ -18,6 +26,10 @@ function reportBody(content: string): { markdown: string; collapsed: boolean } {
 }
 
 export const reportMarkdown = (content: string): string => reportBody(content).markdown;
+/** Hide old cached excerpt strings that consist of a metadata row flattened by DOM. */
+export function readingExcerptText(text: string): string {
+  return /^(?:[ ]*[\w-]+::)/u.test(text) ? "" : text.replace(/\s+/gu, " ").trim().slice(0, 100);
+}
 export const reportCollapsed = (content: string): boolean => content.includes("collapsed::") && reportBody(content).collapsed;
 
 export type ReportMarker = "goal" | "idea" | "note" | "record" | "question" | "object";

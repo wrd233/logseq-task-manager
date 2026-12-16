@@ -1,4 +1,4 @@
-import { reportProjection } from "./report-body.ts";
+import { readingExcerptText, reportProjection, withoutControlledStopMarker } from "./report-body.ts";
 import { highlightReview, renderMarkdown, renderReviewInfo } from "./review-renderer.ts";
 import { bindOverlayMenu, button, element } from "../../host/panel-host.ts";
 import { displayLevel, levels } from "./display.mjs";
@@ -271,7 +271,7 @@ export class WorkViewRenderer {
           const range = selection.getRangeAt(0);
           if (entry.body.contains(range.startContainer) || entry.body.contains(range.endContainer)) selection.removeAllRanges();
         }
-        entry.body.innerHTML = renderMarkdown(projection?.markdown ?? row.content, !this.historical);
+        entry.body.innerHTML = renderMarkdown(projection?.markdown ?? withoutControlledStopMarker(row.content), !this.historical);
         highlightReview(entry.body,change,row.content,!!projection,!this.historical);
         entry.content = row.content;
         entry.bodySignature=bodySignature;
@@ -429,9 +429,12 @@ export class WorkViewRenderer {
     return null;
   }
   stopExcerpt():string {
-    const anchor=Array.from(this.container.querySelectorAll<HTMLElement>(".wb-body,.wb-progressive-line,.wb-progressive-detail")).find(node=>this.isInView(node));
-    const text=anchor?.querySelector("h3")?.textContent??anchor?.textContent??"";
-    return text.replace(/\s+/gu," ").trim().slice(0,100);
+    for (const anchor of Array.from(this.container.querySelectorAll<HTMLElement>(".wb-body,.wb-progressive-line,.wb-progressive-detail"))) {
+      if (!this.isInView(anchor)) continue;
+      const excerpt = readingExcerptText(anchor.querySelector("h3")?.textContent ?? anchor.textContent ?? "");
+      if (excerpt) return excerpt;
+    }
+    return "";
   }
   private sourceNodes():HTMLElement[] {
     // DOM order follows both manual layouts and composed nested reading units.

@@ -25,6 +25,7 @@ import type { ReadingMaterialPort } from "./reading-layout.ts";
 import { WorkReadingAI, type ReadingAiPort } from "./reading-ai.ts";
 import { rememberPageWork, workPositionKey } from "../../workspace/page-identity.ts";
 import { isWritingBlock } from "../stage/focus-navigation.ts";
+import { readingExcerptText, withoutControlledStopMarker } from "./report-body.ts";
 
 const emptyPresentation = (): ViewPresentation => ({ items: [], collapsed: [], overrides: {}, expanded: [], selected: "" });
 interface RecentReading {title:string;excerpt:string;scope:SourceScope}
@@ -553,7 +554,8 @@ export class WorkView {
   private saveReadingSession(open: boolean): void {
     const scope=this.readingScope();if(!scope || this.disposed || this.historical || !this.panel.visible && !this.report.nativeActive)return;
     const bookmark=this.report.sessionBookmark(),title=this.pageName??workIdentity(scope,this.sourceRows.find(row=>row.uuid===scope.rootUuid)?.content??"工作").title;
-    const excerpt=this.renderer.stopExcerpt()||this.sourceRows.find(row=>row.uuid===bookmark.uuid)?.content?.replace(/\s+/gu," ").slice(0,100)||"";
+    const source = this.sourceRows.find(row => row.uuid === bookmark.uuid)?.content ?? "";
+    const excerpt = this.renderer.stopExcerpt() || readingExcerptText(withoutControlledStopMarker(source));
     const previous=this.loadWorkPosition(scope)?.bookmark;
     const progressiveFocus=bookmark.progressiveFocus??(bookmark.progressiveKey&&previous?.progressiveKey===bookmark.progressiveKey&&Math.abs(previous.scrollTop-bookmark.scrollTop)<=1?previous.progressiveFocus:undefined);
     try{const position=JSON.stringify({schemaVersion:1,scope,open,mode:this.report.read().mode,title,excerpt,...this.report.sessionFolds(),bookmark:{uuid:bookmark.uuid,offset:bookmark.offset,scrollTop:bookmark.scrollTop,fallback:bookmark.fallback,progressiveKey:bookmark.progressiveKey,progressiveFocus}});

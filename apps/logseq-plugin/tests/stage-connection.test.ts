@@ -120,6 +120,10 @@ test("a real local Journal acknowledgment remains distinct from a companion writ
   const note = { requestId: "abc", date: "2026-12-15", graphId: "fixture:A", text: "  窗外还在落雨。\n  " };
   const snap = await d.overlay.dispatchAction({ type: "save-evening-note", ...note });
   assert.equal(snap.connection?.status, "offline");
+  assert.equal(snap.reflection?.graphId, note.graphId);
+  assert.deepEqual(snap.reflection?.acknowledgedNoteIds, [note.requestId]);
+  const later = await d.overlay.dispatchAction({ type: "set-viewport", viewport: { activeTab: "today" } });
+  assert.deepEqual(later.reflection?.acknowledgedNoteIds ?? [], [], "native receipt belongs only to its exact response");
   assert.equal(d.sends(), 0);
   assert.deepEqual(rows, [note]);
   await assert.rejects(d.overlay.dispatchAction({ type: "save-evening-note", ...note, graphId: "fixture:B" }), /图谱/);
@@ -192,4 +196,88 @@ test("a delayed lookup cannot publish after changing graph or closing the overla
   await assert.rejects(opening, /图谱/);
   assert.equal(d.trusted.length, 0);
   assert.equal(d.overlay.isOpen, false);
+});
+
+test("an offline midnight turns only the Journal page, never the last confirmed plan", async t => {
+  let now = new Date(2026, 11, 16, 23, 59).getTime();
+  t.mock.method(Date, "now", () => now);
+  let reads = 0;
+  const d = scene(t, {
+    readLocalTodayJournal: async () => {
+      reads++;
+      return { graphId: "fixture:A", date: "2026-12-17", blocks: [{ blockUuid: "note-17", text: "天刚亮" }] };
+    },
+  });
+  const paper = () => d.overlay.dispatchAction({ type: "set-viewport", viewport: { activeTab: "reflect" } });
+  await d.overlay.open();
+  d.toggle(false);
+  const before = await paper();
+  assert.equal(before.time?.today, "2026-12-16");
+  assert.equal(before.reflection?.date, "2026-12-16");
+  d.overlay.close();
+  now = new Date(2026, 11, 17, 0, 5).getTime();
+  await d.overlay.open();
+  const after = await paper();
+  assert.equal(after.reflection?.date, "2026-12-17");
+  assert.equal(after.reflection?.graphId, "fixture:A");
+  assert.deepEqual(after.reflection?.traces.map(t => t.original), ["天刚亮"]);
+  assert.equal(after.connection?.status, "offline");
+  assert.equal(after.connection?.lastSyncedAt, before.connection?.lastSyncedAt);
+  assert.equal(after.time?.today, "2026-12-16");
+  assert.equal(after.time?.todaySlots[0]?.items[0]?.title, "继续起草缓存设计");
+  assert.equal(reads, 1, "no repeated native reads for the same offline day");
+});
+
+test("a failed native Journal write or graph switch cannot synthesize a positive receipt", async t => {
+  let fail = true;
+  const d = scene(t, { saveLocalEveningNote: async () => {
+    if (fail) throw new Error("原文尚未核实");
+    d.switchGraph();
+  } });
+  const note = {
+    type: "save-evening-note" as const, requestId: "unknown", date: "2026-12-16", graphId: "fixture:A", text: "晚饭前的事",
+  };
+  d.toggle(false);
+  await d.overlay.open();
+  await assert.rejects(d.overlay.dispatchAction(note), /未核实/);
+  const before = await d.overlay.dispatchAction({ type: "set-viewport", viewport: { activeTab: "today" } });
+  assert.deepEqual(before.reflection?.acknowledgedNoteIds ?? [], []);
+  fail = false;
+  await assert.rejects(d.overlay.dispatchAction(note), /图谱/);
+  assert.equal(d.sends(), 0);
+});
+
+test("plain morning continuation yields the iframe before native navigation, without starting a timer", async t => {
+  const stage = new StageEngine();
+  const plan = new TimeEngine();
+  const workRef = { kind: "logseq", graphId: "fixture:A", rootUuid: "native-root", sourceKind: "block" } as const;
+  plan.placeDayItem({ title: "继续栈桥回退", slotId: "morning", workRef });
+  const read = async () => stage.buildSnapshot([], [], Date.now(), undefined, undefined, plan.buildSnapshot());
+  const closes: boolean[] = [];
+  const {
+    promise: opened, resolve: resolveOpen,
+  } = (() => {
+    let resolveOpen: (ref: string) => void = () => {};
+    const promise = new Promise<string>(resolve => { resolveOpen = resolve; });
+    return { promise, resolve: resolveOpen };
+  })();
+  let writes = 0;
+  const d = scene(t, {
+    onCloseSurface: restore => { closes.push(restore); },
+    openTargetInLogseq: async ref => {
+      assert.deepEqual(closes, [false], "host must yield fullscreen without restoring the previous cursor first");
+      assert.equal(document.querySelector(".tcs-lsq-backdrop"), null);
+      resolveOpen(ref.workRef.kind === "logseq" ? ref.workRef.rootUuid : "");
+      return true;
+    },
+    remote: { stageState: read, stageAnchor: read, stageAction: async () => { writes++; return { snapshot: await read(), archivedInboxIds: [] }; } },
+  });
+  await d.overlay.open();
+  document.querySelector<HTMLButtonElement>('[data-cadence="morning"]')!.click();
+  const button = document.querySelector<HTMLButtonElement>("[data-continue-work]");
+  assert.ok(button);
+  button.click();
+  assert.equal(await opened, "native-root");
+  assert.equal(writes, 0);
+  assert.equal(plan.getRegistry().activeFocus, null);
 });

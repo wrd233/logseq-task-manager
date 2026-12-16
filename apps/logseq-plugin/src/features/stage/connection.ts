@@ -52,19 +52,31 @@ export class StageConnection {
   }
 
   private async offline(): Promise<StageSnapshot> {
-    if (this.snapshot?.connection?.status === "offline") return this.snapshot;
-    if (!this.snapshot) {
-      // No plan, inbox or hours are known. Only the native Journal may supply real content.
-      const now = Date.now();
-      const date = dateKeyFromMs(now);
+    const now = Date.now();
+    const date = dateKeyFromMs(now);
+    const previous = this.snapshot?.reflection;
+    // Only the native Journal can advance on its own. The date on the last
+    // confirmed plan stays put, and an open sheet retains its original owner.
+    if (!this.snapshot || previous?.date !== date) {
       const source = await this.port.readLocalTodayJournal?.().catch(() => null);
+      await this.verifyGraph();
       const journal = source && source.date === date && (!this.graphId || source.graphId === this.graphId)
         ? { graphId: source.graphId, blocks: source.blocks } : undefined;
       const graphId = this.graphId ?? journal?.graphId;
-      const reflection = reflectToday({ date, ...(graphId ? { graphId } : {}), ...(journal ? { journal } : {}) });
-      const shell = new StageEngine().buildSnapshot([], [], now, undefined, undefined, undefined, { reflection });
-      this.snapshot = { ...shell, needsColdStart: false, viewport: { ...shell.viewport, activeTab: "today" } };
+      const reflection = reflectToday({
+        date, ...(graphId ? { graphId } : {}), ...(journal ? { journal } : {}),
+        ...(previous && graphId && previous.graphId === graphId
+          ? { ideas: previous.ideas, pendingNoteIds: previous.pendingNoteIds } : {}),
+      });
+      if (this.snapshot) {
+        this.snapshot = { ...this.snapshot, reflection };
+      } else {
+        // No plan, inbox or hours are known.
+        const shell = new StageEngine().buildSnapshot([], [], now, undefined, undefined, undefined, { reflection });
+        this.snapshot = { ...shell, needsColdStart: false, viewport: { ...shell.viewport, activeTab: "today" } };
+      }
     }
+    if (this.snapshot?.connection?.status === "offline") return this.snapshot;
     this.snapshot = {
       ...this.snapshot,
       connection: { status: "offline", ...(this.confirmedAt !== undefined ? { lastSyncedAt: this.confirmedAt } : {}) },
@@ -91,14 +103,27 @@ export class StageConnection {
       await this.verifyGraph();
       if (action.type === "save-evening-note" && this.port.saveLocalEveningNote) {
         const { requestId, date, text } = action;
-        const graphId = action.graphId ?? this.graphId;
-        if (this.graphId && this.graphId !== graphId) throw changedGraph();
+        const visibleGraph = this.snapshot?.reflection?.graphId;
+        const graphId = action.graphId ?? this.graphId ?? visibleGraph;
+        if (!graphId || (this.graphId && this.graphId !== graphId) || (visibleGraph && visibleGraph !== graphId)) {
+          throw changedGraph();
+        }
         if (!requestId || !validDate(date) || !text.trim() || text.length > 32_000) {
           throw new WorkspaceError("INVALID_INPUT", "请检查日期和手记内容，未写入日记。");
         }
-        await this.port.saveLocalEveningNote({ requestId, date, text, ...(graphId ? { graphId } : {}) });
+        await this.port.saveLocalEveningNote({ requestId, date, text, graphId });
         await this.verifyGraph();
-        return this.snapshot ?? this.offline();
+        // The host resolved only after rereading this exact native block. Return
+        // proof to this caller, never record it as a new Companion snapshot.
+        const current = this.snapshot ?? await this.offline();
+        const reflection = current.reflection ?? reflectToday({ date, graphId });
+        return {
+          ...current,
+          reflection: {
+            ...reflection, graphId,
+            acknowledgedNoteIds: [...new Set([...(reflection.acknowledgedNoteIds ?? []), requestId])],
+          },
+        };
       }
       if (action.type === "time" && "requestId" in action.action && this.graphId &&
           this.snapshot?.reflection?.graphId && this.snapshot.reflection.graphId !== this.graphId) {
