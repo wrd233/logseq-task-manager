@@ -1,4 +1,8 @@
-import { sameWorkRef, type WorkRef } from "@task-copilot/contracts";
+import type { WorkRef } from "@task-copilot/contracts";
+import { commitments, recordedDate } from "./attention-facts.ts";
+import { calendarIssue, dateKeyFromMs, offsetDate } from "./time-model.ts";
+import { resolveWork, workDestination, workDestinationLabel, type WorkHint } from "./work-target.ts";
+import type { TimeSnapshot } from "./time-types.ts";
 import type { StageAreaNode, StageFocusRole, StageProjectNode, StageSnapshot } from "./types.ts";
 
 export const WORKBENCH_GAP_RESTART_DAYS = 3;
@@ -15,7 +19,7 @@ export interface RestartLine {
 
 export interface RestartSlide {
   index: number; // 1-based
-  total: number; // 2 or 3
+  total: number; // one sheet; keep the existing transport shape for older hosts
   kicker: string;
   heading: string;
   lines: string[]; // strictly <= 3 lines
@@ -38,8 +42,18 @@ export interface RestartDeck {
   suggestedActionTitle: string;
   primaryActionLabel: string;
   canSettleCarryover: boolean;
-  exitAreaId?: string | null;
-  exitAreaName?: string | null;
+  /** Never populated: a single-work view cannot change an area's role. */
+  exitAreaId?: never;
+  exitAreaName?: never;
+  promises?: Array<{ id: string; text: string; date?: string; recorded?: string }>;
+  changes?: Array<{ kind: "project" | "note"; id: string; title: string; updatedAt: number }>;
+  carryover?: {
+    label: string;
+    expectedCarryoverIds: string[];
+    expectedWeekOpenCount: number;
+    expectedToday: string;
+    expectedWeekKey: string;
+  };
   slides: RestartSlide[];
 }
 
@@ -125,38 +139,20 @@ function findLatestStopForProject(
   const time = snapshot.time;
   if (!time) return {};
 
-  for (const rec of time.recentFocusRecords) {
-    if (rec.projectWorkKey === project.workKey || sameWorkRef(rec.workRef, project.workRef)) {
-      if (rec.stopNote?.trim() || rec.lastBlockUuid) {
-        return {
-          ...(rec.stopNote?.trim() ? { stopNote: rec.stopNote.trim() } : {}),
-          ...(rec.lastBlockUuid ? { lastBlockUuid: rec.lastBlockUuid } : {}),
-        };
-      }
-    }
-  }
-  for (const slot of [...time.todaySlots, ...(time.tomorrowSlots ?? [])]) {
-    for (const item of slot.items) {
-      if (item.projectWorkKey === project.workKey || sameWorkRef(item.workRef ?? undefined, project.workRef)) {
-        if (item.lastStopNote?.trim() || item.lastBlockUuid) {
-          return {
-            ...(item.lastStopNote?.trim() ? { stopNote: item.lastStopNote.trim() } : {}),
-            ...(item.lastBlockUuid ? { lastBlockUuid: item.lastBlockUuid } : {}),
-          };
-        }
-      }
-    }
-  }
-  for (const move of time.weekMoves) {
-    if (move.projectWorkKey === project.workKey) {
-      if (move.lastStopNote?.trim() || move.lastBlockUuid) {
-        return {
-          ...(move.lastStopNote?.trim() ? { stopNote: move.lastStopNote.trim() } : {}),
-          ...(move.lastBlockUuid ? { lastBlockUuid: move.lastBlockUuid } : {}),
-        };
-      }
-    }
-  }
+  // A note and its cursor are a pair. Never graft one from another record,
+  // even if that record shares the title or one of two contradictory IDs.
+  const candidates = [
+    ...time.recentFocusRecords.map((r) => ({ hint: r, note: r.stopNote, at: r.endedAt })),
+    ...[...time.todaySlots, ...time.tomorrowSlots].flatMap((s) => s.items)
+      .map((i) => ({ hint: i, note: i.lastStopNote, at: i.updatedAt })),
+    ...time.weekMoves.map((m) => ({ hint: m, note: m.lastStopNote, at: m.updatedAt })),
+  ].filter(({ hint, note }) => (note?.trim() || hint.lastBlockUuid) &&
+    resolveWork(snapshot, hint)?.workKey === project.workKey).sort((a, b) => b.at - a.at);
+  const last = candidates[0];
+  if (last) return {
+    ...(last.note?.trim() ? { stopNote: last.note.trim() } : {}),
+    ...(last.hint.lastBlockUuid ? { lastBlockUuid: last.hint.lastBlockUuid } : {}),
+  };
   return {};
 }
 
@@ -185,11 +181,57 @@ function finalizeSlides(
   });
 }
 
-/**
- * Builds a 2–3 slide pure-paper restart deck for a single project/work untouched for >= 7 days.
- * Automatically compresses to 2 slides when zero objective changes happened since leaving.
- * Enforces <= 3 colored keywords per slide and 2px solid (user) vs 1px dashed (record) source lines.
- */
+/** Resolve the entire destination from one fact, not "last focus OR next plan OR first area". */
+function destination(snapshot: StageSnapshot, hint: WorkHint | undefined) {
+  const target = hint && resolveWork(snapshot, hint);
+  const label = workDestinationLabel(target);
+  if (!target || workDestination(target) === "missing") {
+    return { suggestedActionTitle: hint?.title ?? "", primaryActionLabel: label };
+  }
+  const area = snapshot.areas.find((a) => a.projects.some((p) => p.workKey === target.workKey));
+  return {
+    ...(area ? { areaId: area.id, focusRole: area.focusRole } : {}),
+    ...(target.workKey ? { projectWorkKey: target.workKey } : {}),
+    workRef: target.workRef,
+    ...(target.pageTitle ? { pageTitle: target.pageTitle } : {}),
+    ...(target.lastBlockUuid ? { lastBlockUuid: target.lastBlockUuid } : {}),
+    suggestedActionTitle: target.title,
+    primaryActionLabel: label,
+  };
+}
+
+function carryoverPreview(time: TimeSnapshot): RestartDeck["carryover"] {
+  if (!time.carryoverItems.length) return;
+  const open = new Set(time.weekMoves.filter((m) => m.state === "open" && m.weekKey === time.weekKey).map((m) => m.id));
+  // A day entry detached from an existing open weekly plan releases its slot without adding a second plan.
+  const added = time.carryoverItems.filter((item) => !item.weekMoveId || !open.has(item.weekMoveId)).length;
+  const after = open.size + added;
+  const max = time.weekCapacity.recommendedMax;
+  const link = calendarIssue(time.calendarDiagnostics);
+  const capacity = link ? "日历未核实" : after > max ? `超出建议 ${after - max} 件` : `建议至多 ${max} 件`;
+  return {
+    label: `${time.carryoverItems.length} 件放回本周，待做 ${open.size} 件${added ? `变 ${after} 件` : "不变"} · ${capacity}`,
+    expectedCarryoverIds: time.carryoverItems.map((i) => i.id),
+    expectedWeekOpenCount: open.size,
+    expectedToday: time.today,
+    expectedWeekKey: time.weekKey,
+  };
+}
+
+type Change = NonNullable<RestartDeck["changes"]>[number];
+
+function changedNotes(snapshot: StageSnapshot, since: number, key?: string): Change[] {
+  return snapshot.inbox
+    .filter((i) => !i.cooled && Math.max(i.createdAt, i.updatedAt) > since &&
+      (!key || i.matchProjectWorkKeys.includes(key)))
+    .map((i) => ({ kind: "note", id: i.id, title: i.text, updatedAt: Math.max(i.createdAt, i.updatedAt) }));
+}
+
+function stopLine(note: string): RawRestartLine {
+  return { text: clampText(note, 108), source: "user", meta: "你留的停点", risk: extractPhrase(note, true) };
+}
+
+/** One project, one address, no timer and no area-wide command. */
 export function buildWorkRestartDeck(input: {
   project: StageProjectNode;
   area: StageAreaNode;
@@ -198,169 +240,32 @@ export function buildWorkRestartDeck(input: {
   force?: boolean;
 }): RestartDeck | null {
   const { project, area, snapshot, force = false } = input;
-  if (!force && project.recencyDays < WORK_RESUME_RESTART_DAYS) {
-    return null;
-  }
-
-  const sinceMs = project.updatedAt;
+  if (!area.projects.some((p) => p.workKey === project.workKey) ||
+    (!force && project.recencyDays < WORK_RESUME_RESTART_DAYS)) return null;
   const { stopNote, lastBlockUuid } = findLatestStopForProject(snapshot, project);
-  const activeAdvs = project.advancements.filter((a) => a.state === "active");
-  const firstAdv = activeAdvs[0];
-
-  // Slide 1: Last intent & stop point (<= 3 lines)
-  const areaTitle = clampText(area.name, 28);
-  const slide1Lines: RawRestartLine[] = [
-    {
-      text: `所属「${areaTitle}」 · 距上次推进已 ${project.recencyDays} 天`,
-      source: "record",
-      focus: areaTitle,
-    },
-    stopNote
-      ? {
-          text: `上次停点：${clampText(stopNote, 68)}`,
-          source: "user",
-          meta: "你留的停点",
-          risk: extractPhrase(stopNote, true),
-        }
-      : firstAdv
-        ? {
-            text: `上次推进项：${clampText(firstAdv.title, 64)}`,
-            source: "record",
-            focus: extractPhrase(firstAdv.title),
-          }
-        : {
-            text: "上次未留停点便条，可先打开原块快速扫一眼结尾。",
-            source: "record",
-          },
-  ];
-  if (project.location || project.graphName) {
-    slide1Lines.push({
-      text: `原块锚点：${clampText(project.location || project.graphName, 64)}`,
-      source: "record",
-    });
-  }
-
-  // Slide 2: Objective changes since leaving (AUTO-OMITTED if 0 changes!)
-  const changeLines: RawRestartLine[] = [];
-
-  const matchedInbox = snapshot.inbox.filter(
-    (item) =>
-      !item.cooled &&
-      (item.matchProjectWorkKeys.includes(project.workKey) ||
-        (item.matchAreaIds.includes(area.id) && Math.max(item.createdAt, item.updatedAt) > sinceMs)),
-  );
-  if (matchedInbox.length > 0) {
-    const voiceCount = matchedInbox.filter((i) => i.sourceType === "ios-shortcut").length;
-    const snippet = clampText(matchedInbox[0]!.text, 34);
-    const prefix =
-      voiceCount > 0
-        ? `新增 ${matchedInbox.length} 条相关碎片（含 ${voiceCount} 条手机语音）`
-        : `新增 ${matchedInbox.length} 条相关 Inbox 线索`;
-    changeLines.push({
-      text: `${prefix}：「${snippet}」`,
-      source: "user",
-      meta: voiceCount > 0 ? "随口记原话" : "随手记录",
-      focus: extractPhrase(snippet),
-    });
-  }
-
-  const newerAdvs = project.advancements.filter((a) => a.updatedAt > sinceMs);
-  const projectGhosts = snapshot.ghostProposals.filter((g) => g.projectWorkKey === project.workKey);
-  if (newerAdvs.length > 0 || projectGhosts.length > 0) {
-    const count = newerAdvs.length + projectGhosts.length;
-    const sample = clampText(newerAdvs[0]?.title ?? projectGhosts[0]?.title ?? "", 40);
-    changeLines.push({
-      text: `期间出现 ${count} 项状态或分支更新：${sample}`,
-      source: "record",
-      focus: extractPhrase(sample),
-    });
-  }
-
-  const siblingUpdates = area.projects.filter((p) => p.workKey !== project.workKey && p.updatedAt > sinceMs);
-  if (siblingUpdates.length > 0 && changeLines.length < 3) {
-    const sibTitle = clampText(siblingUpdates[0]!.title, 28);
-    changeLines.push({
-      text: `同领域有 ${siblingUpdates.length} 项关联工作发生更新（如「${sibTitle}」）`,
-      source: "record",
-      focus: sibTitle,
-    });
-  }
-
-  const hasObjectiveChanges = changeLines.length > 0;
-
-  // Final Slide: 10–15 min minimal next step + legitimate exit
-  const minimalStepLine: RawRestartLine = firstAdv
-    ? {
-        text: `先花 10–15 分钟推进「${clampText(firstAdv.title, 44)}」，只完成可验证的第一步。`,
-        source: "record",
-        focus: clampText(firstAdv.title, 16),
-      }
-    : stopNote
-      ? {
-          text: "先花 10–15 分钟顺着停点续写 3 行现状，把卡点明确下来。",
-          source: "record",
-          focus: "顺着停点续写 3 行",
-        }
-      : {
-          text: "先花 10–15 分钟打开原块，补写 1 句「下一步最小动作」即可。",
-          source: "record",
-          focus: "下一步最小动作",
-        };
-
-  const rawSlides: Array<{ kicker: string; heading: string; lines: RawRestartLine[]; directLinkLabel?: string }> = [
-    {
-      kicker: "久别重启 · 上次停点",
-      heading: clampText(project.title, 56),
-      lines: slide1Lines,
-      directLinkLabel: "直达 Logseq 原块",
-    },
-  ];
-
-  if (hasObjectiveChanges) {
-    rawSlides.push({
-      kicker: "久别重启 · 期间变化",
-      heading: "离开期间的客观动静",
-      lines: changeLines.slice(0, 3),
-    });
-  }
-
-  rawSlides.push({
-    kicker: "久别重启 · 最小切口",
-    heading: "此刻 10–15 分钟最小启动",
-    lines: [
-      minimalStepLine,
-      {
-        text: "如果这件事已经不再重要，直接移入搁置或维护，不必背负心理包袱。",
-        source: "record",
-      },
-    ],
-  });
-
-  return {
-    id: `restart-work-${project.workKey}`,
-    kind: "work-resume",
-    title: project.title,
-    gapDays: project.recencyDays,
-    hasObjectiveChanges,
-    areaId: area.id,
-    projectWorkKey: project.workKey,
-    workRef: project.workRef,
-    ...(project.workRef.kind === "logseq" && project.workRef.sourceKind === "page" ? { pageTitle: project.title } : {}),
+  const target = destination(snapshot, {
+    title: project.title, projectWorkKey: project.workKey, workRef: project.workRef,
     ...(lastBlockUuid ? { lastBlockUuid } : {}),
-    focusRole: area.focusRole,
-    suggestedActionTitle: firstAdv ? `${project.title}：${firstAdv.title}` : project.title,
-    primaryActionLabel: "进入现场，开始专注",
-    canSettleCarryover: false,
-    exitAreaId: area.id,
-    exitAreaName: area.name,
-    slides: finalizeSlides(rawSlides),
+  });
+  const pending = project.advancements.find((a) => a.state === "active");
+  const changes = changedNotes(snapshot, project.updatedAt, project.workKey).sort((a, b) => b.updatedAt - a.updatedAt);
+  const lines: RawRestartLine[] = [
+    { text: `${area.name} · ${project.updatedAt ? dateKeyFromMs(project.updatedAt) + " 更新" : "暂无更新记录"}`, source: "record" },
+  ];
+  if (stopNote) lines.push(stopLine(stopNote));
+  if (pending && pending.title !== project.title && pending.title !== stopNote) {
+    lines.push({ text: clampText(pending.title, 90), source: "record", meta: "待办" });
+  }
+  return {
+    id: `restart-work-${project.workKey}`, kind: "work-resume", title: project.title,
+    gapDays: project.recencyDays, hasObjectiveChanges: changes.length > 0, canSettleCarryover: false,
+    ...target, changes,
+    slides: finalizeSlides([{ kicker: "", heading: project.title, lines,
+      ...("workRef" in target ? { directLinkLabel: target.primaryActionLabel } : {}) }]),
   };
 }
 
-/**
- * Builds a 2–3 slide pure-paper restart deck when returning to the workbench after >= 3 days away.
- * Automatically compresses to 2 slides when zero external changes occurred during the gap.
- */
+/** Only surface facts that can change today's decision. Opening and closing the sheet never starts a timer. */
 export function buildWorkbenchRestartDeck(input: {
   snapshot: StageSnapshot;
   now?: number;
@@ -368,189 +273,43 @@ export function buildWorkbenchRestartDeck(input: {
 }): RestartDeck | null {
   const { snapshot, force = false } = input;
   const time = snapshot.time;
-  if (!time) return null;
-  if (!force && (time.workbenchGapDays < WORKBENCH_GAP_RESTART_DAYS || time.restartDismissedToday)) {
-    return null;
-  }
-
-  const gapDays = Math.max(1, time.workbenchGapDays);
-  const sinceMs = time.lastWorkbenchActiveAt ?? 0;
-
-  const mainArea = snapshot.areas.find((a) => a.focusRole === "main") ?? snapshot.areas[0] ?? null;
-  const lastFocus = time.recentFocusRecords[0] ?? null;
-  const firstOpenMove = time.weekMoves.find((m) => m.state === "open") ?? null;
-
-  let targetProject: StageProjectNode | null = null;
-  let targetArea: StageAreaNode | null = mainArea;
-  const candidateWorkKey = lastFocus?.projectWorkKey ?? firstOpenMove?.projectWorkKey ?? null;
-  if (candidateWorkKey) {
-    for (const a of snapshot.areas) {
-      const hit = a.projects.find((p) => p.workKey === candidateWorkKey);
-      if (hit) {
-        targetProject = hit;
-        targetArea = a;
-        break;
+  if (!time || (!force && (time.workbenchGapDays < WORKBENCH_GAP_RESTART_DAYS || time.restartDismissedToday))) return null;
+  const since = time.lastWorkbenchActiveAt ?? 0;
+  const focus = time.recentFocusRecords[0];
+  const target = destination(snapshot, focus);
+  const sinceDay = since > 0 ? dateKeyFromMs(since) : time.today;
+  const promises = commitments(snapshot)
+    .filter(({ item, date }) => (date && date >= sinceDay && date <= offsetDate(time.today, 1)) ||
+      (since > 0 && Math.max(item.createdAt, item.updatedAt) > since))
+    .slice(0, 2).map(({ item, date }) => {
+      const recorded = recordedDate(item);
+      return { id: item.id, text: item.text, ...(date ? { date } : {}), ...(recorded ? { recorded } : {}) };
+    });
+  const changes: Change[] = since > 0 ? changedNotes(snapshot, since)
+    .filter((change) => !promises.some((p) => p.id === change.id)) : [];
+  const projects = new Map<string, Change>();
+  if (since > 0) {
+    for (const p of [...snapshot.areas.flatMap((a) => a.projects), ...snapshot.unassignedWorks]) {
+      if (p.updatedAt > since && p.workRef.kind === "logseq" &&
+        (!snapshot.reflection?.graphId || p.workRef.graphId === snapshot.reflection.graphId)) {
+        projects.set(p.workKey, { kind: "project", id: p.workKey, title: p.title, updatedAt: p.updatedAt });
       }
     }
   }
-  if (!targetProject && mainArea?.projects[0]) {
-    targetProject = mainArea.projects[0];
-    targetArea = mainArea;
+  changes.push(...projects.values());
+  changes.sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title));
+  const carryover = carryoverPreview(time);
+  if (!changes.length && !promises.length && !carryover) return null;
+  const lines: RawRestartLine[] = [];
+  if (focus) {
+    lines.push({ text: target.suggestedActionTitle, source: "record", meta: `${focus.date} 专注` });
+    if (focus.stopNote?.trim()) lines.push(stopLine(focus.stopNote));
   }
-
-  const workRef = lastFocus?.workRef ?? firstOpenMove?.workRef ?? targetProject?.workRef ?? null;
-  const lastBlockUuid = lastFocus?.lastBlockUuid ?? firstOpenMove?.lastBlockUuid;
-
-  // Slide 1: Last focus & stop note (<= 3 lines)
-  const mainName = mainArea ? clampText(mainArea.name, 26) : "";
-  const slide1Lines: RawRestartLine[] = [
-    {
-      text: `距上次打开工作台已 ${gapDays} 天${mainName ? ` · 当前主线「${mainName}」` : ""}`,
-      source: "record",
-      ...(mainName ? { focus: mainName } : {}),
-    },
-  ];
-  if (lastFocus?.stopNote) {
-    const note = clampText(lastFocus.stopNote, 52);
-    slide1Lines.push({
-      text: `上次停点（${clampText(lastFocus.title, 24)}）：${note}`,
-      source: "user",
-      meta: "你留的停点",
-      risk: extractPhrase(note, true),
-    });
-  } else if (lastFocus) {
-    slide1Lines.push({
-      text: `上次专注：${clampText(lastFocus.title, 48)}（${lastFocus.date}）`,
-      source: "record",
-      focus: extractPhrase(lastFocus.title),
-    });
-  } else if (firstOpenMove) {
-    slide1Lines.push({
-      text: `本周待推进：${clampText(firstOpenMove.title, 54)}`,
-      source: "record",
-      focus: extractPhrase(firstOpenMove.title),
-    });
-  } else {
-    slide1Lines.push({
-      text: "无需补旧账，先安静确认今天唯一值得动手的一件事。",
-      source: "record",
-    });
-  }
-  if (mainArea?.quarterGoal) {
-    const goal = clampText(mainArea.quarterGoal, 60);
-    slide1Lines.push({
-      text: `本季目标：${goal}`,
-      source: "user",
-      meta: "本季目标",
-      focus: extractPhrase(goal),
-    });
-  }
-
-  // Slide 2: Objective changes during the gap (AUTO-OMITTED if 0 changes!)
-  const changeLines: RawRestartLine[] = [];
-
-  const newInbox = snapshot.inbox.filter(
-    (item) => !item.cooled && sinceMs > 0 && Math.max(item.createdAt, item.updatedAt) > sinceMs,
-  );
-  if (newInbox.length > 0) {
-    const voiceCount = newInbox.filter((i) => i.sourceType === "ios-shortcut").length;
-    changeLines.push({
-      text:
-        voiceCount > 0
-          ? `期间新增 ${newInbox.length} 条碎片（含 ${voiceCount} 条 iPhone 随口记），暂存于右侧浮带`
-          : `期间新增 ${newInbox.length} 条 Inbox 线索，暂存于右侧浮带`,
-      source: voiceCount > 0 ? "user" : "record",
-      ...(voiceCount > 0 ? { meta: "随口记" } : {}),
-      focus: voiceCount > 0 ? `${voiceCount} 条 iPhone 随口记` : `${newInbox.length} 条 Inbox 线索`,
-    });
-  }
-
-  const updatedProjects: StageProjectNode[] = [];
-  if (sinceMs > 0) {
-    for (const area of snapshot.areas) {
-      for (const proj of area.projects) {
-        if (proj.updatedAt > sinceMs) updatedProjects.push(proj);
-      }
-    }
-  }
-  if (updatedProjects.length > 0) {
-    const sampleTitle = clampText(updatedProjects[0]!.title, 28);
-    changeLines.push({
-      text: `期间有 ${updatedProjects.length} 项笔记或目录更新（如「${sampleTitle}」）`,
-      source: "record",
-      focus: sampleTitle,
-    });
-  }
-
-  if (time.carryoverItems.length > 0 && changeLines.length < 3) {
-    changeLines.push({
-      text: `有 ${time.carryoverItems.length} 项旧日程停在昨日遗留托盘，未挤爆今天`,
-      source: "record",
-      risk: `${time.carryoverItems.length} 项旧日程`,
-    });
-  }
-
-  const hasObjectiveChanges = changeLines.length > 0;
-
-  // Final Slide: 10–15 min gentle restart
-  const suggestedTitle =
-    firstOpenMove?.title ??
-    targetProject?.title ??
-    (mainArea ? `重启「${mainArea.name}」主线` : "梳理今天唯一主线切口");
-
-  const rawSlides: Array<{ kicker: string; heading: string; lines: RawRestartLine[]; directLinkLabel?: string }> = [
-    {
-      kicker: "久别重逢 · 上次现场",
-      heading: "回来就好，先接回上次停点",
-      lines: slide1Lines,
-      ...(targetProject ? { directLinkLabel: "直达 Logseq 原块" } : {}),
-    },
-  ];
-
-  if (hasObjectiveChanges) {
-    rawSlides.push({
-      kicker: "久别重逢 · 期间变化",
-      heading: "这几天的客观变动",
-      lines: changeLines.slice(0, 3),
-    });
-  }
-
-  rawSlides.push({
-    kicker: "久别重逢 · 重新起步",
-    heading: "此刻 10–15 分钟最小切口",
-    lines: [
-      {
-        text: `建议先花 10–15 分钟进入「${clampText(suggestedTitle, 44)}」，只推进第一步。`,
-        source: "record",
-        focus: clampText(suggestedTitle, 16),
-      },
-      {
-        text:
-          time.carryoverItems.length > 0
-            ? "旧遗留不必今天全清，可一键退回本周或直接温和搁置。"
-            : "若原本的主线方向已变，也可以直接移入搁置或维护。",
-        source: "record",
-      },
-    ],
-  });
-
   return {
-    id: `restart-workbench-${time.today}`,
-    kind: "workbench-gap",
-    title: "工作台久别重逢",
-    gapDays,
-    hasObjectiveChanges,
-    areaId: targetArea?.id ?? null,
-    projectWorkKey: targetProject?.workKey ?? null,
-    workRef,
-    ...(targetProject && sameWorkRef(workRef ?? undefined, targetProject.workRef) ? { pageTitle: targetProject.title } : {}),
-    ...(lastBlockUuid ? { lastBlockUuid } : {}),
-    ...(targetArea ? { focusRole: targetArea.focusRole } : {}),
-    suggestedActionTitle: suggestedTitle,
-    primaryActionLabel: "进入现场，开始专注",
-    canSettleCarryover: time.carryoverItems.length > 0,
-    exitAreaId: mainArea?.id ?? null,
-    exitAreaName: mainArea?.name ?? null,
-    slides: finalizeSlides(rawSlides),
+    id: `restart-workbench-${time.today}`, kind: "workbench-gap", title: "这几天", gapDays: time.workbenchGapDays,
+    hasObjectiveChanges: true, ...target, promises, changes,
+    canSettleCarryover: Boolean(carryover), ...(carryover ? { carryover } : {}),
+    slides: finalizeSlides([{ kicker: "", heading: "这几天", lines,
+      ...("workRef" in target ? { directLinkLabel: target.primaryActionLabel } : {}) }]),
   };
 }

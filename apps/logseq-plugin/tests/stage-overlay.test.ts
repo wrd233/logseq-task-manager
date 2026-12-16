@@ -219,17 +219,18 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
     assert.ok(weekTab);
     weekTab.click();
     await new Promise((r) => setTimeout(r, 20));
-    assert.match(document.body.textContent ?? "", /本周推进块/);
+    assert.equal(document.querySelector("[data-drop-week] .tcs-slot-name")?.textContent, "本周要做");
+    assert.equal(document.querySelectorAll(".tcs-week-strip .tcs-week-day").length, 7);
     assert.doesNotMatch(document.body.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
 
     const todayTab = document.querySelector<HTMLButtonElement>('[data-tcs-tab="today"]');
     assert.ok(todayTab);
     todayTab.click();
     await new Promise((r) => setTimeout(r, 20));
-    assert.match(document.body.textContent ?? "", /上午 · 深潜/);
-    assert.match(document.body.textContent ?? "", /下午 · 推进/);
-    assert.match(document.body.textContent ?? "", /晚上 · 轻放/);
-    assert.match(document.body.textContent ?? "", /允许留白/);
+    assert.deepEqual(Array.from(document.querySelectorAll("[data-drop-slot] .tcs-slot-name"), (s) => s.textContent),
+      ["上午", "下午", "晚上"]);
+    assert.equal(document.querySelectorAll("[data-drop-slot] .tcs-paper-empty").length, 3);
+    assert.doesNotMatch(document.body.textContent ?? "", /允许留白|上午 · 深潜|晚上 · 轻放/);
 
     // 2. Place 1st morning item, then verify Gentle Friction appears when attempting a 2nd morning item
     timeEngine.placeDayItem({
@@ -243,7 +244,8 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
     morningInput.value = "临时塞进来的第二件事";
     morningForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 20));
-    assert.match(document.body.textContent ?? "", /替换当前/);
+    assert.equal(document.querySelector('[data-friction-resolve="replace"]')?.textContent, "换成这件");
+    assert.match(document.querySelector(".tcs-paper-friction")?.textContent ?? "", /若替换，「完成核心告警降噪闭环」/);
     assert.match(document.body.textContent ?? "", /顺延到 \d+ 月 \d+ 日（周.）上午/);
 
     // 3. Click "开始专注" -> closes overlay, navigates Logseq work, and shows QuietFocusCapsule!
@@ -268,7 +270,7 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
     assert.match(capsuleStyleText, /-webkit-app-region:\s*no-drag/);
     assert.match(capsuleStyleText, /pointer-events:\s*auto/);
     assert.doesNotMatch(capsuleStyleText, /translateX\(-50%\)/, "Parent bar must not use transform: translateX(-50%)");
-    assert.match(capsuleStyleText, /right:\s*28px;\s*bottom:\s*68px;/, "10-Second Slip must dock cleanly at bottom-right");
+    assert.match(capsuleStyleText, /right:\s*28px;\s*bottom:\s*68px;/, "The fallback position without a writing column uses the bottom right");
     assert.equal(document.body.classList.contains("tc-focus-zen"), true, "Zen class should activate on running focus");
     assert.ok(lifecycleEvents.includes("enter:完成核心告警降噪闭环"));
 
@@ -276,8 +278,8 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
     capsuleEl.querySelector<HTMLButtonElement>("[data-fc-breathe]")!.click();
     await new Promise((r) => setTimeout(r, 20));
     const breatheSlip = document.querySelector<HTMLElement>(".tcs-lsq-focus-slip");
-    assert.ok(breatheSlip, "抬头换气 slip should open at bottom-right");
-    assert.match(breatheSlip.textContent ?? "", /已专注 \d+ 分钟/);
+    assert.ok(breatheSlip, "抬头换气 slip opens even without a writing column");
+    assert.match(breatheSlip.textContent ?? "", /刚开始计时|已专注 [1-9]\d* 分钟/);
     breatheSlip.querySelector<HTMLButtonElement>("[data-fc-return]")!.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(document.querySelector(".tcs-lsq-focus-slip"), null);
@@ -342,7 +344,7 @@ test("Stage 3-tab switcher (Season/Week/Today), gentle friction, and Logseq Quie
 test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Nested Child and cross-area secondary projection", async () => {
   const restore = installDom();
   const now = Date.now();
-  const gId = "graph:/para-dsh";
+  const gId = "graph:/para-dsh|隔离";
   const catalog: CatalogSnapshot = {
     schemaVersion: 1,
     graphId: gId,
@@ -386,13 +388,23 @@ test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Neste
     ],
   };
 
+  // A full tree should still read as a list of titles, not two actions per item.
+  for (let i = 2; i <= 19; i++) {
+    catalog.works.push({
+      ...catalog.works[3]!,
+      workRef: { kind: "logseq", graphId: gId, rootUuid: `blk-sub-${i}`, sourceKind: "block" },
+      title: `核对 <窗口> #${i}`,
+      updatedAt: now - 100 * i,
+    });
+  }
+
   const engine = new StageEngine();
   const draft = engine.proposeAreas({ agent: "user", catalog: [catalog] }, now);
   engine.resolveProposals([{ proposalId: draft.id, action: "accept" }], now);
 
   const dshOpened: string[] = [];
   const discussed: string[] = [];
-
+  const originals: string[] = [];
   try {
     const overlay = new GlobalStageOverlay({
       remote: {
@@ -406,7 +418,7 @@ test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Neste
       readLocalCatalog: async () => catalog,
       openProject: async () => undefined,
       openInDsh: async (target) => { dshOpened.push(target.title); },
-      openTargetInLogseq: async () => undefined,
+      openTargetInLogseq: async (target) => { originals.push(workKey(target.workRef)); },
       discussInDsh: async (summary) => { discussed.push(summary); },
       promoteTodo: async () => undefined,
       openExternalUrl: async () => undefined,
@@ -442,7 +454,20 @@ test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Neste
     // Click cross-area card -> enters same Project L2 with nested child branch and clean subtitle!
     document.querySelector<HTMLElement>(".tcs-cross-card")!.click();
     await new Promise((r) => setTimeout(r, 20));
-    assert.match(document.body.textContent ?? "", /原生嵌套子对象（1）/);
+    assert.match(document.body.textContent ?? "", /项目内 · 19 项/);
+    assert.doesNotMatch(document.body.textContent ?? "", /原生嵌套子对象|源自 Logseq 内部结构|项推进记录/);
+    const rows = document.querySelectorAll<HTMLElement>(".tcs-child-line");
+    assert.equal(rows.length, 19);
+    assert.equal(document.querySelectorAll(".tcs-child-line[data-tcs-l2-branch]").length, 6);
+    const first = rows[0]!.querySelector<HTMLButtonElement>("[data-open-logseq-child]")!;
+    assert.equal(first.textContent, "Dify + Zabbix 同步联调");
+    assert.equal(first.closest(".tcs-child-line")!.querySelectorAll(".tcs-btn").length, 0);
+    assert.deepEqual(originals, []);
+    const more = rows[18]!.closest("details")!;
+    more.open = true;
+    const last = rows[18]!.querySelector<HTMLButtonElement>("[data-open-logseq-child]")!;
+    assert.equal(last.textContent, "核对 <窗口> #19");
+
     assert.match(document.body.textContent ?? "", /Dify \+ Zabbix 同步联调/);
     assert.match(document.body.textContent ?? "", /联调验证/);
     assert.doesNotMatch(document.body.textContent ?? "", /MainGraph \/ 任务-运维智能体开发 \/ \*\*\[推进结构\]\*\*/);
@@ -451,6 +476,10 @@ test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Neste
     document.querySelector<HTMLButtonElement>("[data-open-dsh-child]")!.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(dshOpened.at(-1), "Dify + Zabbix 同步联调");
+    assert.deepEqual(originals, []);
+    last.click();
+    assert.deepEqual(originals, [workKey(catalog.works.at(-1)!.workRef)]);
+    assert.equal(dshOpened.length, 3);
 
     overlay.dispose();
   } finally {
@@ -458,7 +487,7 @@ test("Stage overlay supports direct zero-copy DSH jump across Area/Project/Neste
   }
 });
 
-test("Restart Flip-Card Deck supports 2-slide/3-slide compression, Space/Arrow/Esc keyboard nav, start focus, and legitimate exit", async () => {
+test("A single return sheet opens only the recorded target; leaving one project never parks its area", async () => {
   const restore = installDom();
   const DAY_MS = 86_400_000;
   const now = Date.now();
@@ -477,16 +506,20 @@ test("Restart Flip-Card Deck supports 2-slide/3-slide compression, Space/Arrow/E
       },
     ],
   };
+  for (let i = 2; i <= 4; i++) {
+    staleCatalog.works.push({ ...staleCatalog.works[0]!, title: "架构支项 " + i,
+      workRef: { kind: "logseq", graphId: "graph:/lsq-test", rootUuid: "blk-stale-" + i, sourceKind: "page" } });
+  }
   const staleKey = workKey(staleCatalog.works[0]!.workRef);
   const engine = new StageEngine();
   const draft = engine.proposeAreas({
     agent: "codex",
     catalog: [staleCatalog],
-    areas: [{ name: "系统演进", workKeys: [staleKey], focusRole: "main", quarterGoal: "完成架构解耦" }],
+    areas: [{ name: "系统演进", workKeys: staleCatalog.works.map((w) => workKey(w.workRef)), focusRole: "main", quarterGoal: "完成架构解耦" }],
   });
   engine.resolveProposals([{ proposalId: draft.id, action: "accept" }], now - 9 * DAY_MS);
 
-  // Workbench untouched for 5 days with zero external changes -> 2-slide compressed workbench-gap deck!
+  // No new facts; a four-project group must not be touched from any one project.
   const timeEngine = new TimeEngine(
     parseTimeRegistry(
       {
@@ -525,77 +558,75 @@ test("Restart Flip-Card Deck supports 2-slide/3-slide compression, Space/Arrow/E
       },
       readLocalCatalog: async () => staleCatalog,
       openProject: async () => undefined,
-      openFocusWork: async (session) => { navigated.push(session.title); },
+      openTargetInLogseq: async (target) => { navigated.push(workKey(target.workRef)); },
+      openFocusWork: async () => { assert.fail("Returning to a paragraph should not start a timer"); },
       promoteTodo: async () => undefined,
       openExternalUrl: async () => undefined,
       notify: () => undefined,
     });
 
-    // 1. A gap offers (but must not force) a two-slide deck.
+    const button = (selector: string) => {
+      const found = document.querySelector<HTMLButtonElement>(selector);
+      assert.ok(found, selector);
+      found.click();
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
     await overlay.open();
     assert.equal(document.querySelector(".tcs-restart-card"), null);
+    assert.equal(document.querySelector<HTMLButtonElement>("[data-open-changes]")!.hidden, true);
     assert.equal(timeEngine.buildSnapshot(now).activeFocus, null);
-    const changes = document.querySelector<HTMLButtonElement>("[data-open-changes]");
-    assert.ok(changes, "The changes remain available on demand");
-    changes.click();
-    const card1 = document.querySelector<HTMLElement>(".tcs-restart-card");
-    assert.ok(card1, "Workbench >3d gap should open Restart Flip-Card");
-    assert.equal(card1.dataset.restartKind, "workbench-gap");
-    assert.equal(document.querySelector("[data-restart-counter]")?.textContent, "1 / 2");
-    assert.doesNotMatch(card1.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
 
-    // Space advances to slide 2 / 2
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }));
-    assert.equal(document.querySelector("[data-restart-counter]")?.textContent, "2 / 2");
-    assert.match(document.querySelector(".tcs-restart-card")?.textContent ?? "", /进入现场，开始专注/);
-
-    // ArrowLeft steps back to 1 / 2
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    assert.equal(document.querySelector("[data-restart-counter]")?.textContent, "1 / 2");
-
-    // Esc skips restart deck WITHOUT closing the Stage overlay!
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(document.querySelector(".tcs-restart-card"), null);
-    assert.equal(overlay.isOpen, true, "Esc should only dismiss the restart deck, not close the whole Stage");
-    assert.equal(timeEngine.buildSnapshot(now).restartDismissedToday, true);
-
-    // 2. Stale project details are also opt-in, not a mandatory prelude to writing.
     const areaId = engine.getRegistry().areas[0]!.id;
     engine.setViewport({ zoomLevel: 2, areaId, projectWorkKey: staleKey });
     await overlay.open();
+    const before = structuredClone(engine.getRegistry());
+    button("[data-l2-restart]");
+    const sheet = document.querySelector<HTMLElement>(".tcs-restart-card")!;
+    assert.equal(sheet.dataset.restartKind, "work-resume");
+    assert.match(sheet.textContent ?? "", /沉睡九天的架构重整/);
+    assert.match(sheet.textContent ?? "", /回原段/);
+    assert.doesNotMatch(sheet.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]|搁置|维护|下一页|开始专注/u);
+    assert.equal(sheet.querySelector("[data-restart-counter],[data-restart-exit],[data-restart-start]"), null);
+    for (const key of [" ", "ArrowLeft", "ArrowRight"]) {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+      assert.equal(document.querySelector(".tcs-restart-card"), sheet);
+    }
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
     assert.equal(document.querySelector(".tcs-restart-card"), null);
+    assert.equal(overlay.isOpen, true);
+    button("[data-l2-restart]");
+    button("[data-restart-skip]");
+    await settle();
+    assert.deepEqual(engine.getRegistry(), before);
     assert.equal(timeEngine.buildSnapshot(now).activeFocus, null);
-    const inspect = document.querySelector<HTMLButtonElement>("[data-l2-restart]");
-    assert.ok(inspect);
-    inspect.click();
-    const workCard = document.querySelector<HTMLElement>(".tcs-restart-card");
-    assert.ok(workCard, "Stale >7d project should open work-resume flip-card");
-    assert.equal(workCard.dataset.restartKind, "work-resume");
-    assert.equal(document.querySelector("[data-restart-counter]")?.textContent, "1 / 2");
-    assert.match(workCard.textContent ?? "", /沉睡九天的架构重整/);
+    assert.equal(navigated.length, 0);
 
-    // ArrowRight to final slide -> test "进入现场，开始专注"
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    const startBtn = document.querySelector<HTMLButtonElement>("[data-restart-start]");
-    assert.ok(startBtn);
-    startBtn.click();
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(overlay.isOpen, false, "Starting focus from restart card closes overlay");
-    assert.ok(navigated.includes("沉睡九天的架构重整"));
-    assert.equal(timeEngine.buildSnapshot(now).activeFocus?.title, "沉睡九天的架构重整");
+    button("[data-l2-restart]");
+    button("[data-restart-open-source]");
+    await settle();
+    assert.deepEqual(navigated, [staleKey]);
+    assert.equal(overlay.isOpen, false);
+    assert.equal(timeEngine.buildSnapshot(now).activeFocus, null);
+    assert.deepEqual(engine.getRegistry(), before);
 
-    // 3. Re-open L2 and click explicit "久别重启" button -> test legitimate exit "不再重要 · 移入搁置"
+    engine.setViewport({ zoomLevel: 1, areaId });
     await overlay.open();
-    const reopenRestart = document.querySelector<HTMLButtonElement>("[data-l2-restart]");
-    assert.ok(reopenRestart, "L2 stale project should offer manual 久别重启 trigger");
-    reopenRestart.click();
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    const parkExitBtn = document.querySelector<HTMLButtonElement>('[data-restart-exit="parked"]');
-    assert.ok(parkExitBtn);
-    parkExitBtn.click();
-    await new Promise((r) => setTimeout(r, 30));
+    button('[data-set-role$="|maintenance"]');
+    assert.match(document.querySelector(".tcs-restart-card")!.textContent ?? "", /系统演进.*4 个项目，含当前主线/s);
+    button("[data-restart-skip]");
+    assert.deepEqual(engine.getRegistry(), before);
+    button('[data-set-role$="|parked"]');
+    assert.match(document.querySelector(".tcs-restart-card")!.textContent ?? "", /搁置「系统演进」.*4 个项目，含当前主线/s);
+    assert.deepEqual(engine.getRegistry(), before);
+    button('[data-scope-confirm="parked"]');
+    await settle();
     assert.equal(engine.getRegistry().areas[0]!.focusRole, "parked");
+    assert.equal(engine.getRegistry().areas[0]!.roleBeforeParking, "main");
+    button("[data-scope-undo]");
+    await settle();
+    assert.equal(engine.getRegistry().areas[0]!.focusRole, "main");
+    assert.deepEqual(engine.getRegistry().areas[0]!.workKeys, before.areas[0]!.workKeys);
 
     overlay.dispose();
   } finally {
@@ -670,7 +701,9 @@ test("Slice 1 paper schedule syncs host dark theme, stabilizes render signature,
 
     // Switch to 明日 · 前晚构思
     document.querySelector<HTMLButtonElement>('[data-day-mode="tomorrow"]')!.click();
-    assert.match(document.body.textContent ?? "", /本周推进块 · 可排入明日/);
+    assert.match(document.body.textContent ?? "", /本周安排 · 1/);
+    assert.equal(document.querySelectorAll("[data-week-to-tomorrow]").length, 3);
+    assert.equal(document.querySelectorAll("[data-week-to-day]").length, 0);
     assert.doesNotMatch(document.body.textContent ?? "", /[\p{Extended_Pictographic}\u2190-\u21ff]/u);
 
     // Place week move into tomorrow morning slot
@@ -896,6 +929,47 @@ test("Phase 2 focus slip supports sweep check-off, controlled stop callback, das
 
     capsule.dispose();
   } finally {
+    restore();
+  }
+});
+
+test("Entering the evening page places the caret once; refresh and Chinese composition do not move it", () => {
+  const restore = installDom();
+  const now = new Date(2026, 11, 16, 8, 30).getTime();
+  const stage = new StageEngine();
+  const time = new TimeEngine();
+  const catalog = makeCatalog();
+  const snap = () => stage.buildSnapshot([catalog], [], now, undefined, undefined, time.buildSnapshot(now));
+  const view = mountSharedStageView(document.body, { source: "logseq", dispatch: () => snap() });
+  try {
+    view.update(snap());
+    const morning = document.querySelector<HTMLButtonElement>('[data-cadence="morning"]')!;
+    const evening = document.querySelector<HTMLButtonElement>('[data-cadence="reflect"]')!;
+    evening.click();
+    const editor = document.querySelector<HTMLTextAreaElement>("#tcs-reflection-editor")!;
+    assert.ok(editor);
+    assert.equal(document.activeElement === editor, true, "no second click");
+    editor.value = "潮水还没涨";
+    editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+    editor.setSelectionRange(2, 2);
+    editor.dispatchEvent(new window.Event("compositionstart", { bubbles: true }));
+    morning.click();
+    stage.touchVersion();
+    view.update(snap());
+    assert.equal(document.activeElement === editor, true);
+    assert.equal(editor.selectionStart, 2);
+    editor.dispatchEvent(new window.Event("compositionend", { bubbles: true }));
+    stage.touchVersion();
+    view.update(snap());
+    assert.equal(editor.selectionStart, 2);
+    morning.click();
+    assert.equal(document.querySelector("#tcs-reflection-editor"), null);
+    evening.click();
+    assert.equal(document.activeElement === editor, true);
+    assert.equal(editor.value, "潮水还没涨");
+    assert.equal(editor.selectionStart, editor.value.length);
+  } finally {
+    view.dispose();
     restore();
   }
 });

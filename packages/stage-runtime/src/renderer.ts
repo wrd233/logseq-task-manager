@@ -16,9 +16,10 @@ import { areaDomainLabel, defaultAreaPositionForRole, focusRoleLabel } from "./p
 import {
   WORK_RESUME_RESTART_DAYS,
   buildWorkRestartDeck,
-  type RestartDeck,
-  type RestartLine,
 } from "./restart-deck.ts";
+import { areaScope, createReturnSheet, RETURN_SHEET_CSS } from "./return-sheet.ts";
+import { parseChildKeys, renderProjectChildren } from "./project-children.ts";
+import { recordedDate, statedDate } from "./attention-facts.ts";
 import { REFLECTION_CSS, createReflectionView, type MountedReflectionView } from "./reflection-view.ts";
 import { reflectToday } from "./reflection.ts";
 import {
@@ -85,10 +86,16 @@ export interface MountedStageView {
   dispose(): void;
 }
 
-export const STAGE_VIEW_CSS = [THEME_CSS, PLANNING_CSS, REFLECTION_CSS, ATTENTION_CSS, MOMENT_CSS].join("\n");
+export const STAGE_VIEW_CSS = [THEME_CSS, PLANNING_CSS, REFLECTION_CSS, ATTENTION_CSS, MOMENT_CSS, RETURN_SHEET_CSS].join("\n");
 
 export function stageRenderSignature(snapshot: StageSnapshot): string {
   return JSON.stringify(snapshot, (key, value) => (key === "generatedAt" || key === "checkedAt" ? undefined : value));
+}
+
+// A work key serializes its graph ID. The rest of the address may itself contain "|".
+function areaAndProject(value: string): [string, string] {
+  const cut = value.indexOf("|");
+  return cut < 0 ? [value, ""] : [value.slice(0, cut), value.slice(cut + 1)];
 }
 
 function topHostDocument(doc?: Document | null): Document | null {
@@ -206,7 +213,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-change-pill" data-tcs-pill style="display:none"></div>
         <div class="tcs-toast" role="status" aria-live="polite" data-tcs-toast style="display:none"></div>
         <div class="tcs-l3-overlay" data-tcs-l3 style="display:none"></div>
-        <div class="tcs-restart-overlay" data-tcs-restart style="display:none"></div>
       </div>
       <aside class="tcs-inbox-pane" data-tcs-inbox-pane>
         <div class="tcs-inbox-head">
@@ -220,6 +226,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       </aside>
       <svg class="tcs-tether-svg" data-tcs-tether></svg>
     </div>
+    <div class="tcs-restart-overlay" data-tcs-restart style="display:none"></div>
   `;
 
   container.replaceChildren(root);
@@ -286,8 +293,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let recentlySolidifiedIds = new Set<string>();
   let recentlyPlacedIds = new Set<string>();
   let beaconTimer: ReturnType<typeof setTimeout> | null = null;
-  let activeRestartDeck: RestartDeck | null = null;
-  let restartSlideIndex = 0;
+  let ledgerConflict: StageSnapshot["ledgerConflict"];
 
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let areaDrag: { areaId: string; startX: number; startY: number; origX: number; origY: number } | null = null;
@@ -301,6 +307,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const showToast = (msg: string) => {
+    if (returnSheet.alert(msg)) return;
     toastEl.textContent = msg;
     toastEl.style.display = "flex";
     if (toastTimer) clearTimeout(toastTimer);
@@ -335,6 +342,17 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       if (!res || (res.connection?.status === "offline" && action.type !== "set-viewport")) {
         showToast("未收到保存确认，请先核对再重试");
         return false;
+      }
+      if (action.type === "undo-ledger-entry") {
+        ledgerConflict = res.ledgerConflict;
+        if (!disposed && ledgerConflict) {
+          // A repeat refusal can have exactly the same remote signature after local cancellation.
+          lastRenderSignature = "";
+          pendingSnapshot = null;
+          clearFeedback();
+          update(res);
+          return false;
+        }
       }
       confirmed = true;
       drafts.finish(draft, true);
@@ -412,116 +430,22 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     });
   };
 
-  const renderRestartDeck = () => {
-    if (!activeRestartDeck || activeRestartDeck.slides.length === 0) {
-      restartEl.style.display = "none";
-      restartEl.innerHTML = "";
-      return;
-    }
-    const deck = activeRestartDeck;
-    const clampedIndex = Math.max(0, Math.min(deck.slides.length - 1, restartSlideIndex));
-    restartSlideIndex = clampedIndex;
-    const slide = deck.slides[clampedIndex]!;
-    const isFirst = clampedIndex === 0;
-    const isLast = clampedIndex === deck.slides.length - 1;
-
-    const renderEmphasisLine = (line: RestartLine): string => {
-      const body = line.fragments
-        .map((frag) =>
-          frag.tone === "focus"
-            ? `<span class="tcs-kw-focus">${esc(frag.text)}</span>`
-            : frag.tone === "risk"
-              ? `<span class="tcs-kw-risk">${esc(frag.text)}</span>`
-              : esc(frag.text),
-        )
-        .join("");
-      return `<div class="tcs-restart-line${line.source === "user" ? " is-user" : ""}" data-restart-source="${line.source}">${
-        line.meta ? `<span class="tcs-restart-line-meta">${esc(line.meta)}</span>` : ""
-      }${body}</div>`;
-    };
-
-    const linesHtml = slide.emphasis && slide.emphasis.length > 0
-      ? slide.emphasis.slice(0, 3).map(renderEmphasisLine).join("")
-      : slide.lines
-          .slice(0, 3)
-          .map((line) => `<div class="tcs-restart-line" data-restart-source="record">${esc(line)}</div>`)
-          .join("");
-
-    const progressBarsHtml = deck.slides
-      .map((s, idx) => {
-        const cls = idx === clampedIndex ? "is-active" : idx < clampedIndex ? "is-done" : "";
-        return `<button type="button" class="tcs-restart-bar-seg ${cls}" data-restart-goto="${idx}" aria-label="第 ${s.index} 页：${esc(s.kicker)}" title="${esc(s.kicker)}"></button>`;
-      })
-      .join("");
-
-    const linkHtml =
-      slide.directLinkLabel && (deck.projectWorkKey || deck.workRef) && (port.onOpenTargetInLogseq || port.onOpenInLogseq || port.onOpenWork)
-        ? `<button type="button" class="tcs-restart-link" data-restart-open-source>${esc(slide.directLinkLabel)}</button>`
-        : "";
-
-    const actionsHtml = isLast
-      ? `
-        ${!isFirst ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-prev>上一页</button>` : ""}
-        ${deck.canSettleCarryover ? `<button type="button" class="tcs-btn tcs-btn-sm" data-restart-settle-carryover>旧遗留退回本周</button>` : ""}
-        ${
-          deck.exitAreaId
-            ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-exit="maintenance">转入维护</button>
-               <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-exit="parked">不再重要 · 移入搁置</button>`
-            : ""
-        }
-        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-restart-start>${esc(deck.primaryActionLabel)}</button>
-      `
-      : `
-        ${!isFirst ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-prev>上一页</button>` : ""}
-        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-restart-next>下一页</button>
-      `;
-
-    restartEl.style.display = "flex";
-    restartEl.innerHTML = `
-      <div class="tcs-restart-card tcs-anim-in" role="dialog" aria-modal="true" aria-label="${esc(deck.title)}" data-restart-kind="${esc(deck.kind)}" data-restart-slide="${slide.index}">
-        <div>
-          <div class="tcs-restart-bars" role="tablist" aria-label="恢复卡进度">${progressBarsHtml}</div>
-          <div class="tcs-restart-meta">
-            <span>${esc(slide.kicker)}</span>
-            <div style="display:flex;align-items:center;gap:10px;">
-              <span data-restart-counter>${slide.index} / ${slide.total}</span>
-              <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-restart-skip>跳过</button>
-            </div>
-          </div>
-        </div>
-        <div class="tcs-restart-main">
-          <div class="tcs-restart-heading">${esc(slide.heading)}</div>
-          <div class="tcs-restart-lines">${linesHtml}</div>
-          ${linkHtml}
-        </div>
-        <div class="tcs-restart-foot">
-          <span class="tcs-restart-kbd"><kbd>Space</kbd> 翻页 · <kbd>Esc</kbd> 跳过</span>
-          <div class="tcs-restart-actions">${actionsHtml}</div>
-        </div>
-      </div>
-    `;
-  };
-
-  const openRestartDeck = (deck: RestartDeck) => {
-    activeRestartDeck = deck;
-    restartSlideIndex = 0;
-    renderRestartDeck();
-  };
-
-  const dismissRestartDeck = (ackServer = true) => {
-    const deck = activeRestartDeck;
-    if (!deck) return;
-    activeRestartDeck = null;
-    restartSlideIndex = 0;
-    renderRestartDeck();
-    if (ackServer && deck.kind === "workbench-gap") {
-      void runAction({ type: "time", action: { type: "ack-workbench-restart" } });
-    }
-  };
+  const returnSheet = createReturnSheet({
+    element: restartEl,
+    current: () => disposed ? null : snapshot,
+    composing: () => drafts.composing,
+    save: (action) => runAction(action),
+    ...(port.onOpenTargetInLogseq ? { open: (target: StageWorkTarget) => port.onOpenTargetInLogseq!(target) } : {}),
+    find: () => {
+      cadence = null;
+      void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: "season", zoomLevel: 0 } });
+    },
+    notice: showToast,
+  });
 
   const zoomOut = () => {
-    if (activeRestartDeck) {
-      dismissRestartDeck(true);
+    if (returnSheet.active) {
+      returnSheet.close();
       return;
     }
     if (!snapshot) return;
@@ -671,7 +595,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                   </div>
                 </div>
                 ${d.quarterGoal ? `<div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:4px;">目标：${esc(d.quarterGoal)}</div>` : ""}
-                ${d.antiGoal ? `<div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:4px;">反目标：${esc(d.antiGoal)}</div>` : ""}
+                ${d.antiGoal ? `<div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:4px;">明确不做：${esc(d.antiGoal)}</div>` : ""}
                 ${d.weeklyMinimum ? `<div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:4px;">周底线：${esc(d.weeklyMinimum)}</div>` : ""}
                 <div style="display:flex;flex-wrap:wrap;gap:5px;">
                   ${d.anchorTitles.map((t) => `<span style="font-size:11.5px;padding:2px 7px;border-radius:6px;background:var(--tcs-card);border:1px solid var(--tcs-card-border)">${esc(t)}</span>`).join("")}
@@ -714,13 +638,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   };
 
   const renderL0 = (snap: StageSnapshot, animCls: string) => {
-    hintEl.textContent = "点开看项目，拖动左上角可以换位置。";
+    hintEl.textContent = "";
     if (snap.areas.length === 0 && snap.dormantAreas.length === 0) {
       stageEl.innerHTML = `
         <div class="tcs-empty ${animCls}">
-          <div style="font-size:20px;font-weight:600">先给常做的事分个组</div>
-          <div style="font-size:12px;color:var(--tcs-muted)">${snap.catalogCount ? `找到 ${snap.catalogCount} 项工作。先看看怎么分，合适再确认。` : "还没有发现项目，先回日记写点东西也好。"}</div>
-          ${snap.catalogCount ? '<button type="button" class="tcs-btn tcs-btn-primary" data-tcs-empty-coldstart>按现有工作分一分</button>'
+          <div style="font-size:17px;font-weight:500">${snap.catalogCount ? `${snap.catalogCount} 项工作尚未分组` : "还没有项目"}</div>
+          ${snap.catalogCount ? '<button type="button" class="tcs-btn tcs-btn-primary" data-tcs-empty-coldstart>预览分组</button>'
             : port.onOpenJournal ? '<button type="button" class="tcs-link" data-journal>只写日记</button>' : ""}
         </div>
       `;
@@ -842,8 +765,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             ${snap.dormantAreas.length === 0 && snap.unassignedWorks.length === 0 ? `<span>当前活跃领域：${snap.areas.length} 个</span>` : ""}
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
-            <span>空间方位已锚定</span>
-            ${snap.areas.length > 0 ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-tidy-l0 title="按防重叠网格重新对齐当前领域坐标">整理排布</button>` : ""}
+            ${snap.areas.length > 0 ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-tidy-l0 title="整理领域位置">整理排布</button>` : ""}
           </div>
         </div>`;
 
@@ -856,7 +778,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       renderL0(snap, animCls);
       return;
     }
-    hintEl.textContent = "点开项目，查看原文和下一步。";
+    hintEl.textContent = "";
     const highlightSet = new Set(snap.highlights.map((h) => h.targetId));
     const neighbors = snap.areas.filter((a) => a.id !== area.id);
     const areaGhosts = snap.ghostProposals.filter((g) => g.areaId === area.id && !g.projectWorkKey && g.kind !== "propose-area-role");
@@ -892,7 +814,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           </div>
           ${area.mismatch ? `<div class="tcs-mismatch-note">${esc(area.mismatch.summary)}</div>` : ""}
           ${area.quarterGoal ? `<div class="tcs-meta-line">季度目标：${esc(area.quarterGoal)}</div>` : ""}
-          ${area.antiGoal ? `<div class="tcs-meta-line">反目标：${esc(area.antiGoal)}</div>` : ""}
+          ${area.antiGoal ? `<div class="tcs-meta-line">明确不做：${esc(area.antiGoal)}</div>` : ""}
           ${area.weeklyMinimum ? `<div class="tcs-meta-line">每周底线：${esc(area.weeklyMinimum)}</div>` : ""}
           <div class="tcs-role-bar" style="justify-content:space-between;">
             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
@@ -984,7 +906,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                   <strong style="font-size:13px;${adv.state === "done" ? "text-decoration:line-through;opacity:0.6;" : ""}">${esc(adv.title)}</strong>
                   <span class="tcs-badge ${adv.state === "done" ? "tcs-badge-mist" : "tcs-badge-teal"}">${adv.state === "done" ? "已完成" : "推进项"}</span>
                 </div>
-                <div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:10px;">${esc(adv.reason || "领域轻量推进项")}</div>
+                <div style="font-size:11.5px;color:var(--tcs-muted);margin-bottom:10px;">${esc(adv.reason || "待办")}</div>
                 <div style="display:flex;justify-content:flex-end;gap:6px;">
                   <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-toggle-adv="${esc(adv.id)}">${adv.state === "done" ? "重新打开" : "标记完成"}</button>
                   ${port.onPromoteTodo && !adv.promotedToLogseqAt ? `<button type="button" class="tcs-btn tcs-btn-sm" data-promote-adv="${esc(adv.id)}">写入 Logseq TODO</button>` : ""}
@@ -1052,34 +974,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       renderL1(snap, animCls);
       return;
     }
-    hintEl.textContent = "选一项工作，可以回到原文。";
+    hintEl.textContent = "";
     const highlightSet = new Set(snap.highlights.map((h) => h.targetId));
     const ghosts = snap.ghostProposals.filter((g) => g.projectWorkKey === proj.workKey);
     const showSeparateDshBtn = Boolean(port.onOpenInDsh && port.source !== "dsh");
     const dshLabel = port.openDshLabel ?? "在 DSH 打开";
     const childDshLabel = port.source === "dsh" ? "进入对话" : dshLabel;
-    const renderChildNode = (child: StageProjectNode["childWorks"][number], connected: boolean) => `
-      <div class="tcs-l2-node" ${connected ? "data-tcs-l2-branch" : ""} data-node-id="${esc(child.workKey)}">
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-          <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-            <span class="tcs-dot" style="background:var(--tcs-primary)"></span>
-            <span style="font-size:12.5px;font-weight:500;">${esc(child.title)}</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-            ${child.directory ? `<span class="tcs-badge tcs-badge-mist">已绑定目录</span>` : ""}
-            <span class="tcs-badge tcs-badge-mist">${esc(child.objectType)}</span>
-          </div>
-        </div>
-        <div style="margin-top:5px;padding-left:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:11.5px;color:var(--tcs-muted);">${esc(child.subtitle)} · ${esc(child.pulseLabel)}</span>
-          <div style="display:flex;align-items:center;gap:5px;">
-            ${port.onOpenTargetInLogseq ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-open-logseq-child="${esc(proj.workKey)}|${esc(child.workKey)}">原文</button>` : ""}
-            ${port.onOpenInDsh ? `<button type="button" class="tcs-btn tcs-btn-sm" data-open-dsh-child="${esc(proj.workKey)}|${esc(child.workKey)}">${esc(childDshLabel)}</button>` : ""}
-          </div>
-        </div>
-      </div>`;
-    const visibleChildren = proj.childWorks.slice(0, 6);
-    const hiddenChildren = proj.childWorks.slice(6);
     const secHtml =
       proj.secondaryAreas.length > 0
         ? `<div class="tcs-secondary-row" style="margin-top:8px;margin-bottom:0;">${proj.secondaryAreas
@@ -1108,7 +1008,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               ${showSeparateDshBtn ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-primary" data-l2-open-dsh>${esc(dshLabel)}</button>` : ""}
               ${port.onOpenWork ? `<button type="button" class="tcs-btn tcs-btn-sm ${showSeparateDshBtn ? "" : "tcs-btn-primary"}" data-l2-open-work>${esc(port.openWorkLabel ?? "进入此工作")}</button>` : ""}
               ${port.onOpenInLogseq ? `<button type="button" class="tcs-btn tcs-btn-sm" data-l2-open-logseq>Logseq 原文</button>` : ""}
-              ${proj.recencyDays >= WORK_RESUME_RESTART_DAYS ? `<button type="button" class="tcs-btn tcs-btn-sm" data-l2-restart="${esc(proj.workKey)}">久别重启</button>` : ""}
+              ${proj.recencyDays >= WORK_RESUME_RESTART_DAYS ? `<button type="button" class="tcs-btn tcs-btn-sm" data-l2-restart="${esc(proj.workKey)}">上次停在哪</button>` : ""}
               ${port.onQuoteToChat ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-l2-quote>引用到对话</button>` : ""}
             </div>
             ${proj.annotation ? `<div class="tcs-badge-ghost" style="margin-top:9px;padding:5px 8px;border-radius:7px;font-size:11.5px;">注：${esc(proj.annotation)}</div>` : ""}
@@ -1116,27 +1016,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           </div>
 
           <div class="tcs-l2-children">
-            ${
-              proj.childWorks.length === 0 && proj.advancements.length === 0 && ghosts.length === 0
-                ? `<div class="tcs-l2-node" data-tcs-l2-branch style="color:var(--tcs-muted);font-size:12px;">
-                    暂无下级推进分支。可直接点左侧「${esc(showSeparateDshBtn ? dshLabel : port.openWorkLabel ?? "进入此工作")}」进入专属工作目录，或在对话里让 Agent 帮你衍生下一步。
-                  </div>`
-                : ""
-            }
-            ${
-              proj.childWorks.length > 0
-                ? `<div class="tcs-branch-section"><span>原生嵌套子对象（${proj.childWorks.length}）</span><span>源自 Logseq 内部结构</span></div>
-                   ${visibleChildren.map((child) => renderChildNode(child, true)).join("")}
-                   ${
-                     hiddenChildren.length > 0
-                       ? `<details class="tcs-cooled-box" style="margin-top:2px;">
-                            <summary><span>展开其余 ${hiddenChildren.length} 项嵌套子对象</span></summary>
-                            <div class="tcs-cooled-list">${hiddenChildren.map((child) => renderChildNode(child, false)).join("")}</div>
-                          </details>`
-                       : ""
-                   }`
-                : ""
-            }
+            ${renderProjectChildren(proj, { logseq: Boolean(port.onOpenTargetInLogseq), dsh: port.onOpenInDsh ? childDshLabel : null }, esc)}
             ${
               proj.childWorks.length > 0 && (proj.advancements.length > 0 || ghosts.length > 0)
                 ? `<div class="tcs-branch-section" style="margin-top:6px;"><span>下一步</span></div>`
@@ -1156,7 +1036,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
                     </span>
                   </div>
                   <div style="margin-top:5px;padding-left:14px;font-size:11.5px;color:var(--tcs-muted);display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(adv.reason || "轻量推进项")}</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(adv.reason || "待办")}</span>
                     <span style="color:var(--tcs-primary);flex-shrink:0;">L3 入口</span>
                   </div>
                 </div>`,
@@ -1215,6 +1095,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const renderInbox = (snap: StageSnapshot) => {
     if (snap.connection?.status === "offline" && !snap.connection.lastSyncedAt) {
       inboxCountEl.textContent = "";
+      inboxSubEl.hidden = false;
       inboxSubEl.textContent = "伴随服务未连接，暂时读不到收件。";
       inboxTabsEl.replaceChildren();
       inboxDiagEl.replaceChildren();
@@ -1249,22 +1130,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       <button type="button" class="tcs-pocket-tab ${activeInboxTab === "sweep" ? "is-active" : ""} ${isSweepWindowActive(sweepWindowTime) && sweepItems.length > 0 ? "is-alert" : ""}" data-inbox-tab="sweep">小尾巴 ${sweepItems.length}</button>
       <button type="button" class="tcs-pocket-tab ${activeInboxTab === "commit" ? "is-active" : ""} ${(pockets?.commitOverload ?? false) ? "is-alert" : ""}" data-inbox-tab="commit">别忘 ${commitItems.length}</button>
       <button type="button" class="tcs-pocket-tab ${activeInboxTab === "spark" ? "is-active" : ""}" data-inbox-tab="spark">想法 ${sparkItems.length}</button>
-      <button type="button" class="tcs-pocket-tab ${activeInboxTab === "ledger" ? "is-active" : ""}" data-inbox-tab="ledger">台账 ${ledgerItems.filter((e) => !e.undone).length}</button>
+      <button type="button" class="tcs-pocket-tab ${activeInboxTab === "ledger" ? "is-active" : ""}" data-inbox-tab="ledger">去向 ${ledgerItems.filter((e) => !e.undone).length}</button>
     `;
 
     const focusedArea = findArea(snap.viewport.areaId);
     const focusedProjKey = snap.viewport.projectWorkKey;
-    if (activeInboxTab === "sweep") {
-      inboxSubEl.textContent = `小事 · ${sweepWindowTime} 再看也可以`;
-    } else if (activeInboxTab === "commit") {
-      inboxSubEl.textContent = "答应过的事会一直留在这里";
-    } else if (activeInboxTab === "spark") {
-      inboxSubEl.textContent = focusedArea
-        ? `随手想法 · 「${focusedArea.name}」相关项已上浮`
-        : "把想法放进项目，或留到周末";
-    } else {
-      inboxSubEl.textContent = "流转台账 · 近 7 天处理去向，支持一键撤回";
-    }
+    inboxSubEl.textContent = activeInboxTab === "ledger" ? "最近 7 天" : "";
+    inboxSubEl.hidden = !inboxSubEl.textContent;
 
     const diagNotices: string[] = [];
     const icloudDiag = snap.inboxDiagnostics?.icloud;
@@ -1286,8 +1158,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if ((pockets?.pendingJournalCount ?? 0) > 0) {
       diagNotices.push(`
         <div class="tcs-diag-notice">
-          <div style="font-weight:600">${pockets!.pendingJournalCount} 条离线收录待回落日记</div>
-          <div style="color:var(--tcs-muted);margin-top:2px;">下次打开 Logseq 将自动补写进对应日期日记，去重不重复。</div>
+          <div style="font-weight:600">${pockets!.pendingJournalCount} 条还没写进日记</div>
+          <div style="color:var(--tcs-muted);margin-top:2px;">打开 Logseq 后将补写到原记录日。</div>
         </div>
       `);
     }
@@ -1295,12 +1167,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
     if (activeInboxTab === "ledger") {
       if (ledgerItems.length === 0) {
-        inboxListEl.innerHTML = `<div style="padding:18px;text-align:center;font-size:12px;color:var(--tcs-muted)">近 7 天暂无随想流转记录</div>`;
+        inboxListEl.innerHTML = `<div style="padding:18px;text-align:center;font-size:12px;color:var(--tcs-muted)">近 7 天没有移出的收件</div>`;
         return;
       }
-      inboxListEl.innerHTML = ledgerItems
-        .map(
-          (entry) => `
+      const renderEntry = (entry: StageInboxFlowLedgerEntry) => `
           <div class="tcs-ledger-row ${entry.undone ? "is-undone" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
               <span class="tcs-badge tcs-badge-teal">${esc(entry.destinationLabel)}</span>
@@ -1312,12 +1182,24 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               ${
                 !entry.undone
                   ? `<button type="button" class="tcs-inbox-chip-btn" data-undo-ledger="${esc(entry.id)}">撤回</button>`
-                  : `<span>已撤回</span>`
+                  : `<span>${entry.keptDestination ? "已放回收件，未改原处" : "已撤回"}</span>`
               }
             </div>
-          </div>`,
-        )
-        .join("");
+            ${ledgerConflict?.entryId === entry.id && !entry.undone ? `<div class="tcs-diag-notice" role="alert">
+              <div>${esc(ledgerConflict.message)}</div>
+              <div class="tcs-inbox-actions">
+                <button type="button" class="tcs-inbox-chip-btn" data-ledger-cancel>取消</button>
+                <button type="button" class="tcs-inbox-chip-btn is-primary" data-ledger-keep="${esc(entry.id)}">仅放回收件</button>
+              </div></div>` : ""}
+          </div>`;
+      const active = ledgerItems.filter((entry) => !entry.undone);
+      const withdrawn = ledgerItems.filter((entry) => entry.undone);
+      const open = Boolean(inboxListEl.querySelector("details[data-withdrawn][open]"));
+      inboxListEl.innerHTML = active.map(renderEntry).join("") + (withdrawn.length
+        ? `<details class="tcs-cooled-box" data-withdrawn${open ? " open" : ""}>
+          <summary>已撤回（${withdrawn.length}）</summary>
+          ${withdrawn.map(renderEntry).join("")}
+        </details>` : "");
       return;
     }
 
@@ -1336,7 +1218,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           }
           ${
             suggestDiff
-              ? `<div><button type="button" class="tcs-inbox-chip-btn is-primary" data-move-pocket="${esc(item.id)}|${hint.suggestedPocket}">采纳建议 -> ${esc(pocketLabel(hint.suggestedPocket!))}</button></div>`
+              ? `<div><button type="button" class="tcs-inbox-chip-btn is-primary" data-move-pocket="${esc(item.id)}|${hint.suggestedPocket}">移到${esc(pocketLabel(hint.suggestedPocket!))}</button></div>`
               : ""
           }
         </div>
@@ -1350,21 +1232,23 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         .filter((n): n is string => Boolean(n));
 
       const statusBadges: string[] = [];
-      if (item.immuneToCooling) statusBadges.push(`<span class="tcs-badge tcs-badge-mismatch">免 14 天冷却</span>`);
-      if (item.failSafe) statusBadges.push(`<span class="tcs-badge tcs-badge-amber">兜底防漏</span>`);
+      const due = item.pocket === "commit" ? statedDate(item) : undefined;
+      const recorded = recordedDate(item);
+      if (due) statusBadges.push(`<span class="tcs-restart-line-meta">提到 ${esc(due)}</span>`);
+      if (item.failSafe) statusBadges.push(`<span class="tcs-badge tcs-badge-amber">日期待核对</span>`);
       if ((item.carryoverDays ?? 0) >= 2) {
         statusBadges.push(`<span class="tcs-badge tcs-badge-mismatch">已顺延 ${item.carryoverDays} 天</span>`);
       } else if (item.carryoverDays === 1) {
-        statusBadges.push(`<span class="tcs-badge tcs-badge-mist">已锁进明日</span>`);
+        statusBadges.push(`<span class="tcs-badge tcs-badge-mist">已顺延 1 天</span>`);
       }
       if (item.sprouting && item.threadLabel) {
         statusBadges.push(`<span class="tcs-badge tcs-badge-teal">${esc(item.threadLabel)}${item.threadCount ? ` (${item.threadCount})` : ""}</span>`);
       }
       if (item.isFeed && !item.sprouting) {
-        statusBadges.push(`<span class="tcs-badge tcs-badge-mist">项目共振</span>`);
+        statusBadges.push(`<span class="tcs-badge tcs-badge-mist">关联项目</span>`);
       }
       if (item.pendingJournalFlush) {
-        statusBadges.push(`<span class="tcs-badge tcs-badge-ghost">待落日记</span>`);
+        statusBadges.push(`<span class="tcs-badge tcs-badge-ghost">尚未写入日记</span>`);
       }
 
       let actionRow = "";
@@ -1373,22 +1257,22 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           actionRow = `
             <button type="button" class="tcs-inbox-chip-btn is-primary" data-sweep-done="${esc(item.id)}">从清单划掉</button>
             <button type="button" class="tcs-inbox-chip-btn" data-sweep-tomorrow="${esc(item.id)}">留到 ${destinationLabel(snap.time?.tomorrowDate ?? offsetDate(dateKey(), 1))}</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|commit">转到别忘</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">转到想法</button>
           `;
         } else if (item.pocket === "commit") {
           actionRow = `
-            <button type="button" class="tcs-inbox-chip-btn is-primary" data-inbox-to-week="${esc(item.id)}">装入本周</button>
+            <button type="button" class="tcs-inbox-chip-btn is-primary" data-inbox-to-week="${esc(item.id)}">放入本周</button>
             <button type="button" class="tcs-inbox-chip-btn" data-sweep-done="${esc(item.id)}">从清单划掉</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|sweep">降为小尾巴</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">退回想法</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|sweep">转到小尾巴</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|spark">转到想法</button>
           `;
         } else {
           actionRow = `
-            <button type="button" class="tcs-inbox-chip-btn is-primary" data-archive-review="${esc(item.id)}">沉淀周复盘</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|sweep">转小尾巴</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|commit">转别忘</button>
-            <button type="button" class="tcs-inbox-chip-btn" data-archive-one="${esc(item.id)}">释怀</button>
+            <button type="button" class="tcs-inbox-chip-btn is-primary" data-archive-review="${esc(item.id)}">写入周复盘</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|sweep">转到小尾巴</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-move-pocket="${esc(item.id)}|commit">转到别忘</button>
+            <button type="button" class="tcs-inbox-chip-btn" data-archive-one="${esc(item.id)}">归档</button>
           `;
         }
       }
@@ -1400,12 +1284,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           ${statusBadges.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;">${statusBadges.join("")}</div>` : ""}
           <div style="font-size:12px;line-height:1.45;margin-bottom:5px;">${esc(item.text)}</div>
           <div style="display:flex;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--tcs-muted);">
-            <span>${esc(item.sourceLabel)}${item.ageDays > 0 ? ` · ${item.ageDays}天前` : ""}</span>
-            ${selected ? `<span style="color:var(--tcs-warning);font-weight:600;">已选指代</span>` : ""}
+            <span>${esc(item.sourceLabel)}${recorded ? ` · ${esc(recorded)} 记录` : ""}</span>
+            ${selected ? `<span style="color:var(--tcs-warning);font-weight:600;">已选中</span>` : ""}
           </div>
           ${
             areaTags.length > 0
-              ? `<div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;">${areaTags.map((n) => `<span class="tcs-badge tcs-badge-amber">-> ${esc(n)}</span>`).join("")}</div>`
+              ? `<div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;">${areaTags.map((n) => `<span class="tcs-badge tcs-badge-amber">${esc(n)}</span>`).join("")}</div>`
               : ""
           }
           ${renderAiHint(item)}
@@ -1416,13 +1300,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
     const currentList =
       activeInboxTab === "sweep" ? sweepItems : activeInboxTab === "commit" ? commitItems : sparkItems;
-
-    let topAlert = "";
-    if (activeInboxTab === "commit" && (pockets?.commitOverload ?? false)) {
-      topAlert = `<div class="tcs-diag-notice" style="margin:0;"><strong>待兑现承诺已有 ${commitItems.length} 条</strong><div style="color:var(--tcs-muted);margin-top:2px;">建议挑 1 条装入本周容器，或直接处理掉最轻的一条。</div></div>`;
-    } else if (activeInboxTab === "sweep" && (pockets?.sweepCarryoverCount ?? 0) > 0) {
-      topAlert = `<div class="tcs-diag-notice" style="margin:0;"><strong>有 ${pockets!.sweepCarryoverCount} 条小尾巴连续顺延 >= 2 天</strong><div style="color:var(--tcs-muted);margin-top:2px;">超过 15 分钟的事请直接点「转别忘」，不要长期滞留小尾巴。</div></div>`;
-    }
 
     const matched: StageInboxViewItem[] = [];
     const others: StageInboxViewItem[] = [];
@@ -1438,16 +1315,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
     const emptyCopy =
       activeInboxTab === "sweep"
-        ? "今日小尾巴为空，安心推进当前主线"
+        ? "没有待处理的小事"
         : activeInboxTab === "commit"
-          ? "暂无未兑现承诺与模糊责任"
-          : "暂无近期随手想法线索";
+          ? "没有待办的承诺"
+          : "还没有想法";
 
     const listHtml =
       currentList.length === 0
         ? `<div style="padding:16px 10px;text-align:center;font-size:12px;color:var(--tcs-muted)">${emptyCopy}</div>`
         : focusedArea && matched.length > 0
-          ? `<div style="font-size:11px;font-weight:600;color:var(--tcs-warning);padding:2px 4px;">本领域共振（${matched.length}）</div>` +
+          ? `<div style="font-size:11px;font-weight:600;color:var(--tcs-warning);padding:2px 4px;">与本领域相关（${matched.length}）</div>` +
             matched.map((i) => renderCard(i, true, false)).join("") +
             (others.length > 0 ? `<div style="font-size:11px;color:var(--tcs-muted);padding:6px 4px 2px;">其他条目（${others.length}）</div>` : "") +
             others.map((i) => renderCard(i, false, true)).join("")
@@ -1458,8 +1335,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ? `
         <details class="tcs-cooled-box">
           <summary>
-            <span>14 天自然收起（${cooledItems.length} · 不含承诺项）</span>
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-archive-cooled>一键释怀</button>
+            <span>已收起（${cooledItems.length}）</span>
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-archive-cooled>归档这 ${cooledItems.length} 条</button>
           </summary>
           <div class="tcs-cooled-list">
             ${cooledItems.map((i) => renderCard(i, false, true)).join("")}
@@ -1467,7 +1344,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         </details>`
         : "";
 
-    inboxListEl.innerHTML = topAlert + listHtml + cooledHtml;
+    inboxListEl.innerHTML = listHtml + cooledHtml;
     collapseRowTools(inboxListEl);
   };
 
@@ -1493,11 +1370,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             <div style="font-size:11.5px;color:var(--tcs-muted)">L3 执行入口 · ${esc(area?.name ?? "")} / ${esc(proj.title)}</div>
             <div style="font-size:15.5px;font-weight:600;margin-top:3px;">${esc(adv.title)}</div>
           </div>
-          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-l3-back>返回 L2</button>
+          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-l3-back>返回项目</button>
         </div>
         <div style="border-radius:10px;background:var(--tcs-bg);border:1px solid var(--tcs-card-border);padding:11px 13px;">
-          <div style="font-size:11px;color:var(--tcs-muted);margin-bottom:4px;">推进说明（方案 A 轻量运营态）</div>
-          <div style="font-size:12.5px;">${esc(adv.reason || "轻量推进项，尚未改写正式任务库")}</div>
+          <div style="font-size:11px;color:var(--tcs-muted);margin-bottom:4px;">说明</div>
+          <div style="font-size:12.5px;">${esc(adv.reason || "仅在工作台记录")}</div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--tcs-card-border);">
           <button type="button" class="tcs-btn tcs-btn-sm" data-toggle-adv="${esc(adv.id)}">${adv.state === "done" ? "重新打开" : "✓ 标记完成"}</button>
@@ -1647,6 +1524,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const update = (next: StageSnapshot) => {
     if (disposed) return;
     const off = next.connection?.status === "offline";
+    if (!off && !connectionEl.hidden) clearFeedback();
+    if (ledgerConflict && !next.flowLedger?.some((entry) => entry.id === ledgerConflict?.entryId && !entry.undone)) {
+      ledgerConflict = undefined;
+    }
     const lastSync = next.connection?.lastSyncedAt;
     const unknown = off && !lastSync;
     connectionEl.hidden = !off;
@@ -1854,7 +1735,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (isSeason) renderL3(next);
     else l3El.style.display = "none";
 
-    renderRestartDeck();
 
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
@@ -1900,7 +1780,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (!snapshot) return;
     const isTomorrowTarget = Boolean(input.date && snapshot.time?.tomorrowDate && input.date === snapshot.time.tomorrowDate);
     const targetSlots = isTomorrowTarget ? snapshot.time?.tomorrowSlots : snapshot.time?.todaySlots;
+    const planned = input.weekMoveId && targetSlots?.find((slot) =>
+      slot.items.some((item) => item.weekMoveId === input.weekMoveId && item.state !== "dropped"));
+    if (planned) {
+      showToast(`已排在 ${destinationLabel(input.date ?? snapshot.time?.today ?? dateKey(), planned.spec.id)}，未重复安排`);
+      return;
+    }
     const slotSnap = targetSlots?.find((s) => s.spec.id === input.slotId);
+    const replaceItemId = slotSnap?.items.find((item) => item.state === "open")?.id;
     const openTitles = (slotSnap?.items ?? []).filter((i) => i.state === "open").map((i) => i.title);
     const baseDate = input.date ?? snapshot.time?.today ?? dateKey();
     const friction = buildSlotFrictionPrompt(input.slotId, openTitles, baseDate);
@@ -1910,6 +1797,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ...(input.date ? { date: input.date } : {}),
         title: input.title,
         message: friction.message,
+        ...(replaceItemId ? { replaceItemId } : {}),
         ...(input.draft ? { draft: input.draft } : {}),
         ...(input.weekMoveId !== undefined ? { weekMoveId: input.weekMoveId } : {}),
         ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
@@ -1933,17 +1821,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           title: input.title,
           ...(input.date ? { date: input.date } : {}),
           slotId: input.slotId,
+          ...(input.inboxId ? { sourceInboxId: input.inboxId } : {}),
           ...(input.weekMoveId !== undefined ? { weekMoveId: input.weekMoveId } : {}),
           ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
           ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
         },
       },
       `已放入 ${destination}`, input.draft,
-    ).then((saved) => {
-      if (saved && input.inboxId) {
-        void runAction({ type: "archive-inbox-items", inboxIds: [input.inboxId] });
-      }
-    });
+    );
   };
 
   zoomOutBtn.addEventListener("click", zoomOut);
@@ -1962,13 +1847,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     if (port.onDiscussInDsh) {
       void Promise.resolve(port.onDiscussInDsh(text, snapshot))
-        .then(() => showToast("已在 DSH 打开当前画面共视（悬浮星图自动同步当前层次与对象）"))
+        .then(() => showToast("已在 DSH 打开当前视图"))
         .catch((err) => showToast(err instanceof Error ? err.message : "跳转 DSH 失败"));
       return;
     }
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).then(
-        () => showToast("已复制当前画面摘要，可直接粘贴给 Agent"),
+        () => showToast("已复制当前视图摘要"),
         () => showToast(text),
       );
       return;
@@ -1976,7 +1861,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     showToast(text);
   });
   changesBtn.addEventListener("click", () => {
-    if (snapshot?.restartDeck && !drafts.composing) openRestartDeck(snapshot.restartDeck);
+    if (snapshot?.restartDeck && !drafts.composing) returnSheet.show(snapshot.restartDeck);
   });
   inboxToggleBtn.addEventListener("click", () => {
     inboxCollapsed = !inboxCollapsed;
@@ -2057,10 +1942,22 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   root.addEventListener("click", (event) => {
     const target = event.target as HTMLElement | null;
-    if (!target || !snapshot || drafts.composing) return;
-
+    if (!target || !snapshot || drafts.composing || returnSheet.click(target)) return;
     const mode = target.closest<HTMLElement>("[data-cadence]")?.dataset.cadence as Cadence | undefined;
-    if (mode) { chooseCadence(mode); return; }
+    if (mode) {
+      const enteringNote = mode === "reflect" && lastActiveTab !== "reflect";
+      chooseCadence(mode);
+      // Only a deliberate switch may move the caret. Polling, reconnection and
+      // drafts restoring after midnight must not steal it from the writing surface.
+      if (enteringNote && !drafts.composing) {
+        const editor = stageEl.querySelector<HTMLTextAreaElement>("#tcs-reflection-editor");
+        if (editor && !editor.readOnly) {
+          editor.focus({ preventScroll: true });
+          editor.setSelectionRange(editor.value.length, editor.value.length);
+        }
+      }
+      return;
+    }
     if (target.closest("[data-open-planning],[data-choose-plan]")) {
       dayViewMode = "today";
       openPlan("today");
@@ -2073,104 +1970,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     if (papers.click(target, snapshot)) return;
 
-    // Restart flip-card controls
-    if (target.closest("[data-restart-skip]")) {
-      dismissRestartDeck(true);
-      return;
-    }
-    const restartGoto = target.closest<HTMLElement>("[data-restart-goto]")?.dataset.restartGoto;
-    if (restartGoto !== undefined && activeRestartDeck) {
-      const idx = Number(restartGoto);
-      if (Number.isInteger(idx) && idx >= 0 && idx < activeRestartDeck.slides.length) {
-        restartSlideIndex = idx;
-        renderRestartDeck();
-      }
-      return;
-    }
-    if (target.closest("[data-restart-next]") && activeRestartDeck) {
-      restartSlideIndex = Math.min(activeRestartDeck.slides.length - 1, restartSlideIndex + 1);
-      renderRestartDeck();
-      return;
-    }
-    if (target.closest("[data-restart-prev]") && activeRestartDeck) {
-      restartSlideIndex = Math.max(0, restartSlideIndex - 1);
-      renderRestartDeck();
-      return;
-    }
-    if (target.closest("[data-restart-open-source]") && activeRestartDeck) {
-      const deck = activeRestartDeck;
-      const proj = findProject(deck.areaId ?? null, deck.projectWorkKey ?? null);
-      dismissRestartDeck(true);
-      if (deck.workRef && port.onOpenTargetInLogseq) {
-        void port.onOpenTargetInLogseq({
-          workRef: deck.workRef,
-          ...(deck.projectWorkKey ? { workKey: deck.projectWorkKey } : {}),
-          title: proj?.title ?? deck.title,
-          ...(deck.pageTitle ? { pageTitle: deck.pageTitle } : {}),
-          ...(deck.lastBlockUuid ? { lastBlockUuid: deck.lastBlockUuid } : {}),
-        });
-      } else if (proj) {
-        if (port.onOpenInLogseq) void port.onOpenInLogseq(proj);
-        else if (port.onOpenWork) void port.onOpenWork(proj);
-      }
-      return;
-    }
-    if (target.closest("[data-restart-settle-carryover]") && activeRestartDeck) {
-      activeRestartDeck = null;
-      restartSlideIndex = 0;
-      renderRestartDeck();
-      void runAction(
-        { type: "time", action: { type: "ack-workbench-restart", settleCarryoverToWeek: true } },
-        "旧遗留已安静退回本周容器",
-      );
-      return;
-    }
-    const restartExitRole = target.closest<HTMLElement>("[data-restart-exit]")?.dataset.restartExit;
-    if (restartExitRole && activeRestartDeck) {
-      const deck = activeRestartDeck;
-      const role = restartExitRole === "parked" ? "parked" : "maintenance";
-      activeRestartDeck = null;
-      restartSlideIndex = 0;
-      renderRestartDeck();
-      const applyExit = async () => {
-        if (deck.kind === "workbench-gap") {
-          await runAction({ type: "time", action: { type: "ack-workbench-restart" } });
-        }
-        if (deck.exitAreaId) {
-          await runAction(
-            { type: "update-area-meta", areaId: deck.exitAreaId, focusRole: role },
-            role === "parked" ? "已移入搁置，不再打扰" : "已转入维护模式",
-          );
-          if (role === "parked") setZoom(0);
-        }
-      };
-      void applyExit();
-      return;
-    }
-    if (target.closest("[data-restart-start]") && activeRestartDeck) {
-      const deck = activeRestartDeck;
-      activeRestartDeck = null;
-      restartSlideIndex = 0;
-      renderRestartDeck();
-      void startTimer({
-        type: "start-focus",
-        title: deck.suggestedActionTitle,
-        slotId: "morning",
-        areaId: deck.areaId ?? null,
-        projectWorkKey: deck.projectWorkKey ?? null,
-        workRef: deck.workRef ?? null,
-        ...(deck.focusRole ? { focusRole: deck.focusRole } : {}),
-        ...(deck.lastBlockUuid ? { lastBlockUuid: deck.lastBlockUuid } : {}),
-      });
-      return;
-    }
     const l2RestartKey = target.closest<HTMLElement>("[data-l2-restart]")?.dataset.l2Restart;
     if (l2RestartKey) {
       const area = findArea(snapshot.viewport.areaId);
       const proj = findProject(snapshot.viewport.areaId, l2RestartKey);
       if (area && proj) {
         const deck = buildWorkRestartDeck({ project: proj, area, snapshot, force: true });
-        if (deck) openRestartDeck(deck);
+        if (deck) returnSheet.show(deck);
       }
       return;
     }
@@ -2225,6 +2031,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             ...(req.date ? { date: req.date } : {}),
             slotId: req.slotId,
             overflowMode: mode,
+            ...(mode === "replace" && req.replaceItemId ? { replaceItemId: req.replaceItemId } : {}),
+            ...(req.inboxId ? { sourceInboxId: req.inboxId } : {}),
             ...(req.weekMoveId !== undefined ? { weekMoveId: req.weekMoveId } : {}),
             ...(req.areaId !== undefined ? { areaId: req.areaId } : {}),
             ...(req.projectWorkKey !== undefined ? { projectWorkKey: req.projectWorkKey } : {}),
@@ -2236,7 +2044,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           pendingFriction = req;
           renderTodayView(snapshot, "");
         }
-        if (saved && req.inboxId) void runAction({ type: "archive-inbox-items", inboxIds: [req.inboxId] });
       });
       return;
     }
@@ -2444,7 +2251,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const acceptGhost = target.closest<HTMLElement>("[data-accept-ghost]")?.dataset.acceptGhost;
     if (acceptGhost) {
       event.stopPropagation();
-      void runAction({ type: "resolve-proposals", decisions: [{ proposalId: acceptGhost, action: "accept" }] }, "已由虚化实落盘");
+      void runAction({ type: "resolve-proposals", decisions: [{ proposalId: acceptGhost, action: "accept" }] }, "已采纳");
       return;
     }
     const dismissGhost = target.closest<HTMLElement>("[data-dismiss-ghost]")?.dataset.dismissGhost;
@@ -2461,20 +2268,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       return;
     }
     if (target.closest("[data-pill-dismiss-all]")) {
-      void runAction({ type: "dismiss-all-proposals" }, "已散去本轮建议");
+      void runAction({ type: "dismiss-all-proposals" }, "已收起建议");
       return;
     }
     const radarGo = target.closest<HTMLElement>("[data-radar-go]")?.dataset.radarGo;
     if (radarGo) {
-      const [areaId, projKey] = radarGo.split("|");
+      const [areaId, projKey] = areaAndProject(radarGo);
       if (areaId) setZoom(projKey ? 2 : 1, areaId, projKey || null, null);
-      return;
-    }
-    const parkArea = target.closest<HTMLElement>("[data-park-area]")?.dataset.parkArea;
-    if (parkArea) {
-      event.stopPropagation();
-      void runAction({ type: "toggle-park-area", areaId: parkArea, parked: true }, "已标为主动搁置（移入边缘休眠区）");
-      setZoom(0);
       return;
     }
     const setRole = target.closest<HTMLElement>("[data-set-role]")?.dataset.setRole;
@@ -2482,11 +2282,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       event.stopPropagation();
       const [areaId, role] = setRole.split("|");
       if (areaId && (role === "main" || role === "side" || role === "maintenance" || role === "parked")) {
-        void runAction(
-          { type: "update-area-meta", areaId, focusRole: role },
-          `已调整为「${focusRoleLabel(role)}」`,
-        );
-        if (role === "parked") setZoom(0);
+        const preview = areaScope(snapshot, areaId, role);
+        if (preview) returnSheet.show(preview);
       }
       return;
     }
@@ -2505,7 +2302,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (target.closest("[data-archive-cooled]")) {
       event.preventDefault();
       event.stopPropagation();
-      void runAction({ type: "archive-cooled-inbox" }, "已释怀超过 14 天的自然收起项（承诺项已保留）");
+      void runAction({ type: "archive-cooled-inbox" }, "已归档，原文保留");
       return;
     }
     const inboxTabTarget = target.closest<HTMLElement>("[data-inbox-tab]")?.dataset.inboxTab;
@@ -2527,12 +2324,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           refiningAi = false;
           if (!res || res.connection?.status === "offline") throw new Error("未收到建议，请稍后再试");
           if (!disposed) update(res);
-          showToast("AI 轻梳理完成（仅展示建议，未改动任何原笔记）");
+          showToast("已列出建议，原文未改");
         })
         .catch((err) => {
           refiningAi = false;
           if (snapshot && !disposed) renderInbox(snapshot);
-          showToast(err instanceof Error ? err.message : "AI 轻梳理失败，已保持本地规则结果");
+          showToast(err instanceof Error ? err.message : "暂时没有收到建议");
         });
       return;
     }
@@ -2551,7 +2348,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const movePocketRaw = target.closest<HTMLElement>("[data-move-pocket]")?.dataset.movePocket;
     if (movePocketRaw) {
       event.stopPropagation();
-      const [inboxId, pocket] = movePocketRaw.split("|");
+      const cut = movePocketRaw.lastIndexOf("|");
+      if (cut < 0) return;
+      const inboxId = movePocketRaw.slice(0, cut);
+      const pocket = movePocketRaw.slice(cut + 1);
       if (inboxId && (pocket === "sweep" || pocket === "commit" || pocket === "spark")) {
         void runAction(
           { type: "set-inbox-pocket", inboxId, pocket: pocket as StageInboxPocket },
@@ -2560,6 +2360,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
       return;
     }
+    // Matching flags help with visual grouping; they are not user-confirmed work addresses.
     const inboxToWeekId = target.closest<HTMLElement>("[data-inbox-to-week]")?.dataset.inboxToWeek;
     if (inboxToWeekId) {
       event.stopPropagation();
@@ -2571,41 +2372,43 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             action: {
               type: "add-week-move",
               title: inboxItem.text.slice(0, 120),
-              areaId: inboxItem.matchAreaIds[0] ?? null,
-              projectWorkKey: inboxItem.matchProjectWorkKeys[0] ?? null,
               sourceInboxId: inboxItem.id,
             },
           },
-          "已装入本周容器",
-        ).then((saved) => { if (saved) void runAction({ type: "archive-inbox-items", inboxIds: [inboxItem.id] }); });
+          "已放入本周安排",
+        );
       }
       return;
     }
     const archiveReviewId = target.closest<HTMLElement>("[data-archive-review]")?.dataset.archiveReview;
     if (archiveReviewId) {
       event.stopPropagation();
-      const inboxItem = snapshot.inbox.find((i) => i.id === archiveReviewId);
       void runAction(
-        {
-          type: "archive-to-review",
-          inboxId: archiveReviewId,
-          areaId: inboxItem?.matchAreaIds[0] ?? null,
-          projectWorkKey: inboxItem?.matchProjectWorkKeys[0] ?? null,
-        },
-        "已沉淀至本周复盘文档（带领域/项目反链）",
+        { type: "archive-to-review", inboxId: archiveReviewId },
+        "已写入本周复盘",
       );
       return;
     }
     const archiveOneId = target.closest<HTMLElement>("[data-archive-one]")?.dataset.archiveOne;
     if (archiveOneId) {
       event.stopPropagation();
-      void runAction({ type: "archive-inbox-items", inboxIds: [archiveOneId] }, "已归档，原文保留，可在记录中撤回");
+      void runAction({ type: "archive-inbox-items", inboxIds: [archiveOneId] }, "已归档，原文保留，可在「去向」撤回");
+      return;
+    }
+    if (target.closest("[data-ledger-cancel]")) {
+      ledgerConflict = undefined;
+      renderInbox(snapshot);
+      return;
+    }
+    const keepId = target.closest<HTMLElement>("[data-ledger-keep]")?.dataset.ledgerKeep;
+    if (keepId && ledgerConflict?.entryId === keepId) {
+      void runAction({ type: "undo-ledger-entry", entryId: keepId, keepDestination: true }, "已放回收件，未改原处");
       return;
     }
     const undoLedgerId = target.closest<HTMLElement>("[data-undo-ledger]")?.dataset.undoLedger;
     if (undoLedgerId) {
       event.stopPropagation();
-      void runAction({ type: "undo-ledger-entry", entryId: undoLedgerId }, "已撤回该条流转，随想已回到对应口袋");
+      void runAction({ type: "undo-ledger-entry", entryId: undoLedgerId }, "已撤回，原卡已放回收件");
       return;
     }
     if (target.closest("[data-tidy-l0]")) {
@@ -2634,7 +2437,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     const unparkArea = target.closest<HTMLElement>("[data-unpark-area]")?.dataset.unparkArea;
     if (unparkArea) {
-      void runAction({ type: "toggle-park-area", areaId: unparkArea, parked: false }, "已唤醒领域");
+      const preview = areaScope(snapshot, unparkArea);
+      if (preview) returnSheet.show(preview);
       return;
     }
     const toggleAdv = target.closest<HTMLElement>("[data-toggle-adv]")?.dataset.toggleAdv;
@@ -2711,7 +2515,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       target.closest<HTMLElement>("[data-open-dsh-cross]")?.dataset.openDshCross;
     if (openDshProj) {
       event.stopPropagation();
-      const [areaId, projKey] = openDshProj.split("|");
+      const [areaId, projKey] = areaAndProject(openDshProj);
       const proj = findProject(areaId ?? null, projKey ?? null);
       if (proj) {
         openDshTarget({
@@ -2726,7 +2530,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const openDshChild = target.closest<HTMLElement>("[data-open-dsh-child]")?.dataset.openDshChild;
     if (openDshChild) {
       event.stopPropagation();
-      const [projKey, childKey] = openDshChild.split("|");
+      const [projKey, childKey] = parseChildKeys(openDshChild);
       const proj = findProject(snapshot.viewport.areaId, projKey ?? null);
       const child = proj?.childWorks.find((c) => c.workKey === childKey);
       if (child) {
@@ -2742,7 +2546,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const openLogseqChild = target.closest<HTMLElement>("[data-open-logseq-child]")?.dataset.openLogseqChild;
     if (openLogseqChild) {
       event.stopPropagation();
-      const [projKey, childKey] = openLogseqChild.split("|");
+      const [projKey, childKey] = parseChildKeys(openLogseqChild);
       const proj = findProject(snapshot.viewport.areaId, projKey ?? null);
       const child = proj?.childWorks.find((c) => c.workKey === childKey);
       if (child) {
@@ -2794,7 +2598,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const projOpen = target.closest<HTMLElement>("[data-project-open]")?.dataset.projectOpen;
     if (projOpen) {
       event.stopPropagation();
-      const [areaId, projKey] = projOpen.split("|");
+      const [areaId, projKey] = areaAndProject(projOpen);
       if (areaId && projKey) setZoom(2, areaId, projKey, null);
       return;
     }
@@ -2893,8 +2697,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           slotId: slotTarget.dataset.dropSlot as TimeSlotId,
           ...(targetDate ? { date: targetDate } : {}),
           title: inboxItem.text.slice(0, 120),
-          areaId: inboxItem.matchAreaIds[0] ?? null,
-          projectWorkKey: inboxItem.matchProjectWorkKeys[0] ?? null,
           inboxId: inboxItem.id,
         });
       }
@@ -2909,25 +2711,23 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             action: {
               type: "add-week-move",
               title: inboxItem.text.slice(0, 120),
-              areaId: inboxItem.matchAreaIds[0] ?? null,
-              projectWorkKey: inboxItem.matchProjectWorkKeys[0] ?? null,
               sourceInboxId: inboxItem.id,
             },
           },
-          "已从 Inbox 装入本周容器",
-        ).then((saved) => { if (saved) void runAction({ type: "archive-inbox-items", inboxIds: [inboxItem.id] }); });
+          "已放入本周安排",
+        );
       }
       return;
     }
     if (projTarget?.dataset.dropProject) {
-      const [areaId, projectWorkKey] = projTarget.dataset.dropProject.split("|");
+      const [areaId, projectWorkKey] = areaAndProject(projTarget.dataset.dropProject);
       if (areaId && projectWorkKey) {
-        void runAction({ type: "drop-inbox", inboxId: id, areaId, projectWorkKey }, "已收编进该项目");
+        void runAction({ type: "drop-inbox", inboxId: id, areaId, projectWorkKey }, "已放入项目");
       }
       return;
     }
     if (areaTarget?.dataset.dropArea) {
-      void runAction({ type: "drop-inbox", inboxId: id, areaId: areaTarget.dataset.dropArea }, "已安放到该领域");
+      void runAction({ type: "drop-inbox", inboxId: id, areaId: areaTarget.dataset.dropArea }, "已放入领域");
     }
   });
 
@@ -2949,7 +2749,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     areaDrag = null;
     const nx = Math.max(8, origX + (event.clientX - startX));
     const ny = Math.max(8, origY + (event.clientY - startY));
-    void runAction({ type: "move-area", areaId, pos: { x: nx, y: ny } }, "已更新该领域的空间老家方位");
+    void runAction({ type: "move-area", areaId, pos: { x: nx, y: ny } }, "已调整领域位置");
   };
   stageEl.addEventListener("mousedown", (event) => {
     const handle = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-area-drag]");
@@ -2965,31 +2765,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     drawL2Lines();
     drawTethers();
   };
-  const onRestartKeyDown = (event: KeyboardEvent) => {
-    if (!activeRestartDeck || event.isComposing || drafts.composing) return;
-    const tag = (event.target as HTMLElement | null)?.tagName ?? "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      dismissRestartDeck(true);
-      return;
-    }
-    if (event.key === "ArrowRight" || event.key === " " || event.code === "Space") {
-      event.preventDefault();
-      if (restartSlideIndex < activeRestartDeck.slides.length - 1) {
-        restartSlideIndex++;
-        renderRestartDeck();
-      }
-      return;
-    }
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      if (restartSlideIndex > 0) {
-        restartSlideIndex--;
-        renderRestartDeck();
-      }
-    }
-  };
+  const onRestartKeyDown = returnSheet.key;
   // Hover resonance for right-column quick-place buttons -> target semantic slot
   const syncSlotTargetHint = (slotId: string | null) => {
     stageEl.querySelectorAll<HTMLElement>("[data-drop-slot]").forEach((el) => {

@@ -38,7 +38,7 @@ function makeCatalog(obsAgeDays: number, netAgeDays = 1): CatalogSnapshot {
   };
 }
 
-test("Single work untouched >= 7d compresses to 2 slides when no changes happened, expands to 3 when voice/state updates exist", () => {
+test("A dormant project keeps its own stopping point and any relevant voice notes on one sheet", () => {
   const catalog = makeCatalog(10, 12);
   const obsKey = workKey(catalog.works[0]!.workRef);
   const engine = new StageEngine();
@@ -67,7 +67,7 @@ test("Single work untouched >= 7d compresses to 2 slides when no changes happene
     BASE_NOW - 10 * DAY_MS + 25 * 60_000,
   );
 
-  // Case A: zero objective changes since leaving -> strictly 2 slides!
+  // Case A: zero objective changes; no invented second step.
   const snapQuiet = engine.buildSnapshot([catalog], [], BASE_NOW, undefined, undefined, timeEngine.buildSnapshot(BASE_NOW));
   const areaQuiet = snapQuiet.areas[0]!;
   const projQuiet = areaQuiet.projects[0]!;
@@ -76,17 +76,20 @@ test("Single work untouched >= 7d compresses to 2 slides when no changes happene
   assert.ok(deckQuiet);
   assert.equal(deckQuiet.kind, "work-resume");
   assert.equal(deckQuiet.hasObjectiveChanges, false);
-  assert.equal(deckQuiet.slides.length, 2, "Must auto-compress to 2 slides when no objective changes occurred");
-  assert.equal(deckQuiet.slides[0]!.total, 2);
-  assert.equal(deckQuiet.slides[0]!.directLinkLabel, "直达 Logseq 原块");
+  assert.equal(deckQuiet.slides.length, 1);
+  assert.equal(deckQuiet.slides[0]!.total, 1);
+  assert.equal(deckQuiet.slides[0]!.directLinkLabel, "回原段");
   assert.ok(deckQuiet.slides[0]!.lines.some((l) => l.includes("已完成阈值压测")));
-  assert.equal(deckQuiet.primaryActionLabel, "进入现场，开始专注");
+  assert.equal(deckQuiet.primaryActionLabel, "回原段");
+  assert.equal(deckQuiet.exitAreaId, undefined);
+  assert.equal(deckQuiet.suggestedActionTitle, projQuiet.title);
+  assert.deepEqual(deckQuiet.workRef, projQuiet.workRef);
   for (const slide of deckQuiet.slides) {
     assert.ok(slide.lines.length <= 3, `Slide ${slide.index} must have <= 3 lines`);
     assert.doesNotMatch(`${slide.kicker} ${slide.heading} ${slide.lines.join(" ")}`, /\p{Extended_Pictographic}/u);
   }
 
-  // Case B: iPhone voice fragment arrived during the 10-day gap -> expands to 3 slides!
+  // Case B: iPhone voice appears directly, not as an example or a second slide.
   const voiceInbox: StageInboxRawItem[] = [
     {
       id: "icloud-voice-1",
@@ -115,15 +118,16 @@ test("Single work untouched >= 7d compresses to 2 slides when no changes happene
 
   assert.ok(deckWithVoice);
   assert.equal(deckWithVoice.hasObjectiveChanges, true);
-  assert.equal(deckWithVoice.slides.length, 3);
-  assert.match(deckWithVoice.slides[1]!.lines.join(" "), /手机语音/);
+  assert.equal(deckWithVoice.slides.length, 1);
+  assert.deepEqual(deckWithVoice.changes?.map((c) => [c.kind, c.id, c.title]),
+    [["note", "icloud-voice-1", voiceInbox[0]!.text]]);
   for (const slide of deckWithVoice.slides) {
     assert.ok(slide.lines.length <= 3);
     assert.doesNotMatch(`${slide.kicker} ${slide.heading} ${slide.lines.join(" ")}`, /\p{Extended_Pictographic}/u);
   }
 });
 
-test("Workbench gap >= 3d builds restartDeck (2 or 3 slides), does not trigger on fresh install, and settles cleanly on ack", () => {
+test("A gap with new facts offers one sheet; empty gaps stay quiet and carryover is reversible", () => {
   const catalog = makeCatalog(1, 2);
   const obsKey = workKey(catalog.works[0]!.workRef);
   const engine = new StageEngine();
@@ -186,12 +190,17 @@ test("Workbench gap >= 3d builds restartDeck (2 or 3 slides), does not trigger o
   assert.equal(gappedSnap.time?.workbenchGapDays, 5);
   assert.ok(gappedSnap.restartDeck, "Should emit workbench-gap restartDeck on >= 3d gap");
   assert.equal(gappedSnap.restartDeck!.kind, "workbench-gap");
-  assert.equal(gappedSnap.restartDeck!.slides.length, 3, "Carryover + catalog updates produce 3 slides");
+  assert.equal(gappedSnap.restartDeck!.slides.length, 1);
   assert.equal(gappedSnap.restartDeck!.canSettleCarryover, true);
   assert.ok(gappedSnap.restartDeck!.slides[0]!.lines.some((l) => l.includes("留了一个待核对指标表")));
-  assert.ok(gappedSnap.restartDeck!.slides[1]!.lines.some((l) => l.includes("遗留托盘")));
+  const preview = gappedSnap.restartDeck!.carryover!;
+  assert.match(preview.label, /1 件放回本周，待做 0 件变 1 件/u);
+  assert.deepEqual(preview.expectedCarryoverIds, ["old-item-1"]);
+  assert.equal(gappedSnap.restartDeck!.projectWorkKey, obsKey);
+  assert.equal(gappedSnap.restartDeck!.exitAreaId, undefined);
+  assert.equal(gappedSnap.restartDeck!.changes?.length, 2);
 
-  // 3. Test 2-slide compression for workbench-gap when zero changes occurred
+  // 3. No objective facts: do not even offer an empty "changes" button.
   const quietCatalog = makeCatalog(10, 12);
   const quietTime = new TimeEngine(
     parseTimeRegistry(
@@ -212,12 +221,12 @@ test("Workbench gap >= 3d builds restartDeck (2 or 3 slides), does not trigger o
   );
   const quietWbSnap = engine.buildSnapshot([quietCatalog], [], BASE_NOW, undefined, undefined, quietTime.buildSnapshot(BASE_NOW));
   const quietWbDeck = buildWorkbenchRestartDeck({ snapshot: quietWbSnap, now: BASE_NOW });
-  assert.ok(quietWbDeck);
-  assert.equal(quietWbDeck.hasObjectiveChanges, false);
-  assert.equal(quietWbDeck.slides.length, 2, "Workbench-gap with zero changes must compress to 2 slides");
+  assert.equal(quietWbDeck, null);
+  assert.equal(quietWbSnap.restartDeck, undefined);
 
   // 4. Acknowledge with settleCarryoverToWeek clears carryover to week and suppresses deck for today
-  gappedTime.applyAction({ type: "ack-workbench-restart", settleCarryoverToWeek: true }, BASE_NOW);
+  const result = gappedTime.applyAction({ type: "ack-workbench-restart", settleCarryoverToWeek: true, ...preview }, BASE_NOW);
+  assert.equal(result.mutatedRegistry, true);
   const afterAck = engine.buildSnapshot([catalog], [], BASE_NOW, undefined, undefined, gappedTime.buildSnapshot(BASE_NOW));
   assert.equal(afterAck.time?.carryoverItems.length, 0);
   assert.equal(afterAck.time?.weekMoves.length, 1);
@@ -278,7 +287,7 @@ test("Restart deck enforces <= 3 colored keywords per slide, human-vs-record sou
 
   assert.ok(deck);
   assert.equal(deck.lastBlockUuid, "blk-stop-line-99");
-  assert.equal(deck.slides.length, 3);
+  assert.equal(deck.slides.length, 1);
   for (const slide of deck.slides) {
     assert.ok(slide.emphasis && slide.emphasis.length > 0);
     const coloredCount = slide.emphasis.reduce(
