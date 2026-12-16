@@ -309,3 +309,22 @@ test('summary form refuses submission during composition and installed material 
     assert.equal(f.c.counts().graphSubscriptions, subscriptions - 1);
   } finally { await f.cleanup(); }
 });
+
+test('material drop explains reference vs copy and failed links are not presented as an empty list',async()=>{
+  const f=await fixture();
+  try {
+    const root=f.materials.panel.root;
+    await f.materials.library(f.c.root);
+    assert.match(root.querySelector('.wb-material-drop-area')!.textContent!,/目录内.*关联.*其他.*复制/);
+    assert.match(root.querySelector('.wb-material-count')!.textContent!,/未关联/);
+    f.materials.setAssociatedSources(async()=>{throw new Error('unavailable');},async()=>{});
+    await f.materials.library(f.c.root);
+    assert.doesNotMatch(root.textContent!,/暂无材料|未关联|没有匹配|0 份/);
+    assert.match(root.textContent!,/关联.*未能读取|关联.*暂不可读/);
+    assert.equal(root.querySelector<HTMLElement>('.wb-material-drop-area')!.hidden,true);
+    f.materials.setAssociatedSources(async()=>({materialIds:[],notes:[{id:'n',title:'确认泊位时间'}]}),async()=>{});
+    await f.materials.library(f.c.root);
+    assert.match(root.querySelector('.wb-material-count')!.textContent!,/1 项/);
+    assert.ok(root.textContent!.includes('确认泊位时间'));
+  }finally{await f.cleanup();}
+});

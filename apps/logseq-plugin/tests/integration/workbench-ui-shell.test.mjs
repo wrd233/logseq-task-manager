@@ -137,3 +137,36 @@ test('native material context retains the current work for a child, resolves ano
     assert.equal(await pending,null);assert.equal(f.work.snapshot().root,'other');
   } finally { await f.close(); }
 });
+
+test('search distinguishes paused work, avoids duplicate reading text and keeps source errors above a long list',async()=>{
+  const f=await shellFixture();
+  const {WorkCatalogView}=await import('../../src/features/agent-workspace/catalog-view.ts');
+  const page=(id,title,lifecycleState,updatedAt)=>({
+    workRef:{kind:'logseq',sourceKind:'page',graphId:'one:/one',rootUuid:id},pageSourceUuid:id,
+    title,objectType:'Project',location:'one / '+title,parentAreas:['港口运维'],lifecycleState,updatedAt,
+  });
+  const latest=page('later','暂停的航标清单','paused',99999);
+  const works=[latest,...Array.from({length:12},(_,i)=>page('p'+i,'值守备忘 '+i,'active',12-i))];
+  const notes={
+    subscribe:()=>()=>{},read:async()=>({graphId:'one:/one',works,enabled:true,notes:[]}),resolve:async()=>null,
+  };
+  const view=new WorkCatalogView(notes,{
+    recentReadings:()=>[{scope:{kind:'page',pageName:'晨会',rootUuid:'today'},title:'晨会',excerpt:'晨会'}],
+  });
+  try {
+    await view.open();
+    const panel=f.browser.document.querySelector('.wb-work-search');
+    assert.doesNotMatch(panel.textContent,/进行中的工作|上次读到：晨会|Project/);
+    assert.equal(panel.querySelector('.wb-search-row .wb-search-title').textContent,'值守备忘 0');
+    const paused=panel.querySelector('[title="暂停的航标清单"]');
+    assert.match(paused.textContent,/已暂停/);
+    assert.match(paused.textContent,/港口运维/);
+    paused.click();await delay(10);
+    const status=panel.querySelector('[role=status]');
+    assert.match(status.textContent,/原笔记/);
+    assert.ok(status.compareDocumentPosition(panel.querySelector('.wb-search-list'))&4,'status precedes the scrollable list');
+    const input=panel.querySelector('[type=search]');input.value='已暂停';input.dispatchEvent(new f.browser.Event('input'));
+    assert.equal(panel.querySelectorAll('.wb-search-row').length,1);
+    assert.equal(panel.querySelector('.wb-search-row .wb-search-title').textContent,'暂停的航标清单');
+  }finally{view.dispose();await f.close();}
+});

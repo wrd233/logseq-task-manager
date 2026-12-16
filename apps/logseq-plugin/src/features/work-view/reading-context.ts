@@ -1,13 +1,8 @@
 import { button, element } from "../../host/panel-host.ts";
 import type { SourceRow } from "./model.mjs";
-import { reportProjection } from "./report-body.ts";
+import { readingStateLabel, reportProjection } from "./report-body.ts";
 
 export interface PageHeading { label: string; ids: ReadonlySet<string> }
-const pageStates = new Map([
-  ["active", "进行中"], ["paused", "已暂停"], ["parked", "已搁置"],
-  ["archived", "已归档"], ["completed", "已完成"], ["done", "已完成"],
-]);
-
 /**
  * Only the leading, property-only source rows qualify. Never collapse a mixed
  * paragraph, a code sample, a later status block, or an unknown custom field.
@@ -31,10 +26,7 @@ export function pageHeading(rows: readonly SourceRow[]): PageHeading | null {
           if (name) areas.add(name);
         }
       }
-      if (key === "state" && value) {
-        const raw = value.replace(/^\[\[|\]\]$/gu, "");
-        states.add(pageStates.get(raw.toLowerCase()) ?? raw);
-      }
+      if (key === "state" && value) states.add(readingStateLabel(value));
     }
   }
   const label = [Array.from(areas).join("、"), Array.from(states).join("、")].filter(Boolean).join(" · ");
@@ -52,7 +44,7 @@ export function writingEvidence(rows: readonly SourceRow[], writing: string): Ev
     const line = part.markdown.split(/\r?\n/u).find(value => value.trim() && !/^\s*[\w-]+::/u.test(value))?.trim();
     if (!line) continue;
     const stop = /^上次停点 · /u.test(line);
-    const label = stop ? "上次停点" : part.task === "WAITING" ? "等回复"
+    const label = stop ? "上次停点" : part.task === "WAITING" ? "等待中"
       : part.task && ["TODO", "NOW", "LATER", "DOING"].includes(part.task) ? "待办"
       : !part.task && part.marker === "question" ? "问题" : "";
     if (label) result.push({ uuid: row.uuid, label, text: line.replace(/^上次停点 · /u, "") });
@@ -83,11 +75,7 @@ export class WritingAside {
     if (this.signature === key) return;
     this.signature = key;
     this.quotes.replaceChildren();
-    if (!writing) return;
-    if (!evidence.length) {
-      this.quotes.append(element("p", "其他段落没有标出的待办或问题。"));
-      return;
-    }
+    if (!writing || !evidence.length) return;
     this.quotes.append(element("h3", "同页对照"));
     for (const item of evidence) {
       const link = button("", () => this.reveal(item.uuid));

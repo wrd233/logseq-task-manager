@@ -56,10 +56,9 @@ html,body{margin:0;height:100%;overflow:hidden}
 .wb-work-shell .wb-work-meta:is(:hover,:focus-visible){color:var(--wb-accent);background:transparent}
 .wb-writing-aside{padding:20px 18px 18px;overflow:auto;min-height:0}
 .wb-writing-quotes h3{margin:0 0 10px;color:var(--wb-muted);font-size:12px;font-weight:500}
-.wb-writing-quotes p{margin:0 0 10px;color:var(--wb-muted);font-size:13px}
 .wb-writing-quotes .wb-writing-quote{display:block;width:100%;text-align:left;line-height:1.72;padding:10px 0;border:0;border-block-start:1px solid var(--wb-edge);border-radius:0}
 .wb-writing-quote small{display:block;font-size:11.5px;line-height:1.6;color:var(--wb-accent);margin-bottom:3px}
-.wb-writing-quote span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.wb-writing-quote span{display:-webkit-box;text-wrap:pretty;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .wb-writing-aside .wb-writing-full{color:var(--wb-accent);font-size:13px;margin-top:8px;padding-inline-start:0}
 .wb-content-navigation:not(:has(>button:not([hidden]))){display:none}
 .wb-work-line{display:flex;align-items:flex-start;gap:4px 3px;flex-wrap:wrap}
@@ -112,7 +111,7 @@ html,body{margin:0;height:100%;overflow:hidden}
 .wb-search-empty,.wb-search-status{color:var(--wb-muted);font-size:13px}
 .wb-search-empty{padding:9px 2px}
 .wb-search-status:empty{display:none}
-.wb-search-status{margin:0;padding:7px 18px}
+.wb-search-status{margin:0;padding:5px 0 2px;overflow-wrap:anywhere}
 .wb-materials-in-work .wb-material-return,.wb-materials-in-work .wb-material-close,.wb-materials-in-work .wb-material-work{display:none}.wb-materials-in-work .wb-heading>strong{display:none}.wb-material{display:block;width:100%;text-align:left}.wb-material small{display:block;color:var(--wb-muted);white-space:normal;overflow-wrap:anywhere}.wb-editor{flex:1;min-height:0;overflow:auto}.wb-conflict{padding:12px 16px;background:var(--wb-soft);border-left:3px solid var(--wb-attention)}.wb-reading{font-size:15px;line-height:1.8;overflow-wrap:anywhere}.wb-reading pre{overflow:auto;background:var(--wb-soft);padding:10px;border-radius:7px}.wb-reading img{max-width:100%}.wb-reading table{display:block;max-width:100%;overflow:auto;border-collapse:collapse}.wb-reading :is(td,th){border:1px solid var(--wb-edge);padding:4px 8px}
 .wb-material-form{display:flex;flex-wrap:wrap;gap:8px}.wb-material-form label,.wb-material-form small{width:100%}.wb-material-form :is(input,textarea){display:block;width:100%;margin-top:6px}
 .wb-guidance-fields{display:grid;justify-items:start;gap:8px}.wb-guidance-fields label{display:block;width:100%;font-weight:600}.wb-guidance-fields textarea{display:block;width:100%;margin-top:6px;font-weight:400;resize:vertical}.wb-guidance-fields button{color:var(--wb-accent);margin-bottom:14px}.wb-guidance-status:empty{display:none}

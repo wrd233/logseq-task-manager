@@ -320,6 +320,7 @@ export class Materials {
     };
     const addFileBtn = button("加入文件…", () => choose.click());
     addFileBtn.className = "wb-material-add";
+    addFileBtn.title = "材料目录内只关联，其他文件复制一份。";
     const controls=element("div","","wb-material-tools");controls.append(count,addFileBtn,choose);
     if(this.readerMenu)controls.append(this.readerMenu.root);
     this.body.prepend(controls);
@@ -328,13 +329,19 @@ export class Materials {
       const ticket = ++searchEpoch, epoch = this.epoch;
       try {
         const service = await this.ensureService(), term=query.value.trim(), entries = await service.list(term);
-        const associated=rootUuid&&this.associatedSources?await this.associatedSources(rootUuid).catch(()=>({materialIds:[],notes:[]})):{materialIds:[],notes:[]};
+        let missingLinks = false;
+        const associated = rootUuid && this.associatedSources ? await this.associatedSources(rootUuid).catch(() => {
+          missingLinks = true;
+          return {materialIds:[], notes:[]};
+        }) : {materialIds:[], notes:[]};
+        const unavailable = [service.listProblems.length ? "部分目录" : "", missingLinks ? "关联记录" : ""].filter(Boolean).join("、");
         if (ticket !== searchEpoch || epoch !== this.epoch) return;
         const owners=rootUuid?this.directories.sourceUuids(this.graph,rootUuid):[];
         const visible = rootUuid ? entries.filter(item => associationsOf(item).some(association => association.graph === this.graph && owners.includes(association.sourceUuid)) || related.has(item.id)||associated.materialIds.includes(item.id)) : entries;
         const linkedNotes=associated.notes.filter(note=>note.title.toLocaleLowerCase().includes(term.toLocaleLowerCase()));
         const totalCount = visible.length + linkedNotes.length;
-        count.textContent = totalCount > 0 ? `${totalCount} 项` : "暂无材料";
+        count.textContent = unavailable ? (totalCount ? `已读 ${totalCount} 项` : "未能读全")
+          : totalCount ? `${totalCount} 项` : term ? "" : rootUuid ? "未关联材料" : "暂无材料";
         const showSearch = Boolean(term) || totalCount >= 4;
         if (showSearch && !query.isConnected) controls.prepend(query);
         else if (!showSearch && query.isConnected) query.remove();
@@ -360,12 +367,16 @@ export class Materials {
           rendered.push(entry);
         }
         this.transfers.prune(new Set(visible.map(item=>item.id)));
-        if(!rendered.length && term)rendered.push(element("p","没有匹配的材料。","wb-material-empty"));
+        if(!rendered.length && term && !unavailable)rendered.push(element("p","没有匹配的材料。","wb-material-empty"));
         const keep=new Set(rendered);for(const node of Array.from(results.children))if(!keep.has(node as HTMLElement))node.remove();
         let cursor=results.firstElementChild;for(const row of rendered){if(row!==cursor)results.insertBefore(row,cursor);cursor=row.nextElementSibling;}
-        drop.hidden = rendered.length > 0 || Boolean(term);
-        this.message(service.listProblems.length ? `${visible.length} 份材料 · 部分目录暂不可读，已有关联保留。` : "");
-      } catch (error) { if (epoch === this.epoch) { results.replaceChildren(element("p", error instanceof Error ? error.message : String(error))); this.fail(error); } }
+        drop.hidden = rendered.length > 0 || Boolean(term) || Boolean(unavailable);
+        this.message(unavailable ? `${unavailable}暂不可读。` : "");
+      } catch (error) {
+        if (ticket !== searchEpoch || epoch !== this.epoch) return;
+        count.textContent = "读取失败"; drop.hidden = true;
+        results.replaceChildren(); this.fail(error);
+      }
     };
     let searchTimer:number|undefined;
     query.oninput=()=>{window.clearTimeout(searchTimer);searchTimer=window.setTimeout(()=>{if(epoch===this.epoch&&this.panel.visible)void search();},200);};

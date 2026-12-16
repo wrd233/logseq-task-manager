@@ -1,4 +1,4 @@
-import { readingExcerptText } from "../work-view/report-body.ts";
+import { readingExcerptText, readingStateLabel } from "../work-view/report-body.ts";
 import { workKey } from "@task-copilot/contracts";
 import type { NoteCatalogWork } from "./work-catalog.ts";
 import { button, disclosureMenu, element, FeaturePanel } from "../../host/panel-host.ts";
@@ -20,6 +20,10 @@ function normalizeWorkTitle(value: string): string {
     .toLocaleLowerCase();
 }
 
+const inactiveStates = new Set(["已暂停", "已搁置", "已归档", "已完成"]);
+function isInactive(work: NoteCatalogWork): number {
+  return Number(inactiveStates.has(readingStateLabel(work.lifecycleState)));
+}
 function isNoiseNote(name: string, isJournal?: boolean): boolean {
   if (isJournal) return true;
   const normalized = name.trim().toLocaleLowerCase();
@@ -64,13 +68,13 @@ export class WorkCatalogView {
     this.status.setAttribute("role", "status");
     const heading = element("div", "", "wb-search-heading"),line=element("div","","wb-search-line");
     const current = button("阅读当前页",()=>void this.perform(()=>this.work.openPage().then(()=>this.work.focusReading())));
-    current.title="打开当前 Logseq 页面，不需要收录";
+    current.title="在右栏对照当前的单篇笔记或日记";
     this.settings.root.classList.add("wb-icon-menu");
     this.settings.content.append(button("从当前块开始",()=>void this.perform(()=>this.work.openCurrentWork())),button("收录当前页",()=>void this.perform(()=>notes.selectCurrentPage())),this.auto);
     this.settings.content.addEventListener("click",()=>this.settings.close());
-    line.append(current,this.settings.root);heading.append(this.input,line);
+    line.append(current,this.settings.root);heading.append(this.input,line,this.status);
     this.results.append(this.recent,this.rows);
-    const content=element("div","","wb-work-search");content.append(heading,this.results,this.status);this.panel.root.append(content);
+    const content=element("div","","wb-work-search");content.append(heading,this.results);this.panel.root.append(content);
     this.unsubscribe = notes.subscribe(() => { if (this.panel.visible) void this.load(); });
   }
 
@@ -132,12 +136,12 @@ export class WorkCatalogView {
     // Genuine works: marked objects + user-enrolled works, deduplicated against recent
     const works = catalog.works
       .filter((work) => {
-        if (query) return matches(`${work.title} ${work.location} ${work.objectType}`);
+        if (query) return matches([work.title, work.location, work.objectType, readingStateLabel(work.lifecycleState), ...(work.parentAreas ?? [])].join(" "));
         const refId = work.workRef.kind === "logseq" && work.workRef.sourceKind === "block" ? work.workRef.rootUuid : work.title.toLocaleLowerCase();
         const titleKey = normalizeWorkTitle(work.title);
         return !recentKeys.has(refId) && !recentKeys.has(titleKey);
       })
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, "zh-CN"));
+      .sort((a, b) => isInactive(a) - isInactive(b) || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, "zh-CN"));
 
     const listedPages = new Set(works.flatMap((work) => (work.pageSourceUuid ? [work.pageSourceUuid] : [])));
     const listedTitles = new Set([...seenRecentTitles, ...works.map((work) => normalizeWorkTitle(work.title))]);
@@ -159,7 +163,7 @@ export class WorkCatalogView {
     const sig = JSON.stringify([
       query,
       recent,
-      visibleWorks.map((work) => [work.workRef, work.title, work.location, work.pageSourceUuid, work.objectType]),
+      visibleWorks.map((work) => [work.workRef, work.title, work.location, work.pageSourceUuid, work.objectType, work.lifecycleState, work.parentAreas]),
       visibleNotes.map((note) => [note.uuid, note.name]),
       catalog.enabled,
       works.length,
@@ -171,20 +175,22 @@ export class WorkCatalogView {
     for(const menu of this.rowMenus)menu.dispose();this.rowMenus=[];
     this.recent.replaceChildren();this.recent.hidden=!!query||!recent.length;
     if(!this.recent.hidden){
-      this.recent.append(element("div","最近在做","wb-search-section"));
+      this.recent.append(element("div","最近看过","wb-search-section"));
       recent.forEach((item,index)=>{
         const entry=button("",()=>void this.perform(()=>this.work.resumeRecent(item.scope)));
         entry.dataset.key=item.scope.rootUuid;entry.className="wb-search-entry"+(index===0?" wb-search-resume":"");
         entry.append(element("span",item.title,"wb-search-title"));
         if (index === 0) {
           const excerpt = readingExcerptText(item.excerpt);
-          entry.append(element("small", excerpt ? `上次读到：${excerpt}` : "继续上次阅读"));
+          if (excerpt && normalizeWorkTitle(excerpt) !== normalizeWorkTitle(item.title)) {
+            entry.append(element("small", `上次读到：${excerpt}`));
+          }
         }
         this.recent.append(entry);
       });
     }
     const nodes:HTMLElement[]=[];
-    if(visibleWorks.length){nodes.push(element("li",query?"匹配的工作":"进行中的工作","wb-search-section"));nodes.push(...visibleWorks.map(work=>this.renderWork(work)));}
+    if(visibleWorks.length){nodes.push(element("li",query?"匹配的工作":"工作","wb-search-section"));nodes.push(...visibleWorks.map(work=>this.renderWork(work)));}
     if(visibleNotes.length){
       nodes.push(element("li",query?"其他笔记":"可打开的笔记","wb-search-section"));
       for(const note of visibleNotes){
@@ -193,8 +199,8 @@ export class WorkCatalogView {
         open.className="wb-search-entry";open.title=note.name;row.append(open);nodes.push(row);
       }
     }
-    if(!nodes.length&&this.recent.hidden)nodes.push(element("li",query?"没有找到匹配的工作或笔记，可换个关键词。":"还没有正在进行的工作，可点上方「阅读当前页」或直接在标题旁点「阅读」。","wb-search-empty"));
-    if(works.length>visibleWorks.length||ordinary.length>visibleNotes.length&&query)nodes.push(element("li","输入更具体的名称以缩小范围。","wb-search-empty"));
+    if(!nodes.length&&this.recent.hidden)nodes.push(element("li",query?"没找到这份工作或笔记。":"还没有收录的工作。","wb-search-empty"));
+    if(query && (works.length>visibleWorks.length||ordinary.length>visibleNotes.length))nodes.push(element("li","输入更具体的名称以缩小范围。","wb-search-empty"));
     this.rows.replaceChildren(...nodes);this.results.scrollTop=scroll;
     if(key){const target=Array.from(this.results.querySelectorAll<HTMLElement>("[data-key]")).find(node=>node.dataset.key===key);
       (target?.matches("button")?target:target?.querySelector<HTMLElement>("button")??this.input).focus({preventScroll:true});}
@@ -213,13 +219,14 @@ export class WorkCatalogView {
     open.className="wb-search-entry";open.title=work.title;
     const titleLine = element("span", "", "wb-search-title-line");
     titleLine.append(element("span", work.title, "wb-search-title"));
-    if (work.objectType && work.objectType !== "Page" && work.objectType !== "笔记") {
-      titleLine.append(element("span", work.objectType, "wb-search-badge"));
-    }
+    const state = readingStateLabel(work.lifecycleState);
+    if (state && state !== "进行中") titleLine.append(element("span", state, "wb-search-badge"));
     open.append(titleLine);
     const subLocation = work.workRef.kind==="logseq"&&work.workRef.sourceKind==="block" ? work.location.split(" / ").slice(1).join(" / ").trim() : "";
-    if(missing)open.append(element("small","原笔记失联 · 可用当前页重新关联"));
-    else if(subLocation && normalizeWorkTitle(subLocation) !== normalizeWorkTitle(work.title))open.append(element("small",subLocation));
+    const context = [...new Set([subLocation, ...(work.parentAreas ?? [])])]
+      .filter(text => text && normalizeWorkTitle(text) !== normalizeWorkTitle(work.title)).join(" · ");
+    if(missing)open.append(element("small","找不到原页，可重新关联"));
+    else if(context)open.append(element("small",context));
     const menu=disclosureMenu("···",`${work.title} 的选项`);menu.root.classList.add("wb-icon-menu");this.rowMenus.push(menu);
     const original=button("打开 Logseq 原页",()=>void this.perform(async()=>{
       const source=await this.notes.resolve(work);

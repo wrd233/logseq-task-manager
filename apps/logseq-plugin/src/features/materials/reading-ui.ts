@@ -35,7 +35,7 @@ export function referenceNotice(record: MaterialRecord): string | null {
 export function materialDropArea(root: string | null): HTMLElement {
   const area = element("section", "", "wb-material-drop-area"); area.dataset.materialDropList = root ?? "";
   area.setAttribute("aria-label", "拖入文件加入材料");
-  area.append(element("p", "拖入文件到此加入当前工作")); area.title = "加入文件副本，原文件不变。";
+  area.append(element("p", "拖入文件。材料目录内只关联，其他文件复制一份。"));
   return area;
 }
 /** Local material styles; the shared shell continues to own navigation and theme. */

@@ -26,6 +26,17 @@ function reportBody(content: string): { markdown: string; collapsed: boolean } {
 }
 
 export const reportMarkdown = (content: string): string => reportBody(content).markdown;
+const pageStates = new Map([
+  ["active", "进行中"], ["paused", "已暂停"], ["parked", "已搁置"],
+  ["archived", "已归档"], ["completed", "已完成"], ["done", "已完成"],
+]);
+
+/** Display only a state supplied by the page, not one inferred from recent activity. */
+export function readingStateLabel(value?: string): string {
+  const raw = value?.trim().replace(/^\[\[|\]\]$/gu, "").trim() ?? "";
+  return pageStates.get(raw.toLowerCase()) ?? raw;
+}
+
 /** Hide old cached excerpt strings that consist of a metadata row flattened by DOM. */
 export function readingExcerptText(text: string): string {
   return /^(?:[ ]*[\w-]+::)/u.test(text) ? "" : text.replace(/\s+/gu, " ").trim().slice(0, 100);
