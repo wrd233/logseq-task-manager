@@ -210,6 +210,9 @@ export interface TimeSnapshot {
   weekKey: string;
   weekCapacity: WeekCapacitySummary;
   nextWeekCapacity?: WeekCapacitySummary;
+  /** A partial read never becomes a whole-week estimate or fake empty Fridays. */
+  nextWeekKnownDays?: DayCalendarOverviewEntry[];
+  previousWeekFocus?: { sessionCount: number; minutes: number; latest: CompletedFocusRecord };
   nextWeekMoves?: WeekMoveItem[];
   weekMoves: WeekMoveItem[];
   todaySlots: SlotSnapshot[];
@@ -263,7 +266,11 @@ export type TimeUserAction =
       sourceInboxId?: string;
     }
   | { type: "toggle-week-move-state"; moveId: string; state?: "open" | "done" | "dropped" }
-  | { type: "remove-week-move"; moveId: string }
+  | {
+      type: "remove-week-move";
+      moveId: string;
+      expectedUnscheduled?: { weekKey: string; title: string; updatedAt: number };
+    }
   | {
       type: "place-day-item";
       sourceInboxId?: string;

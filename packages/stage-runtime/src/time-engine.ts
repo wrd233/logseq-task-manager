@@ -1128,8 +1128,21 @@ export class TimeEngine {
         return { mutatedRegistry: true };
       case "toggle-week-move-state":
         return { mutatedRegistry: this.toggleWeekMoveState(action.moveId, action.state, now) };
-      case "remove-week-move":
+      case "remove-week-move": {
+        const expected = action.expectedUnscheduled;
+        if (expected) {
+          const move = this.registry.weekMoves.find(m => m.id === action.moveId);
+          if (!move || move.state !== "open" || move.title !== expected.title ||
+              move.weekKey !== expected.weekKey || move.updatedAt !== expected.updatedAt ||
+              move.weekKey !== offsetDate(weekKeyFor(dateKeyFromMs(now)), 7) ||
+              move.actualMinutes || move.sourceInboxId || move.lastStopNote || move.lastBlockUuid ||
+              this.registry.activeFocus?.weekMoveId === move.id ||
+              this.registry.dayItems.some(i => i.weekMoveId === move.id && i.state !== "dropped")) {
+            return { mutatedRegistry: false };
+          }
+        }
         return { mutatedRegistry: this.removeWeekMove(action.moveId, now) };
+      }
       case "place-day-item":
         if (action.expectedMorning !== undefined && !this.matchesMorning(action)) return { mutatedRegistry: false };
         if (action.overflowMode === "replace" && action.replaceItemId !== undefined &&
@@ -1234,13 +1247,21 @@ export class TimeEngine {
     const nextWeekMoves = this.registry.weekMoves
       .filter((m) => m.weekKey === followingMonday && m.state !== "dropped")
       .map((m) => structuredClone(m));
-    const nextWeekCapacity = !issue && validDate(calendarDiagnostics?.throughDate)
-      && calendarDiagnostics.throughDate >= offsetDate(followingMonday, 4)
+    const through = !issue && validDate(calendarDiagnostics?.throughDate) ? calendarDiagnostics.throughDate : "";
+    const next = through >= followingMonday
       ? computeWeekCapacitySummary({
           today, weekKey: followingMonday, hardEvents,
           openMoveCount: nextWeekMoves.filter((m) => m.state === "open").length,
         })
       : undefined;
+    const nextWeekCapacity = through >= offsetDate(followingMonday, 4) ? next : undefined;
+    const partial = !nextWeekCapacity && next?.dailyOverview.filter(day => day.date <= through);
+
+    // recents is deliberately capped at ten. Derive last week's facts from all
+    // records still held, not the ten newest sessions of an unrelated week.
+    const lastMonday = offsetDate(wk, -7);
+    const prior = this.registry.focusHistory.filter(rec => rec.weekKey === lastMonday);
+    const latest = prior.at(-1);
 
     const buildSlotsForDate = (targetDate: string): SlotSnapshot[] => {
       const dateHardEvents = hardEvents.filter((e) => e.date === targetDate);
@@ -1307,6 +1328,11 @@ export class TimeEngine {
       weekMoves,
       nextWeekMoves,
       ...(nextWeekCapacity ? { nextWeekCapacity } : {}),
+      ...(partial ? { nextWeekKnownDays: partial } : {}),
+      ...(latest ? { previousWeekFocus: {
+        sessionCount: prior.length, minutes: prior.reduce((sum, row) => sum + row.durationMinutes, 0),
+        latest: structuredClone(latest),
+      } } : {}),
       todaySlots,
       tomorrowSlots,
       carryoverItems,

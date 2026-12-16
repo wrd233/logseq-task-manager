@@ -1,5 +1,5 @@
 import { workKey } from "@task-copilot/contracts";
-import { calendarIssue, dateKeyFromMs, offsetDate, validDate, weekKeyFor } from "./time-model.ts";
+import { calendarIssue, dateKeyFromMs, destinationLabel, offsetDate, shortMonthDayLabel, slotShortLabel, validDate, weekKeyFor } from "./time-model.ts";
 import { stopText } from "./keyword-sculpt.ts";
 import { resolveWork, type WorkHint } from "./work-target.ts";
 import type { TimeSnapshot } from "./time-types.ts";
@@ -10,6 +10,7 @@ export interface Choice {
   title: string;
   provenance: string;
   note: string;
+  evidence?: "stop" | "update" | "note";
   target?: StageWorkTarget;
   areaId?: string;
   role?: StageFocusRole;
@@ -17,52 +18,68 @@ export interface Choice {
   weekMoveId?: string;
 }
 
-/** Intent wins over recency: an explicit morning plan > this week > last stopping point
- * > a project on the main line > another active project. Never promote overdue plans. */
+export function datedDestination(date: string, today: string, slot?: "morning" | "afternoon" | "evening") {
+  return (date.slice(0, 4) !== today.slice(0, 4) ? date.slice(0, 4) + " 年 " : "") + destinationLabel(date, slot);
+}
+
+export function shortDate(date: string, today: string) {
+  return (date.slice(0, 4) !== today.slice(0, 4) ? date.slice(0, 4) + "年" : "") + shortMonthDayLabel(date);
+}
+
+/** Intent before recency. An exact work key, never a title or a fuzzy inbox match,
+ * may carry the last stopping point from one day to another. */
 export function buildMorningChoices(snap: StageSnapshot): Choice[] {
   const time = snap.time;
+  const today = time?.today ?? dateKeyFromMs(snap.generatedAt);
   const choices: Choice[] = [];
   const seen = new Set<string>();
+  const catalog = new Map(snap.areas.flatMap(area => area.projects.map(project => [project.workKey, project] as const)));
   const add = (hint: WorkHint, id: string, provenance: string, note: string | undefined,
-    areaId?: string | null, links: Pick<Choice, "dayItemId" | "weekMoveId"> = {}) => {
+    areaId?: string | null, links: Pick<Choice, "dayItemId" | "weekMoveId"> = {}, updatedAt?: number) => {
     const key = hint.projectWorkKey ?? (hint.workRef ? workKey(hint.workRef) : undefined);
-    const previous = key && time?.recentFocusRecords.find((rec) =>
-      (rec.projectWorkKey === key || (rec.workRef && workKey(rec.workRef) === key)) && (rec.stopNote || rec.lastBlockUuid));
-    const anchor = hint.lastBlockUuid ?? (previous ? previous.lastBlockUuid : undefined);
+    const previous = key ? time?.recentFocusRecords.find(rec =>
+      (!rec.projectWorkKey || rec.projectWorkKey === key) && (!rec.workRef || workKey(rec.workRef) === key) &&
+      (rec.projectWorkKey || rec.workRef) && (rec.stopNote || rec.lastBlockUuid)) : undefined;
+    const anchor = hint.lastBlockUuid ?? previous?.lastBlockUuid;
     const target = resolveWork(snap, { ...hint, ...(anchor ? { lastBlockUuid: anchor } : {}) });
-    // Never replace a missing project link by opening a different project with the same title.
-    if (!target && !links.dayItemId && !links.weekMoveId) return;
+    if (!target && !links.dayItemId && !links.weekMoveId && time?.activeFocus?.id !== id) return;
     const dedupe = target?.workKey ?? id;
     if (seen.has(dedupe)) return;
     seen.add(dedupe);
-    const area = areaId ? snap.areas.find((a) => a.id === areaId) : undefined;
-    choices.push({ id, title: hint.title, provenance, note: stopText(note ?? (previous ? previous.stopNote : undefined)),
+    const area = areaId ? snap.areas.find(a => a.id === areaId) : undefined;
+    const project = target?.workKey ? catalog.get(target.workKey) : undefined;
+    const stop = stopText(note) || (target ? stopText(previous?.stopNote) : "");
+    const annotation = stopText(project?.annotation);
+    const modified = project?.updatedAt ?? updatedAt;
+    const update = modified && modified > 0 && modified <= snap.generatedAt
+      ? shortDate(dateKeyFromMs(modified), today) + " 有更新" : "";
+    const detail = stop && stop !== hint.title ? { note: stop, evidence: "stop" as const }
+      : annotation && annotation !== hint.title ? { note: annotation, evidence: "note" as const }
+        : update ? { note: update, evidence: "update" as const } : { note: "" };
+    choices.push({ id, title: hint.title, provenance, ...detail,
       ...(target ? { target } : {}), ...(area ? { areaId: area.id, role: area.focusRole } : {}), ...links });
   };
   const active = time?.activeFocus;
-  if (active) add(active, active.id, active.status === "paused" ? "上次暂停" : "正在进行", active.stopNote, active.areaId);
+  if (active) add(active, active.id, active.status === "paused" ? "上次暂停" : "正在计时", active.stopNote, active.areaId);
   for (const slot of time?.todaySlots ?? []) {
     for (const item of slot.items) {
-      if (item.state === "open") add(item, item.id, slot.spec.name, item.lastStopNote, item.areaId, { dayItemId: item.id });
+      if (item.state === "open") add(item, item.id, "今天" + slotShortLabel(slot.spec.id), item.lastStopNote, item.areaId, { dayItemId: item.id });
     }
   }
   for (const move of time?.weekMoves ?? []) {
     if (move.state === "open") add(move, move.id, "本周安排", move.lastStopNote, move.areaId, { weekMoveId: move.id });
   }
   for (const record of time?.recentFocusRecords ?? []) {
-    if (record.lastBlockUuid || record.stopNote) add(record, record.id, "上次停在这里", record.stopNote, record.areaId);
+    if (record.lastBlockUuid || record.stopNote) add(record, record.id, shortDate(record.date, today) + " · 上次停处", record.stopNote, record.areaId);
   }
-  for (const area of [...snap.areas].sort((a, b) => Number(b.focusRole === "main") - Number(a.focusRole === "main"))) {
-    if (area.parked) continue;
-    for (const project of area.projects) {
-      if (inactive(project.lifecycleState)) continue;
-      add(project, project.workKey, area.name, project.annotation, area.id);
-    }
-  }
-  // A first visit should not require a course in portfolio setup.
+  const projects = snap.areas.filter(area => !area.parked && area.focusRole !== "parked")
+    .flatMap(area => area.projects.filter(p => !inactive(p.lifecycleState)).map(project => ({ project, area })))
+    .sort((a, b) => Number(b.area.focusRole === "main") - Number(a.area.focusRole === "main") ||
+      b.project.updatedAt - a.project.updatedAt);
+  for (const { project, area } of projects) add(project, project.workKey, area.name, undefined, area.id);
   if (!snap.areas.length) {
     for (const item of [...snap.unassignedWorks].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      if (/project|项目/iu.test(item.objectType)) add(item, item.workKey, "最近的项目", undefined);
+      if (/project|项目/iu.test(item.objectType)) add(item, item.workKey, "项目", undefined, undefined, {}, item.updatedAt);
     }
   }
   return choices;
@@ -84,35 +101,61 @@ export function nextConstraint(time: TimeSnapshot | undefined, when: "today" | "
   const first = slots.flatMap((slot) => slot.hardEvents)
     .filter((event) => !event.isShield && event.date === day && Date.parse(event.endAt) > now)
     .sort((left, right) => left.startAt.localeCompare(right.startAt))[0];
-  return first ? { clock: first.startTime, label: first.title, known: true }
+  return first ? { clock: first.startTime + "–" + first.endTime, label: first.title, known: true }
     : { clock: "", label: when === "today" ? "今天没有后续日程" : "这天还没有固定日程", known: true };
 }
 
-// Only lift explicit words. Relative dates are relative to the note, never the currently viewed day.
-function statedDate(item: StageInboxViewItem): string | undefined {
-  const text = item.text;
-  const base = item.journalDate && validDate(item.journalDate) ? item.journalDate
-    : item.createdAt > 0 ? dateKeyFromMs(item.createdAt) : null;
-  const iso = text.match(/(?:^|\D)(\d{4}-\d{2}-\d{2})(?!\d)/u)?.[1];
-  if (iso && validDate(iso)) return iso;
-  const date = text.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/u);
-  if (date && (date[1] || base)) {
-    const key = `${date[1] ?? base!.slice(0, 4)}-${date[2]!.padStart(2, "0")}-${date[3]!.padStart(2, "0")}`;
-    return validDate(key) ? key : undefined;
-  }
-  if (!base || !validDate(base)) return;
-  if (/后天|后早|后晚/u.test(text)) return offsetDate(base, 2);
-  if (/明天|明早|明晚|明日/u.test(text)) return offsetDate(base, 1);
-  if (/今天|今早|今晚|今日|下班前/u.test(text)) return base;
-  const dow = text.match(/(本周|下周)([一二三四五六日天])/u);
-  if (dow) return offsetDate(weekKeyFor(base), (dow[1] === "下周" ? 7 : 0) + Math.min(6, "一二三四五六日天".indexOf(dow[2]!)));
+/** A relative date belongs to the original sentence, not to the day it was synced. */
+export function recordedDate(item: StageInboxViewItem): string | undefined {
+  if (item.journalDate) return validDate(item.journalDate) ? item.journalDate : undefined;
+  const created = item.createdAt > 0 ? dateKeyFromMs(item.createdAt) : null;
+  return validDate(created) ? created : undefined;
 }
 
-/** Distinguish an external promise from a private deadline. Ambiguous notes stay in the inbox. */
-export function commitments(snap: StageSnapshot) {
+export function statedDate(item: StageInboxViewItem): string | undefined {
+  const base = recordedDate(item);
+  const text = item.text;
+  const seen = new Set<string>();
+  for (const match of text.matchAll(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/gu)) {
+    if (!validDate(match[0])) return;
+    seen.add(match[0]);
+  }
+  for (const match of text.matchAll(/(?<!\d)(?:(\d{4}|[今明后去])\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/gu)) {
+    const [, word, month, day] = match;
+    const delta: Record<string, number> = { 今: 0, 明: 1, 后: 2, 去: -1 };
+    const year = word && /^\d{4}$/u.test(word) ? Number(word)
+      : base ? Number(base.slice(0, 4)) + (delta[word ?? "今"] ?? 0) : 0;
+    const key = [String(year), month!.padStart(2, "0"), day!.padStart(2, "0")].join("-");
+    // “1 月 3 日” in December could be a past example or next January. Don't decide for them.
+    if (!validDate(key) || (!word && base && (key < base || /[今明后去]年/u.test(text)))) return;
+    seen.add(key);
+  }
+  for (const match of text.matchAll(/后天|后早|后晚|明天|明早|明晚|明日|今天|今早|今晚|今日|(本周|下周)([一二三四五六日天])/gu)) {
+    if (!base) return;
+    if (match[1]) {
+      seen.add(offsetDate(weekKeyFor(base), (match[1] === "下周" ? 7 : 0) + Math.min(6, "一二三四五六日天".indexOf(match[2]!))));
+    } else {
+      seen.add(offsetDate(base, match[0].startsWith("后") ? 2 : match[0].startsWith("明") ? 1 : 0));
+    }
+  }
+  if (!seen.size && base && /下班前/u.test(text) && !/[今明后去]年|下周|下月/u.test(text)) return base;
+  return seen.size === 1 ? [...seen][0] : undefined;
+}
+
+function clockOrder(text: string) {
+  const time = text.match(/(?<!\d)([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)/u);
+  return time ? Number(time[1]) * 60 + Number(time[2]) : 1440;
+}
+
+/** Keep a past date as evidence, never as proof that a promise is broken. */
+export function commitments(snap: StageSnapshot, today = snap.time?.today ?? dateKeyFromMs(snap.generatedAt)) {
   const external = /承诺|答应|说好|约好|已约|交付|交给|发给|答复|回电|汇报给|确认给|回复|承接|交代|拜托|要给|负责把|约定|约了/u;
+  const group = (date?: string) => !date ? 2 : date < today ? 1 : 0;
   return snap.inbox.filter((item) => !item.cooled && item.pocket === "commit"
     && (external.test(item.text) || external.test(item.prefixDetected ?? "")))
     .map((item) => ({ item, date: statedDate(item) }))
-    .sort((a, b) => (a.date ?? "未定").localeCompare(b.date ?? "未定") || a.item.createdAt - b.item.createdAt);
+    .sort((a, b) => group(a.date) - group(b.date) ||
+      (a.date && b.date ? a.date.localeCompare(b.date) * (a.date < today ? -1 : 1) ||
+        clockOrder(a.item.text) - clockOrder(b.item.text) : 0) ||
+      a.item.createdAt - b.item.createdAt);
 }

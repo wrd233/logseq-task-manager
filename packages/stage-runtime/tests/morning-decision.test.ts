@@ -135,3 +135,33 @@ test("an explicit replacement from a full plan cannot affect another date or ano
   }
   assert.equal(plan.applyAction(request, dusk).mutatedRegistry, true);
 });
+
+test("taking a next-week choice back never erases linked work that was scheduled in parallel", () => {
+  const plan = new TimeEngine();
+  const row = plan.addWeekMove({ title: "再看海图", weekKey: "2027-01-04" }, dusk);
+  const remove = { type: "remove-week-move" as const, moveId: row.id,
+    expectedUnscheduled: { weekKey: row.weekKey, title: row.title, updatedAt: row.updatedAt } };
+  const other = plan.fork();
+  other.placeDayItem({ title: row.title, weekMoveId: row.id, date: "2027-01-06", slotId }, dusk);
+  assert.equal(other.applyAction(remove, dusk).mutatedRegistry, false);
+  assert.equal(other.getRegistry().weekMoves.length, 1);
+  assert.equal(plan.applyAction(remove, dusk).mutatedRegistry, true);
+  assert.equal(plan.getRegistry().weekMoves.length, 0);
+});
+
+test("one missing weekday stays unknown; last week's actual focus is not lost behind ten recent entries", () => {
+  const plan = new TimeEngine();
+  const previous = new Date(2026, 11, 23, 9).getTime();
+  plan.startFocus({ title: "取样" }, previous);
+  plan.finishFocus({ stopNote: "海图已校对" }, previous + 20 * 60_000);
+  for (let n = 0; n < 10; n++) {
+    plan.startFocus({ title: "本周" + n }, dusk + n * 120_000);
+    plan.finishFocus({}, dusk + n * 120_000 + 60_000);
+  }
+  const snap = plan.buildSnapshot(dusk, [], { status: "ok", throughDate: "2027-01-07", eventCount: 0,
+    footprintCalendarName: "日历", footprintCalendarEnabled: false, checkedAt: dusk });
+  assert.equal(snap.nextWeekCapacity, undefined);
+  assert.equal(snap.nextWeekKnownDays?.length, 4);
+  assert.equal(snap.previousWeekFocus?.minutes, 20);
+  assert.equal(snap.previousWeekFocus?.latest.stopNote, "海图已校对");
+});

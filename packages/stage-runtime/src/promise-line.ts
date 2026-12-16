@@ -1,22 +1,40 @@
-import { commitments } from "./attention-facts.ts";
+import { commitments, datedDestination, recordedDate, shortDate } from "./attention-facts.ts";
 import { escapeText as esc, sculpt } from "./keyword-sculpt.ts";
-import { destinationLabel } from "./time-model.ts";
-import type { StageSnapshot } from "./types.ts";
+import { dateKeyFromMs } from "./time-model.ts";
+import type { StageInboxViewItem, StageSnapshot } from "./types.ts";
 
-/** The captured sentence is the reference. Do not manufacture a source UUID or due date. */
-export function promiseLine(snap: StageSnapshot): string {
-  const promises = commitments(snap);
+function source(item: StageInboxViewItem, today: string) {
+  const recorded = recordedDate(item);
+  return [recorded ? shortDate(recorded, today) + "记" : "", item.sourceLabel, item.pendingJournalFlush ? "还未写入日记" : ""]
+    .filter(Boolean).map(esc).join(" · ");
+}
+
+/** One text node for the sentence. Expanding the slip unwraps *that same sentence*
+ * and shows its origin without switching the user to an entire inbox category. */
+export function captureLine(item: StageInboxViewItem, label: string, today: string) {
+  return `<details class="tcs-capture" data-capture-id="${esc(item.id)}">
+    <summary class="tcs-slip"><span class="tcs-slip-label is-easy">${esc(label)}</span>
+      <span class="tcs-thread-text">${sculpt(item.text.replace(/^随口记\s*[：:]\s*/u, ""))}</span>
+      <span class="tcs-peek">看这一条</span></summary>
+      <div class="tcs-source-line">${source(item, today)}</div></details>`;
+}
+
+export function promiseLine(snap: StageSnapshot, promises = commitments(snap)): string {
   const first = promises[0];
   if (!first) return "";
-  const { item, date } = first;
-  const text = item.text.replace(/\s+/gu, " ").trim();
-  const preview = text.length > 40 ? text.slice(0, 39) + "…" : text;
-  return `<div class="tcs-promise" data-pinned-commitment="${esc(item.id)}">
-    <details>
-      <summary><span class="tcs-stamp">${date ? destinationLabel(date) : "日期待确认"}</span>
-        <span class="tcs-thread-text">${esc(preview)}</span><span class="tcs-see">看原话</span></summary>
-      <div class="tcs-origin"><span>${esc(item.sourceLabel)}</span><p>${sculpt(item.text)}</p></div>
-    </details>
-    ${promises.length > 1 ? `<button type="button" class="tcs-plain" data-open-commit-pocket>其余承诺 ${promises.length - 1}</button>` : ""}
+  const today = snap.time?.today ?? dateKeyFromMs(snap.generatedAt);
+  const entry = ({ item, date }: typeof first) => {
+    const stamp = date ? datedDestination(date, today) + (date < today ? " · 待核对" : "") : "日期待确认";
+    return `<details class="tcs-capture" data-promise-id="${esc(item.id)}">
+      <summary><span class="tcs-stamp">${stamp}</span>
+        <span class="tcs-thread-text">${sculpt(item.text)}</span>
+        <span class="tcs-peek">${item.text.length > 40 ? "展开" : "来源"}</span></summary>
+      <div class="tcs-source-line">${source(item, today)}</div>
+    </details>`;
+  };
+  return `<div class="tcs-promise" data-pinned-commitment="${esc(first.item.id)}">
+    ${entry(first)}
+    ${promises.length > 1 ? `<details class="tcs-others" data-more-promises>
+      <summary>其余承诺 ${promises.length - 1}</summary>${promises.slice(1).map(entry).join("")}</details>` : ""}
   </div>`;
 }
