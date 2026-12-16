@@ -1257,6 +1257,12 @@ export class TimeEngine {
     const nextWeekCapacity = through >= offsetDate(followingMonday, 4) ? next : undefined;
     const partial = !nextWeekCapacity && next?.dailyOverview.filter(day => day.date <= through);
 
+    const busiest = next?.dailyOverview.slice(0, 5)
+      .filter(day => day.date <= through && day.eventCount > 0)
+      .sort((a, b) => b.busyMinutes - a.busyMinutes)[0];
+    const meeting = busiest && hardEvents.filter(e => e.date === busiest.date && !e.isShield)
+      .sort((a, b) => b.durationMinutes - a.durationMinutes || a.startTime.localeCompare(b.startTime))[0];
+
     // recents is deliberately capped at ten. Derive last week's facts from all
     // records still held, not the ten newest sessions of an unrelated week.
     const lastMonday = offsetDate(wk, -7);
@@ -1329,6 +1335,9 @@ export class TimeEngine {
       nextWeekMoves,
       ...(nextWeekCapacity ? { nextWeekCapacity } : {}),
       ...(partial ? { nextWeekKnownDays: partial } : {}),
+      ...(meeting ? { nextWeekConstraint: {
+        date: meeting.date, title: meeting.title, startTime: meeting.startTime, endTime: meeting.endTime,
+      } } : {}),
       ...(latest ? { previousWeekFocus: {
         sessionCount: prior.length, minutes: prior.reduce((sum, row) => sum + row.durationMinutes, 0),
         latest: structuredClone(latest),

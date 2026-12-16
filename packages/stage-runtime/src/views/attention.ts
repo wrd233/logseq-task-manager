@@ -1,14 +1,14 @@
-import { buildMorningChoices, type Choice } from "../attention-facts.ts";
+import { buildMorningChoices, datedDestination, type Choice } from "../attention-facts.ts";
 import type { PaperCadence } from "../cadence-dock.ts";
 import type { createFieldDrafts, DraftRevision } from "../field-drafts.ts";
 import type { StageViewPort } from "../renderer.ts";
-import { destinationLabel, offsetDate } from "../time-model.ts";
+import { offsetDate } from "../time-model.ts";
 import type { TimeUserAction } from "../time-types.ts";
 import type { StageFocusRole, StageSnapshot, StageUserAction } from "../types.ts";
 import { morningView } from "./morning-view.ts";
 import { quarterArea, quarterView, type QuarterEdits } from "./quarter-view.ts";
-import { shutdownView } from "./shutdown-view.ts";
-import { weekendCandidates, weekendView } from "./weekend-view.ts";
+import { displacedTo, morningPreview, morningRows, shutdownView } from "./shutdown-view.ts";
+import { canTakeBack, weekendCandidates, weekendView } from "./weekend-view.ts";
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
@@ -32,15 +32,28 @@ function links(choice: Choice) {
  * viewport. Only an explicit action can touch the host or schedule a plan. */
 export function createAttentionPapers(host: PaperHost) {
   const { port, drafts } = host;
-  let pick: string | undefined;
+  let pick: { id: string; day: string | undefined } | undefined;
   let areaId: string | undefined;
-  const edits = new Map<string, QuarterEdits>();
+  const quarterKey = (id: string) => "quarter:" + id + ":role";
+  const quarterEdits = (id: string): QuarterEdits | undefined => {
+    const saved = drafts.get(quarterKey(id));
+    if (!saved) return;
+    const [focusRole, domain] = saved.split(":");
+    if ((focusRole === "main" || focusRole === "side" || focusRole === "maintenance" || focusRole === "parked") &&
+        (domain === "life" || domain === "work")) return { focusRole, domain };
+  };
+  const redrawAt = (origin: HTMLElement, selector: string) => {
+    const stage = origin.closest("[data-tcs-stage]");
+    const restore = origin.ownerDocument.activeElement === origin;
+    host.redraw();
+    if (restore && !drafts.composing) stage?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+  };
   const adding = new Set<string>();
   let savingQuarter = false;
   let opening = false;
   const selected = (snap: StageSnapshot) => {
     const choices = buildMorningChoices(snap);
-    const choice = choices.find((c) => c.id === pick) ?? choices[0];
+    const choice = choices.find(c => pick && pick.day === snap.time?.today && c.id === pick.id) ?? choices[0];
     return { choices, choice };
   };
   const open = async (snap: StageSnapshot, journal: boolean) => {
@@ -68,7 +81,7 @@ export function createAttentionPapers(host: PaperHost) {
       const weekKey = offsetDate(snap.time.weekKey, 7);
       await host.action({ type: "time", action: {
         type: "add-week-move", title: candidate.title, weekKey, ...links(candidate),
-      } }, `已放入 ${destinationLabel(weekKey)} 这一周`);
+      } }, `已放入 ${datedDestination(weekKey, snap.time.today)} 这一周`);
     } finally {
       adding.delete(id);
     }
@@ -76,7 +89,8 @@ export function createAttentionPapers(host: PaperHost) {
   const saveQuarter = async (snap: StageSnapshot, form: HTMLFormElement) => {
     const area = quarterArea(snap, areaId);
     if (!area || area.id !== form.dataset.quarterForm || savingQuarter) return;
-    const patch = edits.get(area.id) ?? { domain: area.domain, focusRole: area.focusRole };
+    const roleState = drafts.get(quarterKey(area.id));
+    const patch = quarterEdits(area.id) ?? { domain: area.domain, focusRole: area.focusRole };
     const field = (name: string) => form.querySelector<Field>(`[name="${name}"]`)!;
     const fields = ["quarterGoal", "antiGoal", "weeklyMinimum"].map(field);
     const revisions = fields.map(drafts.remember);
@@ -90,7 +104,7 @@ export function createAttentionPapers(host: PaperHost) {
       }, `已记下「${area.name}」这一季的安排`);
       if (saved) {
         for (const revision of revisions) drafts.finish(revision, true);
-        if (edits.get(area.id) === patch) edits.delete(area.id);
+        if (drafts.get(quarterKey(area.id)) === roleState) drafts.forget(quarterKey(area.id));
         host.redraw();
       }
     } finally {
@@ -114,7 +128,8 @@ export function createAttentionPapers(host: PaperHost) {
           case "weekend": return weekendView(snap);
           case "quarter": {
             const area = quarterArea(snap, areaId);
-            return quarterView(snap, areaId, area && edits.get(area.id));
+            const changed = area && ["goal", "no", "minimum"].some(k => drafts.get("quarter:" + area.id + ":" + k) !== undefined);
+            return quarterView(snap, areaId, area && quarterEdits(area.id), changed);
           }
         }
       };
@@ -123,7 +138,7 @@ export function createAttentionPapers(host: PaperHost) {
     change(target: HTMLElement) {
       if (!target.matches("[data-quarter-select]")) return;
       areaId = (target as HTMLSelectElement).value;
-      host.redraw();
+      redrawAt(target, "[data-quarter-select]");
     },
     submit(form: HTMLFormElement, snap: StageSnapshot): boolean {
       if (form.hasAttribute("data-quarter-form")) {
@@ -134,19 +149,38 @@ export function createAttentionPapers(host: PaperHost) {
       const field = form.querySelector<Field>('[name="title"]')!;
       const title = field.value.trim();
       if (!title) {
-        host.explain("先写下一句，或者就停在这里。");
+        host.explain("还没填写内容。");
         field.focus();
         return true;
       }
-      const draft = drafts.remember(field);
       const date = form.dataset.shutdownForm;
       const weekKey = form.dataset.weekendForm;
+      const time = snap.time;
+      if (!time) return true;
       if (date) {
-        void host.action({ type: "time", action: { type: "place-day-item", date, title, slotId: "morning" } },
-          `已留到 ${destinationLabel(date, "morning")}`, draft);
+        const placed = morningRows(time);
+        const expectedMorning = morningPreview(placed);
+        const first = placed[0];
+        if (date !== time.tomorrowDate || form.dataset.morningPreview !== JSON.stringify(expectedMorning) ||
+            (first && !displacedTo(time, first))) {
+          host.explain("原定安排有变化，请核对后再排。");
+          return true;
+        }
+        if (placed.some(item => item.title === title)) {
+          host.explain("明早已有同名安排，未重复添加。");
+          return true;
+        }
+        const when = datedDestination(date, time.today, "morning");
+        void host.action({ type: "time", action: { type: "place-day-item", date, title, slotId: "morning",
+          expectedMorning, ...(first ? { overflowMode: "replace", replaceItemId: first.id } : {}) } },
+          `${when}，先做「${title}」`, drafts.remember(field));
       } else if (weekKey) {
+        if (time.nextWeekMoves?.some(m => m.state !== "dropped" && m.title === title)) {
+          host.explain("下周已有同名安排，未重复添加。");
+          return true;
+        }
         void host.action({ type: "time", action: { type: "add-week-move", title, weekKey } },
-          `已放入 ${destinationLabel(weekKey)} 这一周`, draft);
+          `已放入 ${datedDestination(weekKey, time.today)} 这一周`, drafts.remember(field));
       }
       return true;
     },
@@ -157,8 +191,9 @@ export function createAttentionPapers(host: PaperHost) {
         void open(snap, button.hasAttribute("data-journal"));
       } else if (button.matches("[data-choice-next]")) {
         const { choices, choice } = selected(snap);
-        if (choice) pick = choices[(choices.indexOf(choice) + 1) % choices.length]?.id;
-        host.redraw();
+        const next = choice && choices[(choices.indexOf(choice) + 1) % choices.length];
+        if (next) pick = { id: next.id, day: snap.time?.today };
+        redrawAt(button, "[data-choice-next]");
       } else if (button.matches("[data-start-attention]")) {
         const { choice } = selected(snap);
         if (choice) void host.start({ type: "start-focus", title: choice.title, ...links(choice),
@@ -167,17 +202,45 @@ export function createAttentionPapers(host: PaperHost) {
           ...(choice.role ? { focusRole: choice.role } : {}),
           ...(choice.target?.lastBlockUuid ? { lastBlockUuid: choice.target.lastBlockUuid } : {}),
         });
+      } else if (button.dataset.shutdownWeek) {
+        const field = button.closest("form")?.querySelector<Field>('[name="title"]');
+        const title = field?.value.trim();
+        const weekKey = button.dataset.shutdownWeek;
+        if (!title || !field || drafts.composing) return true;
+        if (weekKey !== snap.time?.weekKey) {
+          host.explain("已到新的一周，请核对日期。");
+          return true;
+        }
+        if (snap.time.weekMoves.some(m => m.state !== "dropped" && m.title === title)) {
+          host.explain("本周已有同名安排，未重复添加。");
+          return true;
+        }
+        void host.action({ type: "time", action: { type: "add-week-move", title, weekKey } },
+          `「${title}」留在本周，明早不变`, drafts.remember(field));
+      } else if (button.dataset.weekRemoveNext) {
+        const time = snap.time;
+        const move = time?.nextWeekMoves?.find(m => m.id === button.dataset.weekRemoveNext);
+        if (time && move && canTakeBack(time, move)) {
+          void host.action({ type: "time", action: { type: "remove-week-move", moveId: move.id,
+            expectedUnscheduled: { weekKey: move.weekKey, updatedAt: move.updatedAt, title: move.title } } },
+            `「${move.title}」已移出下周`);
+        }
       } else if (button.dataset.weekPick) {
         void addNext(snap, button.dataset.weekPick);
+      } else if (button.matches("[data-quarter-discard]")) {
+        const id = button.closest<HTMLElement>("[data-quarter-form]")?.dataset.quarterForm;
+        if (id && !savingQuarter) {
+          for (const part of ["goal", "no", "minimum", "role"]) drafts.forget("quarter:" + id + ":" + part);
+          redrawAt(button, "[data-quarter-draft] > summary");
+        }
       } else if (button.matches("[data-quarter-domain],[data-quarter-role]")) {
         const area = quarterArea(snap, areaId);
         if (!area) return true;
-        const prior = edits.get(area.id) ?? area;
+        const prior = quarterEdits(area.id) ?? area;
         const focusRole = button.dataset.quarterRole as StageFocusRole | undefined;
-        edits.set(area.id, { focusRole: focusRole ?? prior.focusRole,
-          domain: focusRole ? prior.domain : prior.domain === "life" ? "work" : "life",
-        });
-        host.redraw();
+        const domain = focusRole ? prior.domain : prior.domain === "life" ? "work" : "life";
+        drafts.set(quarterKey(area.id), (focusRole ?? prior.focusRole) + ":" + domain);
+        redrawAt(button, focusRole ? `[data-quarter-role="${focusRole}"]` : "[data-quarter-domain]");
       } else return false;
       return true;
     },

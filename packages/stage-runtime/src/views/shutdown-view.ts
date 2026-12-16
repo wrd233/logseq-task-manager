@@ -1,6 +1,8 @@
+import { commitments, datedDestination, recordedDate } from "../attention-facts.ts";
 import { escapeText as esc, sculpt } from "../keyword-sculpt.ts";
-import { promiseLine } from "../promise-line.ts";
-import { dateKeyFromMs, destinationLabel } from "../time-model.ts";
+import { captureLine, promiseLine } from "../promise-line.ts";
+import { offsetDate } from "../time-model.ts";
+import type { DaySlotItem, MorningPreview, TimeSnapshot } from "../time-types.ts";
 import type { StageSnapshot } from "../types.ts";
 import { calendarThread } from "./morning-view.ts";
 
@@ -9,31 +11,63 @@ export function syncShutdownForm(root: HTMLElement, composing: boolean) {
   const form = root.querySelector<HTMLFormElement>("[data-shutdown-form]");
   if (!form) return;
   const text = form.querySelector<HTMLTextAreaElement>("textarea")?.value.trim();
-  const button = form.querySelector<HTMLButtonElement>("button[type=submit]");
-  if (button) button.disabled = composing || !text;
+  const change = form.querySelector<HTMLDetailsElement>("[data-change-first]");
+  if (text && !composing && change) change.open = true;
+  for (const button of Array.from(form.querySelectorAll<HTMLButtonElement>("button[type=submit],[data-shutdown-week]"))) {
+    button.disabled = composing || !text;
+  }
+  const close = form.querySelector<HTMLButtonElement>("[data-close-paper]");
+  if (close && !composing) close.textContent = text ? "暂不排，先合上" : change ? "仍照原定" : "收工";
+}
+
+export function morningRows(time: TimeSnapshot) {
+  return time.tomorrowSlots.find(s => s.spec.id === "morning")?.items.filter(i => i.state === "open") ?? [];
+}
+
+export function morningPreview(rows: DaySlotItem[]): MorningPreview {
+  return rows.map(i => ({ id: i.id, title: i.title, updatedAt: i.updatedAt, weekMoveId: i.weekMoveId ?? null }));
+}
+
+/** Announce exactly the side effect of the existing replacement command. */
+export function displacedTo(time: TimeSnapshot, first: DaySlotItem) {
+  if (first.calendarShield) return;
+  if (!first.weekMoveId) return "顺延到 " + datedDestination(offsetDate(first.date, 1), time.today, first.slotId);
+  const linked = [...time.weekMoves, ...(time.nextWeekMoves ?? [])].find(m => m.id === first.weekMoveId && m.state === "open");
+  if (linked) return linked.weekKey === time.weekKey ? "仍留在本周，不占这天" : "仍留在下周，不占这天";
 }
 
 export function shutdownView(snap: StageSnapshot) {
   const time = snap.time;
-  if (!time) return '<p>尚未读取明早的安排。</p>';
-  const target = destinationLabel(time.tomorrowDate, "morning");
-  const slot = time.tomorrowSlots.find((s) => s.spec.id === "morning");
-  const placed = slot?.items.filter((item) => item.state === "open") ?? [];
+  if (!time) return "<p>尚未读取明早的安排。</p>";
+  const target = datedDestination(time.tomorrowDate, time.today, "morning");
+  const placed = morningRows(time);
   const first = placed[0];
-  const voice = snap.inbox.find((item) =>
-    item.sourceType === "ios-shortcut" && !item.cooled && dateKeyFromMs(item.createdAt) === time.today);
-  return `<div class="tcs-intro"><h1>到这里就好</h1></div>
-    <div class="tcs-thread">${promiseLine(snap)}</div>
-    <form data-shutdown-form="${esc(time.tomorrowDate)}" class="tcs-sheet">
-      <label class="tcs-eyebrow" for="tcs-first-step"><span class="tcs-ink">明早</span>${first ? "已安排" : "第一步"}</label>
-      ${first ? `<p class="tcs-held">${sculpt(first.title)}
-        ${placed.length > 1 ? ` <span>另有 ${placed.length - 1} 件</span>` : ""}</p>` : ""}
-      <textarea class="tcs-ruled" id="tcs-first-step" rows="2" name="title" data-plan-draft="shutdown:${esc(time.tomorrowDate)}"
-        maxlength="200" placeholder="${first ? "另留一步，原来的安排不变" : "打开电脑，先从哪一句接下去？"}"></textarea>
-      <div class="tcs-next"><button type="submit" class="tcs-btn tcs-btn-primary" disabled>${first ? "一起留到" : "留到"} ${target}</button>
-        <button type="button" class="tcs-plain" data-close-paper>到此</button></div>
+  const promises = commitments(snap);
+  const voices = snap.inbox.filter(item =>
+    item.sourceType === "ios-shortcut" && !item.cooled && recordedDate(item) === time.today &&
+    !promises.some(p => p.item.id === item.id));
+  const next = first && displacedTo(time, first);
+  const prompt = first && !next ? "另写一件，留在本周" : first ? "改成先做什么？" : "明早先做什么？";
+  const week = time.tomorrowDate === offsetDate(time.weekKey, 7) ? "留在本周（今天结束）" : "留在本周，不定哪天";
+  const form = `${first ? `<p class="tcs-effect" id="tcs-displacement">${next ? `若替换，「${esc(first.title)}」${next}。`
+        : first.calendarShield ? "原定已写入日历，这里不替换。" : "未能核对原来的周安排，这里不替换。"}</p>` : ""}
+      <textarea class="tcs-ruled" id="tcs-first-step" rows="${first ? 1 : 2}" name="title"
+        data-plan-draft="shutdown:${esc(time.tomorrowDate)}" aria-label="${prompt}"${first ? ' aria-describedby="tcs-displacement"' : ""}
+        maxlength="200" placeholder="${prompt}"></textarea>
+      <div class="tcs-next">${!first || next ? `<button type="submit" class="tcs-btn tcs-btn-primary" disabled>
+        ${first ? "改先做这件" : "定为明早第一件"}</button>` : ""}
+        <button type="button" class="tcs-link" data-shutdown-week="${esc(time.weekKey)}" disabled>${week}</button></div>`;
+  return `<div class="tcs-intro"><h1>${target}</h1></div>
+    <div class="tcs-thread">${calendarThread(snap, "tomorrow")}${promiseLine(snap, promises)}</div>
+    <form data-shutdown-form="${esc(time.tomorrowDate)}" data-morning-preview="${esc(JSON.stringify(morningPreview(placed)))}" class="tcs-sheet">
+      ${first ? `<p class="tcs-eyebrow"><span class="tcs-ink">明早先做</span>${placed.length > 1 ? `已排 ${placed.length} 件` : ""}</p>
+        <h2 data-first-step>${sculpt(first.title)}</h2>
+        ${placed.length > 1 ? `<details class="tcs-fold" data-morning-rest><summary>另有 ${placed.length - 1} 件</summary>
+          <ul>${placed.slice(1).map(item => `<li>${sculpt(item.title)}</li>`).join("")}</ul></details>` : ""}
+        <details class="tcs-fold" data-change-first><summary>${next ? "调整第一件" : "另写一件留在本周"}</summary>${form}</details>` : form}
+      <button type="button" class="tcs-plain" data-close-paper>${first ? "仍照原定" : "收工"}</button>
     </form>
-    <div class="tcs-footnotes">${calendarThread(snap, "tomorrow")}
-      ${voice ? `<div class="tcs-slip"><span class="tcs-slip-label is-easy">随口记</span><span class="tcs-thread-text">${esc(voice.text.replace(/^随口记\s*[：:]\s*/u, ""))}</span><button type="button" class="tcs-plain" data-open-sweep="${voice.pocket}">看看</button></div>` : ""}
-    </div>`;
+    ${voices.length ? `<div class="tcs-footnotes">${voices.length === 1 ? captureLine(voices[0]!, "随口记", time.today)
+      : `<details class="tcs-fold"><summary>今天的 ${voices.length} 条随口记</summary>
+        ${voices.map(v => `<p data-capture-id="${esc(v.id)}">${sculpt(v.text)}</p>`).join("")}</details>`}</div>` : ""}`;
 }

@@ -33,19 +33,27 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
   const today = time?.today ?? dateKeyFromMs(snap.generatedAt);
   const choices: Choice[] = [];
   const seen = new Set<string>();
+  const scheduledWeeks = new Set<string>();
   const catalog = new Map(snap.areas.flatMap(area => area.projects.map(project => [project.workKey, project] as const)));
   const add = (hint: WorkHint, id: string, provenance: string, note: string | undefined,
     areaId?: string | null, links: Pick<Choice, "dayItemId" | "weekMoveId"> = {}, updatedAt?: number) => {
     const key = hint.projectWorkKey ?? (hint.workRef ? workKey(hint.workRef) : undefined);
+    const specific = Boolean(links.dayItemId || links.weekMoveId);
+    if (!specific && key && seen.has(key)) return;
+    if (!links.dayItemId && links.weekMoveId && scheduledWeeks.has(links.weekMoveId)) return;
     const previous = key ? time?.recentFocusRecords.find(rec =>
+      (!specific || (links.dayItemId && rec.dayItemId === links.dayItemId) ||
+        (links.weekMoveId && rec.weekMoveId === links.weekMoveId) || rec.title === hint.title ||
+        catalog.get(key)?.title === hint.title) &&
       (!rec.projectWorkKey || rec.projectWorkKey === key) && (!rec.workRef || workKey(rec.workRef) === key) &&
       (rec.projectWorkKey || rec.workRef) && (rec.stopNote || rec.lastBlockUuid)) : undefined;
     const anchor = hint.lastBlockUuid ?? previous?.lastBlockUuid;
     const target = resolveWork(snap, { ...hint, ...(anchor ? { lastBlockUuid: anchor } : {}) });
     if (!target && !links.dayItemId && !links.weekMoveId && time?.activeFocus?.id !== id) return;
-    const dedupe = target?.workKey ?? id;
-    if (seen.has(dedupe)) return;
-    seen.add(dedupe);
+    // Two dated actions can belong to the same project. Their IDs, not their
+    // project, distinguish them. Don't offer the linked week row a second time.
+    if (target?.workKey) seen.add(target.workKey);
+    if (links.weekMoveId) scheduledWeeks.add(links.weekMoveId);
     const area = areaId ? snap.areas.find(a => a.id === areaId) : undefined;
     const project = target?.workKey ? catalog.get(target.workKey) : undefined;
     const stop = stopText(note) || (target ? stopText(previous?.stopNote) : "");
@@ -60,10 +68,14 @@ export function buildMorningChoices(snap: StageSnapshot): Choice[] {
       ...(target ? { target } : {}), ...(area ? { areaId: area.id, role: area.focusRole } : {}), ...links });
   };
   const active = time?.activeFocus;
-  if (active) add(active, active.id, active.status === "paused" ? "上次暂停" : "正在计时", active.stopNote, active.areaId);
+  if (active) add(active, active.id, active.status === "paused" ? "上次暂停" : "正在计时", active.stopNote, active.areaId,
+    { ...(active.dayItemId ? { dayItemId: active.dayItemId } : {}), ...(active.weekMoveId ? { weekMoveId: active.weekMoveId } : {}) });
   for (const slot of time?.todaySlots ?? []) {
     for (const item of slot.items) {
-      if (item.state === "open") add(item, item.id, "今天" + slotShortLabel(slot.spec.id), item.lastStopNote, item.areaId, { dayItemId: item.id });
+      if (item.state === "open" && item.id !== active?.dayItemId) {
+        add(item, item.id, "今天" + slotShortLabel(slot.spec.id), item.lastStopNote, item.areaId,
+          { dayItemId: item.id, ...(item.weekMoveId ? { weekMoveId: item.weekMoveId } : {}) });
+      }
     }
   }
   for (const move of time?.weekMoves ?? []) {
@@ -115,6 +127,8 @@ export function recordedDate(item: StageInboxViewItem): string | undefined {
 export function statedDate(item: StageInboxViewItem): string | undefined {
   const base = recordedDate(item);
   const text = item.text;
+  // An incomplete alternative ("3 日或 4 日") is not a single, certain date.
+  if (/(?:年|月|日|号)\s*(?:或(?:者)?|还是|、|至|到|[~—～])\s*(?:\d|[今明去后]\s*年)/u.test(text)) return;
   const seen = new Set<string>();
   for (const match of text.matchAll(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/gu)) {
     if (!validDate(match[0])) return;

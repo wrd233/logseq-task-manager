@@ -2,13 +2,16 @@ import type { DraftRevision } from "../field-drafts.ts";
 import { DEFAULT_SWEEP_WINDOW_TIME } from "../inbox-classifier.ts";
 import { escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
 import { promiseLine } from "../promise-line.ts";
-import { resolveWork } from "../work-target.ts";
+import { resolveWork, workDestination, workDestinationLabel } from "../work-target.ts";
 import { calendarIssue, compactHours, compactMinutes, dateLabel, destinationLabel, offsetDate, slotDisplayLabel, slotShortLabel } from "../time-model.ts";
 import type { TimeSlotId } from "../time-types.ts";
 import type { StageSnapshot } from "../types.ts";
-import { renderCapDots } from "./plan-marks.ts";
+import { renderCapDots, scheduledAt } from "./plan-marks.ts";
+import { displacedTo } from "./shutdown-view.ts";
+import { datedDestination, shortDate } from "../attention-facts.ts";
 
 export interface PendingFriction {
+  replaceItemId?: string;
   slotId: TimeSlotId;
   date?: string;
   title: string;
@@ -61,7 +64,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
         ${
           finishingFocusInline
             ? `<form class="tcs-line-form" data-focus-finish-form style="margin-top:0;">
-                <input data-plan-draft="focus:${esc(activeFocus.id)}" class="tcs-line-input" type="text" name="stopNote" placeholder="留一句停点便条，回车结束..." maxlength="240" style="min-width:200px;" />
+                <input data-plan-draft="focus:${esc(activeFocus.id)}" class="tcs-line-input" type="text" name="stopNote" placeholder="下次从哪里继续？" maxlength="240" style="min-width:200px;" />
                 <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-primary">确认结束</button>
                 <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-focus-finish-cancel>取消</button>
               </form>`
@@ -84,13 +87,13 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
           <div style="min-width:0;">
             <span style="font-size:13.5px;color:var(--tcs-fg);">${esc(c.title)}</span>
             <span style="font-size:11.5px;color:${c.carryoverCount >= 3 ? "var(--tcs-warning)" : "var(--tcs-faint)"};margin-left:8px;">
-              ${c.carryoverCount >= 3 ? `连续 ${c.carryoverCount} 次遗留` : esc(c.date)}
+              ${shortDate(c.date, time.today)}${slotShortLabel(c.slotId)}
             </span>
           </div>
-          <div style="display:flex;gap:2px;flex-shrink:0;">
+          <div class="tcs-hover-acts">
             <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-carryover="${esc(c.id)}|to-today">放入 ${destinationLabel(time.today, c.slotId)}</button>
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|to-week">退回本周</button>
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|drop">撤掉</button>
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|to-week">放回本周</button>
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-carryover="${esc(c.id)}|drop">移出安排</button>
           </div>
         </div>`,
         )
@@ -98,14 +101,18 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
     </details>`
       : "";
 
+  const displaced = pendingFriction && activeSlots.find(s => s.spec.id === pendingFriction.slotId)?.items
+    .find(i => i.state === "open" && i.id === pendingFriction.replaceItemId && i.date === (pendingFriction.date ?? activeDate));
+  const effect = displaced && displacedTo(time, displaced);
   const frictionHtml = pendingFriction
     ? `
     <div class="tcs-paper-friction">
-      <span>${esc(pendingFriction.message)}</span>
+      <span>${datedDestination(pendingFriction.date ?? activeDate, time.today, pendingFriction.slotId)} · 「${esc(pendingFriction.title)}」
+        ${effect && displaced ? `若替换，「${esc(displaced.title)}」${effect}。` : "原有安排不替换。"}</span>
       <div style="display:flex;gap:4px;flex-wrap:wrap;">
-        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-friction-resolve="replace">替换当前</button>
+        ${effect ? '<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-friction-resolve="replace">换成这件</button>' : ""}
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延到 ${destinationLabel(offsetDate(pendingFriction.date ?? activeDate, 1), pendingFriction.slotId)}</button>
-        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="stack">仍然叠加</button>
+        <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="stack">都保留</button>
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="cancel">取消</button>
       </div>
     </div>`
@@ -120,20 +127,21 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
         <div class="tcs-paper-ghost">
           <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
             <strong style="font-size:13.5px;">${esc(g.title)}</strong>
-            <span style="font-size:11.5px;color:var(--tcs-primary);">${esc(g.agent)} 虚态排期${g.slotId ? ` · ${esc(slotDisplayLabel(g.slotId))}` : ""}</span>
+            <span style="font-size:11.5px;color:var(--tcs-primary);">${esc(g.agent)} 的建议${g.slotId ? ` · ${esc(slotDisplayLabel(g.slotId))}` : ""}</span>
           </div>
           <div style="font-size:12px;color:var(--tcs-muted);margin-top:3px;">${esc(g.reason)}</div>
           ${g.frictionWarning ? `<div style="font-size:12px;color:var(--tcs-warning);margin-top:3px;">${esc(g.frictionWarning)}</div>` : ""}
           <div style="display:flex;justify-content:flex-end;gap:4px;margin-top:8px;">
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-time-dismiss="${esc(g.id)}">散去</button>
-            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-time-accept="${esc(g.id)}">确认落盘</button>
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-time-dismiss="${esc(g.id)}">略过</button>
+            <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-time-accept="${esc(g.id)}">接受安排</button>
           </div>
         </div>`,
           )
           .join("")
       : "";
 
-  const issue = calendarIssue(time.calendarDiagnostics);
+  const issue = calendarIssue(time.calendarDiagnostics) ??
+    (time.calendarDiagnostics?.throughDate && activeDate > time.calendarDiagnostics.throughDate ? "这天的日程尚未读取" : null);
   const calNotice = issue
     ? `<div class="tcs-cal-issue">${esc(issue)}${time.calendarDiagnostics?.guidance ? ` · ${esc(time.calendarDiagnostics.guidance)}` : ""}</div>`
     : "";
@@ -148,13 +156,13 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
       return `
         <div class="tcs-paper-slot" data-drop-slot="${slot.spec.id}">
           <div class="tcs-slot-head">
-            <span class="tcs-slot-name">${esc(slot.spec.name)}</span>
+            <span class="tcs-slot-name">${slotShortLabel(slot.spec.id)}</span>
             <span class="tcs-slot-right">
               <span class="tcs-slot-space">${esc(spaceText)}</span>
               ${renderCapDots(openCount, slot.spec.softCap, isMorning)}
             </span>
           </div>
-          ${slot.frictionMessage ? `<div style="font-size:12px;color:var(--tcs-warning);margin-bottom:6px;">${esc(slot.frictionMessage)}</div>` : ""}
+          ${slot.frictionMessage ? `<div style="font-size:12px;color:var(--tcs-warning);margin-bottom:6px;">已排 ${openCount} 件，通常留 ${slot.spec.softCap} 件</div>` : ""}
           ${slot.hardEvents
             .map(
               (ev) => `
@@ -166,7 +174,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
             .join("")}
           ${
             slot.items.length === 0 && slot.hardEvents.length === 0
-              ? `<div class="tcs-paper-empty">${slot.spec.id === "evening" ? "允许留白" : "—"}</div>`
+              ? `<div class="tcs-paper-empty">—</div>`
               : ""
           }
           ${slot.items
@@ -174,10 +182,12 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
               const areaName = item.areaId ? areaNameById.get(item.areaId) : undefined;
               const isMainRow = isMorning && idx === 0 && item.state === "open";
               const flashCls = recentlyPlacedIds.has(item.id) ? "tcs-beacon-flash" : "";
-              const metaParts: string[] = [];
+              const source = resolveWork(snap, item);
+              const address = workDestination(source);
+              const metaParts = [address === "missing" ? "没留位置" : address === "block" ? "原段" : "项目页"];
               if (item.actualMinutes > 0) metaParts.push(`已投入 ${compactMinutes(item.actualMinutes)}`);
               if (item.calendarShield) {
-                metaParts.push(`日历护盾 ${item.calendarShield.startTime}–${item.calendarShield.endTime}`);
+                metaParts.push(`已留时间 ${item.calendarShield.startTime}–${item.calendarShield.endTime}`);
               }
               return `
                 <div class="tcs-paper-row ${isMainRow ? "is-main" : ""} ${item.state === "done" ? "is-done" : ""} ${flashCls}">
@@ -193,14 +203,14 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
                   <span class="tcs-hover-acts">
                     ${
                       !isTomorrow && item.state === "open"
-                        ? `${resolveWork(snap, item) && canOpenOriginal
-                            ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-resume="${esc(item.id)}">${item.lastBlockUuid ? "继续原段" : "打开原文"}</button>` : ""}
-                          ${!activeFocus ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-focus="${esc(item.id)}">${resolveWork(snap, item) ? "继续并计时" : "开始计时"}</button>` : ""}`
+                        ? `${address !== "missing" && canOpenOriginal
+                            ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-day-resume="${esc(item.id)}">${workDestinationLabel(source)}</button>` : ""}
+                          ${!activeFocus ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-focus="${esc(item.id)}">${address === "block" && canOpenOriginal ? "继续并计时" : "开始计时"}</button>` : ""}`
                         : ""
                     }
                     ${
                       !issue && !isTomorrow && isMorning && item.state === "open" && !item.calendarShield
-                        ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-shield="${esc(item.id)}">日历护盾</button>`
+                        ? `<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-day-shield="${esc(item.id)}">在日历留时间</button>`
                         : ""
                     }
                     ${
@@ -215,7 +225,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
             })
             .join("")}
           <form class="tcs-line-form" data-slot-add-form="${slot.spec.id}">
-            <input data-plan-draft="slot:${esc(activeDate)}:${slot.spec.id}" class="tcs-line-input" type="text" name="title" placeholder="放入「${esc(slot.spec.name)}」，回车确认..." maxlength="200" />
+            <input data-plan-draft="slot:${esc(activeDate)}:${slot.spec.id}" class="tcs-line-input" type="text" name="title" placeholder="${slotShortLabel(slot.spec.id)}要做的事" maxlength="200" />
             <button type="submit" class="tcs-btn tcs-btn-sm tcs-btn-ghost">放入</button>
           </form>
         </div>`;
@@ -231,14 +241,14 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
     <details class="tcs-paper-sweep ${sweepReady ? "is-ready" : ""}" >
       <summary>
         <span style="font-size:12.5px;font-weight:600;color:${sweepReady ? "var(--tcs-warning)" : "var(--tcs-muted)"};">
-          下午清扫时刻（${esc(sweepWindowTime)}） · 小尾巴 ${sweepItems.length}
+          小尾巴 ${sweepItems.length}
         </span>
-        <span style="font-size:11.5px;color:var(--tcs-faint);">${sweepReady ? "清扫窗口已到" : "展开查看"}</span>
+        <span style="font-size:11.5px;color:var(--tcs-faint);">${esc(sweepWindowTime)}</span>
       </summary>
       <div class="tcs-paper-sweep-body">
         ${
           sweepItems.length === 0
-            ? `<div class="tcs-paper-empty">当前没有挂起的今日小尾巴。</div>`
+            ? `<div class="tcs-paper-empty">今天暂无小尾巴。</div>`
             : sweepItems
                 .map(
                   (item) => `
@@ -246,7 +256,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
                   <div style="min-width:0;flex:1;">
                     <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(item.text)}</div>
                     <div class="tcs-paper-row-meta">
-                      ${esc(item.sourceLabel)}${(item.carryoverDays ?? 0) >= 2 ? ` · 已顺延 ${item.carryoverDays} 天` : item.failSafe ? " · 兜底防漏" : ""}
+                      ${esc(item.sourceLabel)}${(item.carryoverDays ?? 0) >= 2 ? ` · 已顺延 ${item.carryoverDays} 天` : ""}
                     </div>
                   </div>
                   <span class="tcs-hover-acts">
@@ -263,36 +273,37 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
     </details>`
     : "";
 
-  const morningOpenItem = time.todaySlots.find((s) => s.spec.id === "morning")?.items.find((i) => i.state === "open");
   const openWeekMoves = time.weekMoves.filter((m) => m.state === "open");
   const tomorrowRightHtml = isTomorrow
     ? `
       <div class="tcs-paper-right">
-        <div class="tcs-r-label">本周推进块 · 可排入明日（${openWeekMoves.length}）</div>
+        <div class="tcs-r-label">本周安排 · ${openWeekMoves.length}</div>
         ${
           openWeekMoves.length === 0
             ? `<div class="tcs-paper-empty">暂时没有要排的事。</div>`
             : openWeekMoves
                 .map((m) => {
                   const areaName = m.areaId ? areaNameById.get(m.areaId) : undefined;
+                  const scheduled = scheduledAt(time.tomorrowSlots, m.id, time.today);
                   return `
                     <div class="tcs-paper-row">
                       <div style="min-width:0;">
                         <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(m.title)}</div>
                         ${areaName ? `<div class="tcs-paper-row-meta"><span class="tcs-paper-row-area">${esc(areaName)}</span></div>` : ""}
                       </div>
-                      <span class="tcs-hover-acts">
+                      ${scheduled ? `<span class="tcs-scheduled" data-scheduled-week="${esc(m.id)}">已排 ${esc(scheduled)}</span>` :
+                        `<span class="tcs-hover-acts">
                         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="morning" data-week-to-tomorrow="${esc(m.id)}|morning">上午</button>
                         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="afternoon" data-week-to-tomorrow="${esc(m.id)}|afternoon">下午</button>
                         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-place-slot="evening" data-week-to-tomorrow="${esc(m.id)}|evening">晚上</button>
-                      </span>
+                      </span>`}
                     </div>`;
                 })
                 .join("")
         }
         <div class="tcs-paper-foot-link" style="margin-top:20px;">
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" style="padding-left:0;" data-open-commit-pocket>
-            查看右侧「别忘」承诺（${commitCount}） ->
+            别忘 · ${commitCount}
           </button>
         </div>
       </div>`
@@ -302,7 +313,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
     ? `
       <div class="tcs-paper-foot-link">
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" style="padding-left:0;" data-day-mode="tomorrow">
-          去「明天」预排明天${commitCount > 0 ? `（别忘 ${commitCount}）` : ""} ->
+          安排 ${datedDestination(time.tomorrowDate, time.today)}
         </button>
         <label style="font-size:11.5px;color:var(--tcs-faint);display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
           <input type="checkbox" data-toggle-footprint ${time.footprintCalendarEnabled ? "checked" : ""} />
@@ -321,11 +332,6 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
             <button type="button" class="${isTomorrow ? "is-active" : ""}" data-day-mode="tomorrow">明天</button>
           </div>
         </div>
-        ${
-          !isTomorrow && morningOpenItem && !activeFocus && resolveWork(snap, morningOpenItem) && canOpenOriginal
-            ? `<button type="button" class="tcs-btn tcs-btn-primary" data-day-resume="${esc(morningOpenItem.id)}">${morningOpenItem.lastBlockUuid ? "继续原段" : "打开上午的原文"}</button>`
-            : ""
-        }
       </div>
       ${focusHtml}
       ${calNotice}

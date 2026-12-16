@@ -3,9 +3,9 @@ import { escapeText as esc, sculpt } from "./keyword-sculpt.ts";
 import { dateKeyFromMs } from "./time-model.ts";
 import type { StageInboxViewItem, StageSnapshot } from "./types.ts";
 
-function source(item: StageInboxViewItem, today: string) {
+function source(item: StageInboxViewItem, today: string, label?: string) {
   const recorded = recordedDate(item);
-  return [recorded ? shortDate(recorded, today) + "记" : "", item.sourceLabel, item.pendingJournalFlush ? "还未写入日记" : ""]
+  return [recorded ? shortDate(recorded, today) + "记" : "", item.sourceLabel === label ? "" : item.sourceLabel, item.pendingJournalFlush ? "还未写入日记" : ""]
     .filter(Boolean).map(esc).join(" · ");
 }
 
@@ -15,8 +15,8 @@ export function captureLine(item: StageInboxViewItem, label: string, today: stri
   return `<details class="tcs-capture" data-capture-id="${esc(item.id)}">
     <summary class="tcs-slip"><span class="tcs-slip-label is-easy">${esc(label)}</span>
       <span class="tcs-thread-text">${sculpt(item.text.replace(/^随口记\s*[：:]\s*/u, ""))}</span>
-      <span class="tcs-peek">看这一条</span></summary>
-      <div class="tcs-source-line">${source(item, today)}</div></details>`;
+      <span class="tcs-peek"><span>看这一条</span><span>收起</span></span></summary>
+      <div class="tcs-source-line">${source(item, today, label)}</div></details>`;
 }
 
 export function promiseLine(snap: StageSnapshot, promises = commitments(snap)): string {
@@ -28,7 +28,7 @@ export function promiseLine(snap: StageSnapshot, promises = commitments(snap)): 
     return `<details class="tcs-capture" data-promise-id="${esc(item.id)}">
       <summary><span class="tcs-stamp">${stamp}</span>
         <span class="tcs-thread-text">${sculpt(item.text)}</span>
-        <span class="tcs-peek">${item.text.length > 40 ? "展开" : "来源"}</span></summary>
+        <span class="tcs-peek"><span>${item.text.length > 40 ? "展开" : "来源"}</span><span>收起</span></span></summary>
       <div class="tcs-source-line">${source(item, today)}</div>
     </details>`;
   };

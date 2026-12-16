@@ -40,7 +40,7 @@ export function createFieldDrafts(root: HTMLElement, values: () => Map<string, s
     sessions.set(saved, revisions);
     const prior = revisions.get(key);
     const identity = prior && saved.get(key) === field.value ? prior : { requestId: newUuid() };
-    if (field.value) {
+    if (field.value || field.hasAttribute("data-keep-empty")) {
       saved.set(key, field.value);
       revisions.set(key, identity);
     } else {
@@ -60,6 +60,15 @@ export function createFieldDrafts(root: HTMLElement, values: () => Map<string, s
   return {
     get composing() { return composing; },
     remember,
+    // A cleared field can itself be a deliberate quarter edit. Keep it distinct
+    // from a missing draft; the map is already scoped to the current graph.
+    get(key: string) { return values().get(key); },
+    set(key: string, value: string) { values().set(key, value); },
+    forget(key: string) {
+      const saved = values();
+      sessions.get(saved)?.delete(key);
+      saved.delete(key);
+    },
     attach(draft: DraftRevision, action: Write): Write {
       draft.identity.action = action;
       return { ...action, requestId: draft.identity.requestId };

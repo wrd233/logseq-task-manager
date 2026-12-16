@@ -42,3 +42,8 @@ test("the timed promise for today comes before an old 'tomorrow', not three copi
   assert.equal(html.match(/答应老邓今天 09:00 前交图/gu)?.length, 1);
   assert.doesNotMatch(html, /看原话|未履约/u);
 });
+
+test("a relative date with an unparsed alternative is not presented as a settled appointment", () => {
+  const snap = make([inbox("答应小席明年1月3日或4日回电", "either"), inbox("答应小席明年或后年 1 月 3 日回复", "year")]);
+  assert.deepEqual(commitments(snap).map(row => row.date), [undefined, undefined]);
+});

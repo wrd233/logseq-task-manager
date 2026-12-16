@@ -182,6 +182,21 @@ export function slotShortLabel(slotId: TimeSlotId): string {
   return "晚上";
 }
 
+/** Distinct appointments can share clock time. Count a minute once; keep the
+ * underlying rows intact so neither an overlap nor a real source disappears. */
+function occupiedMinutes(events: readonly CalendarHardEvent[]) {
+  let end = 0;
+  let total = 0;
+  for (const event of [...events].sort((a, b) => a.startTime.localeCompare(b.startTime))) {
+    if (event.isShield) continue;
+    const start = parseClockMinutes(event.startTime);
+    const until = start + Math.max(0, event.durationMinutes);
+    total += Math.max(0, until - Math.max(start, end));
+    end = Math.max(until, end);
+  }
+  return total;
+}
+
 /**
  * Calculates weekly recommended move capacity:
  * - Default: 3-5 Major Moves
@@ -199,7 +214,7 @@ export function computeWeekCapacitySummary(input: {
 
   const dailyOverview: DayCalendarOverviewEntry[] = dates.map((date) => {
     const dayEvents = input.hardEvents.filter((e) => e.date === date && !e.isShield);
-    const busyMinutes = dayEvents.reduce((sum, e) => sum + Math.max(0, e.durationMinutes), 0);
+    const busyMinutes = occupiedMinutes(dayEvents);
     totalHardEventMinutes += busyMinutes;
     if (busyMinutes >= 150) denseDayCount++;
     const label = weekdayShortLabel(date);
@@ -241,9 +256,7 @@ export function computeSlotRemainingMinutes(slot: SemanticSlotSpec, hardEvents: 
   busyMinutes: number;
   remainingMinutes: number;
 } {
-  const busyMinutes = hardEvents
-    .filter((e) => !e.isShield)
-    .reduce((sum, e) => sum + Math.max(0, e.durationMinutes), 0);
+  const busyMinutes = occupiedMinutes(hardEvents);
   const nominalMinutes = slot.nominalHours * 60;
   return {
     busyMinutes,

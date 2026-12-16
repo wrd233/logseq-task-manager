@@ -212,6 +212,8 @@ export interface TimeSnapshot {
   nextWeekCapacity?: WeekCapacitySummary;
   /** A partial read never becomes a whole-week estimate or fake empty Fridays. */
   nextWeekKnownDays?: DayCalendarOverviewEntry[];
+  /** One verified constraint for the weekend comparison. Not a full calendar export. */
+  nextWeekConstraint?: Pick<CalendarHardEvent, "date" | "title" | "startTime" | "endTime">;
   previousWeekFocus?: { sessionCount: number; minutes: number; latest: CompletedFocusRecord };
   nextWeekMoves?: WeekMoveItem[];
   weekMoves: WeekMoveItem[];
