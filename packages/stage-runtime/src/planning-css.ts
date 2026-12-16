@@ -667,6 +667,37 @@ export const PLANNING_CSS = `
   padding: 11px 13px; transition: all 160ms ease;
 }
 .tcs-l2-node:hover { border-color: var(--tcs-primary); }
+/* Child titles are the original-block links. Keep a stable right edge for
+   collaboration so appearing on hover or focus never moves the title. */
+.tcs-child-line {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 1px 8px;
+  align-items: center; padding: 2px 8px 7px; border-bottom: 1px solid var(--tcs-hair);
+}
+.tcs-child-line:is(:hover, :focus-within) { background: var(--tcs-subtle); }
+.tcs-child-line button {
+  background: none; border: 0; border-radius: 5px; padding: 0; cursor: pointer;
+  font: inherit; text-align: left; overflow-wrap: anywhere;
+}
+.tcs-child-line button:focus-visible, .tcs-child-more>summary:focus-visible {
+  outline: 2px solid var(--tcs-primary); outline-offset: 2px;
+}
+.tcs-child-line .tcs-child-title { font-weight: 500; line-height: 1.5; min-height: 24px; overflow-wrap: anywhere; }
+.tcs-child-line button.tcs-child-title:is(:hover,:focus-visible) { color: var(--tcs-primary); }
+.tcs-child-facts { grid-column: 1; color: var(--tcs-muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.tcs-child-line .tcs-child-collaborate {
+  grid-column: 2; grid-row: 1 / span 2; padding: 6px; font-size: 12px;
+  opacity: 0; pointer-events: none; color: var(--tcs-primary);
+}
+.tcs-child-line:is(:hover, :focus-within) .tcs-child-collaborate { opacity: 1; pointer-events: auto; }
+.tcs-child-more>summary { cursor: pointer; font-size: 12px; color: var(--tcs-muted); padding: 4px 8px; }
+.tcs-child-more .tcs-child-line { margin-top: 10px; }
+@media (hover: none) {
+  .tcs-child-line[tabindex]:not(:focus-within)::after {
+    content: "···"; color: var(--tcs-muted); text-align: center;
+    grid-column: 2; grid-row: 1 / span 2; pointer-events: none;
+  }
+  .tcs-child-line button { min-height: 36px; }
+}
 .tcs-l2-svg { pointer-events: none; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; z-index: 1; }
 
 .tcs-presence {

@@ -68,12 +68,11 @@ export function recencyDays(updatedAt: number, now: number): number {
 }
 
 export function formatRecencyLabel(days: number, recentCount = 0): string {
-  if (recentCount > 1 && days <= 7) return `近 7 天 ${recentCount} 项推进`;
-  if (days === 0) return "今天有推进";
-  if (days === 1) return "昨天有推进";
-  if (days <= 7) return `${days} 天前有推进`;
+  // recencyDays counts elapsed 24-hour periods, not local calendar dates.
+  if (recentCount > 1 && days < 7) return `近 7 天 ${recentCount} 项有更新`;
+  if (days === 0) return "24 小时内有更新";
   if (days >= 999) return "尚无更新记录";
-  return `${days} 天未动`;
+  return `${days} 天前更新`;
 }
 
 export function computeTone(input: {
@@ -92,40 +91,40 @@ export function computeTone(input: {
   if (input.focusRole === "main" && input.mainMismatch) {
     return {
       tone: "mismatch",
-      signalLabel: input.recencyDays >= 999 ? "主线错配 · 尚无推进" : `主线错配 · ${input.recencyDays} 天未动`,
+      signalLabel: input.recencyDays >= 999 ? "主线错配 · 尚无更新记录" : `主线错配 · ${input.recencyDays} 天未更新`,
     };
   }
   // Warm amber only highlights when actively triaging / selecting an Inbox item (never steals default focus)
   if (input.inboxHighlightActive && input.inboxMatchCount > 0) {
     return {
       tone: "amber",
-      signalLabel: input.inboxMatchCount === 1 ? "Inbox 共振" : `Inbox ${input.inboxMatchCount} 条共振`,
+      signalLabel: input.inboxMatchCount === 1 ? "1 条收件可能相关" : `${input.inboxMatchCount} 条收件可能相关`,
     };
   }
   // Maintenance areas stay quiet and never emit cold/anxiety warnings
   if (input.focusRole === "maintenance") {
     return {
       tone: "none",
-      signalLabel: input.recencyDays <= 7 || input.hasActiveAdvancement ? "维护正常" : "维护模式",
+      signalLabel: input.recencyDays < 7 ? "维护 · 近期有更新" : "维护",
     };
   }
   if (input.focusRole === "main") {
     if (input.recencyDays <= 3 || input.hasActiveAdvancement) {
-      return { tone: "teal", signalLabel: "主线推进中" };
+      return { tone: "teal", signalLabel: input.recencyDays <= 3 ? "主线近期有更新" : "主线有待办" };
     }
     if (input.recencyDays >= MAIN_MISMATCH_DAYS && input.recencyDays < 999) {
-      return { tone: "mist", signalLabel: `主线 ${input.recencyDays} 天未动` };
+      return { tone: "mist", signalLabel: `主线 ${input.recencyDays} 天未更新` };
     }
     return { tone: "none", signalLabel: "" };
   }
   if (input.recencyDays <= 3 || input.hasActiveAdvancement) {
     return {
       tone: "teal",
-      signalLabel: input.recencyDays <= 1 ? "近期活跃" : "可顺手推进",
+      signalLabel: input.recencyDays <= 3 ? "近期有更新" : "有待办",
     };
   }
   if (input.recencyDays >= 10 && input.recencyDays < 999) {
-    return { tone: "mist", signalLabel: `静默 ${input.recencyDays} 天` };
+    return { tone: "mist", signalLabel: `${input.recencyDays} 天未更新` };
   }
   return { tone: "none", signalLabel: "" };
 }
