@@ -24,6 +24,7 @@ import { logseqSourceReader } from "../../workspace/logseq-source.ts";
 import type { ReadingMaterialPort } from "./reading-layout.ts";
 import { WorkReadingAI, type ReadingAiPort } from "./reading-ai.ts";
 import { rememberPageWork, workPositionKey } from "../../workspace/page-identity.ts";
+import { isWritingBlock } from "../stage/focus-navigation.ts";
 
 const emptyPresentation = (): ViewPresentation => ({ items: [], collapsed: [], overrides: {}, expanded: [], selected: "" });
 interface RecentReading {title:string;excerpt:string;scope:SourceScope}
@@ -63,6 +64,7 @@ export class WorkView {
   private initialBrowsingPage = "";
   private workOriginPage = "";
   private failure = "";
+  private readonly lastWrittenByScope = new Map<string, string>();
   private discoverWorks: (() => void) | null = null;
   private openGlobalStage: (() => void) | null = null;
   private contextActions: () => WorkShellAction[] = () => [];
@@ -70,7 +72,7 @@ export class WorkView {
   private readonly shell = new WorkViewShell({
     body: () => { void this.returnToBody().catch(this.fail); },
     materials: () => { void this.openMaterials(); },
-    native: () => { const uuid = this.draft?.uuid ?? (this.pageName ? this.sourceRows[0]?.uuid : this.rootUuid); if (uuid) void this.locate(uuid).catch(this.fail); else if(this.pageName)void this.report.openPageReference(this.pageName).catch(this.fail); },
+    native: () => { void this.openWritingPlace().catch(this.fail); },
     review: () => { void this.setReviewOpen(!this.reviewOpen).catch(this.fail); },
     zoomOut: () => { this.openGlobalStage?.(); },
     changed: () => this.renderHeading(),
@@ -715,6 +717,33 @@ export class WorkView {
     const state = copyPresentation(this.state), values = state.expanded;
     state.expanded = values.includes(uuid) ? values.filter(value => value !== uuid) : [...values, uuid];
     this.commitPresentation(state);
+  }
+  private async openWritingPlace(): Promise<void> {
+    const scope = this.readingScope();
+    if (!scope || this.report.composing || this.renderer.composing) return;
+    // Reuse a previously open native editor, including its selection. Fresh writing
+    // uses source order, never the top metadata row or a saved presentation order.
+    if (this.draft?.uuid) {
+      await this.locate(this.draft.uuid);
+      return;
+    }
+    const key = scopeKey(scope.graphId, scope.rootUuid);
+    const rows = this.sourceRows.filter(row => !row.missing && !row.outside);
+    const bodies = new Set(rows.filter(row => isWritingBlock({ uuid: row.uuid, content: row.content, title: "", children: [] })).map(row => row.uuid));
+    const stop = rows.find(row => /^上次停点 · /u.test(row.content))?.content.match(/^tc-stop-anchor::([^\r\n]*)/mu)?.[1]?.trim();
+    const remembered = this.lastWrittenByScope.get(key);
+    const uuid = [stop, remembered, bodies.values().next().value].find(id => id && bodies.has(id));
+    if (uuid) {
+      await this.locate(uuid);
+      this.lastWrittenByScope.delete(key);
+      this.lastWrittenByScope.set(key, uuid);
+      if (this.lastWrittenByScope.size > 24) this.lastWrittenByScope.delete(this.lastWrittenByScope.keys().next().value!);
+    } else if (this.pageName) {
+      await this.report.openPageReference(this.pageName);
+      void logseq.UI?.showMsg("没有找到正文。可在原页的属性下方另起一段。", "warning");
+    } else {
+      throw new Error("没有找到可直接写入的正文，请在原文下方另起一段。");
+    }
   }
   private async locate(uuid: string, control?: ReadingFocus["control"]): Promise<void> {
     if (!this.report.composing && !this.renderer.composing && typeof logseq.Editor.exitEditingMode === "function") {

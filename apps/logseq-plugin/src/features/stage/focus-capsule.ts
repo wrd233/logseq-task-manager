@@ -6,7 +6,7 @@ import {
   type TimeUserAction,
 } from "@task-copilot/stage-runtime";
 import { hostDocument } from "../../host/panel-host.ts";
-import type { FocusAnchor } from "./focus-anchor.ts";
+import type { FocusAnchor, FocusNavigationResult } from "./focus-anchor.ts";
 
 export interface QuietFocusCapsulePort {
   fetchSnapshot(): Promise<StageSnapshot | null>;
@@ -15,10 +15,10 @@ export interface QuietFocusCapsulePort {
   onNavigateWork(session: ActiveFocusSession): Promise<boolean | void>;
   onEnterFocusMode?(session: ActiveFocusSession): void | Promise<void>;
   onZenModeChange?(enabled: boolean, session: ActiveFocusSession | null): void | Promise<void>;
-  onExitFocusMode?(previousSession: ActiveFocusSession | null): void | Promise<void>;
+  onExitFocusMode?(previousSession: ActiveFocusSession | null): boolean | void | Promise<boolean | void>;
   onCaptureAnchor?(): FocusAnchor | null | Promise<FocusAnchor | null>;
-  onReturnToAnchor?(anchor: FocusAnchor | null, session: ActiveFocusSession | null): void | Promise<void>;
-  onSaveStop?(session: ActiveFocusSession, stopNote: string, anchor: FocusAnchor | null): void | Promise<void>;
+  onReturnToAnchor?(anchor: FocusAnchor | null, session: ActiveFocusSession | null): void | Promise<FocusNavigationResult | void>;
+  onSaveStop?(session: ActiveFocusSession, stopNote: string, anchor: FocusAnchor | null): boolean | void | Promise<boolean | void>;
   onReadAnchorDraft?(uuid: string, session: ActiveFocusSession | null): Promise<string | undefined>;
   isComposing?(): boolean;
   isParagraphFocusEnabled?(): boolean;
@@ -37,8 +37,8 @@ body.tc-focus-zen::before {
   left: 0;
   right: 0;
   height: 2px;
-  background: var(--ls-link-text-color, #316292);
-  opacity: 0.55;
+  background: var(--ls-link-text-color, #847968);
+  opacity: 0.35;
   z-index: 9998;
   pointer-events: none;
   transition: opacity 600ms ease;
@@ -65,8 +65,23 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   opacity: 0.9;
 }
 
-/* Frameless centered ribbon: left/right + margin-inline auto (NEVER transform: translateX)
-   so fixed bottom-right 10-Second Slip anchors cleanly to the viewport. */
+/* A quiet toolbar, without a transform that would trap the fixed paper. */
+.tcs-lsq-focus-bar {
+  --fc-paper: #fff;
+  --fc-ink: #24221f;
+  --fc-subtle: #656058;
+  --fc-amber: #94601b;
+  --fc-link: #275d72;
+  --fc-rule: #e6e0d5;
+}
+:is(html.dark, html[data-theme="dark"], body.dark-theme) .tcs-lsq-focus-bar {
+  --fc-paper: #211f1c;
+  --fc-ink: #eae5dc;
+  --fc-subtle: #b5aea1;
+  --fc-amber: #e6b871;
+  --fc-link: #84b6e0;
+  --fc-rule: #433f38;
+}
 .tcs-lsq-focus-bar {
   position: fixed;
   z-index: 9999;
@@ -75,7 +90,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   right: 0;
   margin-inline: auto;
   width: fit-content;
-  max-width: calc(100vw - 260px);
+  max-width: calc(100vw - clamp(24px, 21vw, 260px));
   height: 32px;
   padding: 0 10px;
   border-radius: 6px;
@@ -83,8 +98,8 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: var(--ls-primary-background-color, #faf9f5);
-  color: var(--ls-secondary-text-color, #626872);
+  background: transparent;
+  color: var(--fc-subtle);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
   font-size: 12.5px;
   line-height: 1.4;
@@ -97,7 +112,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
 }
 .tcs-lsq-focus-bar *,
 .tcs-lsq-focus-bar button,
-.tcs-lsq-focus-bar input {
+.tcs-lsq-focus-bar textarea {
   -webkit-app-region: no-drag !important;
   app-region: no-drag !important;
   pointer-events: auto;
@@ -108,7 +123,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   border-radius: 50%;
   flex-shrink: 0;
   margin-inline-end: 4px;
-  background: var(--ls-link-text-color, #316292);
+  background: var(--fc-amber);
   opacity: 0.85;
 }
 .tcs-lsq-focus-dot.is-paused {
@@ -117,7 +132,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
 }
 .tcs-lsq-focus-state {
   font-size: 12px;
-  color: var(--ls-secondary-text-color, #626872);
+  color: var(--fc-subtle);
   margin-inline-end: 2px;
   max-width: min(26vw, 220px);
   overflow: hidden;
@@ -136,22 +151,22 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
 }
 .tcs-lsq-focus-bar button:hover,
 .tcs-lsq-focus-bar button:focus-visible {
-  color: var(--ls-primary-text-color, #1e2124);
-  background: color-mix(in srgb, var(--ls-primary-text-color, #1e2124) 6%, transparent);
+  color: var(--fc-ink);
+  background: color-mix(in srgb, var(--fc-ink) 6%, transparent);
   outline: none;
 }
 .tcs-lsq-focus-bar button[aria-pressed="true"] {
-  color: var(--ls-link-text-color, #316292);
+  color: var(--fc-link);
   font-weight: 500;
 }
 .tcs-lsq-focus-bar button[data-fc-last-stop] {
   max-width: min(24vw, 210px);
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--ls-primary-text-color, #1e2124);
+  color: var(--fc-ink);
 }
 
-/* 10-Second Slip: docked cleanly at bottom-right, never covering page title */
+/* Rest sits outside the writing line; leaving a note stays beside the trigger. */
 .tcs-lsq-focus-slip {
   position: fixed;
   right: 28px;
@@ -159,13 +174,16 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   left: auto;
   top: auto;
   z-index: 10004;
+  box-sizing: border-box;
   width: min(410px, calc(100vw - 32px));
+  max-height: calc(100vh - 92px);
+  overflow: auto;
   padding: 16px 18px;
-  border: 1px solid var(--ls-border-color, #dad6cb);
+  border: 1px solid var(--fc-rule);
   border-radius: 10px;
   box-shadow: 0 18px 42px -16px rgba(15, 20, 28, 0.28);
-  background: var(--ls-primary-background-color, #faf9f5);
-  color: var(--ls-primary-text-color, #1e2124);
+  background: var(--fc-paper);
+  color: var(--fc-ink);
   font-size: 13px;
   line-height: 1.65;
   white-space: normal;
@@ -173,8 +191,21 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   -webkit-app-region: no-drag !important;
   animation: tcs-slip-in 160ms ease-out;
 }
+.tcs-lsq-focus-slip.is-pause {
+  inset: 52px 0 auto;
+  margin-inline: auto;
+}
+.tcs-lsq-focus-slip.is-pause button[data-fc-return] { margin-inline-end: auto; }
+.tcs-lsq-focus-slip .tcs-lsq-slip-foot button { min-height: 32px; }
+.tcs-lsq-focus-slip .tcs-lsq-peek {
+  display: block;
+  margin: 0 auto 0 0;
+  padding-inline: 0;
+  font-size: 12.5px;
+  color: var(--fc-subtle);
+}
 @keyframes tcs-slip-in {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(-3px); }
   to { opacity: 1; transform: none; }
 }
 .tcs-lsq-slip-head {
@@ -187,17 +218,17 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
 .tcs-lsq-slip-title {
   font-size: 13.5px;
   font-weight: 500;
-  color: var(--ls-primary-text-color, #1e2124);
+  color: var(--fc-ink);
 }
 .tcs-lsq-slip-meta {
   font-size: 12px;
-  color: var(--ls-secondary-text-color, #626872);
+  color: var(--fc-subtle);
   opacity: 0.85;
 }
 .tcs-lsq-focus-slip p {
   margin: 0 0 12px;
   font-size: 12.5px;
-  color: var(--ls-secondary-text-color, #626872);
+  color: var(--fc-subtle);
 }
 .tcs-lsq-focus-slip ul {
   margin: 0 0 14px;
@@ -213,7 +244,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   justify-content: space-between;
   gap: 10px;
   padding: 2px 0 2px 11px;
-  border-left: 2px solid var(--ls-border-color, #dad6cb);
+  border-left: 2px solid var(--fc-rule);
 }
 .tcs-lsq-focus-slip li > span {
   flex: 1;
@@ -226,23 +257,30 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   gap: 14px;
   margin: 0;
 }
-.tcs-lsq-focus-slip input {
+.tcs-lsq-focus-slip textarea {
+  display: block;
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
+  min-height: 36px;
+  max-height: min(30vh, 10em);
+  resize: none;
+  overflow-y: auto;
   padding: 6px 0 !important;
   outline: none !important;
   box-shadow: none !important;
   border: 0 !important;
-  border-bottom: 1px solid var(--ls-border-color, #dad6cb) !important;
+  border-bottom: 1px solid var(--fc-rule) !important;
   border-radius: 0 !important;
   background: transparent !important;
   color: inherit;
   font: inherit;
   font-size: 14px;
+  line-height: 1.55;
   user-select: text;
 }
-.tcs-lsq-focus-slip input:focus {
-  border-bottom-color: var(--ls-link-text-color, #316292) !important;
+.tcs-lsq-focus-slip textarea:focus {
+  border-bottom-color: var(--fc-link) !important;
   box-shadow: none !important;
   outline: none !important;
 }
@@ -254,12 +292,12 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   margin-top: 2px;
 }
 .tcs-lsq-focus-bar .tcs-lsq-slip-accent {
-  color: var(--ls-link-text-color, #316292);
+  color: var(--fc-link);
   font-weight: 500;
 }
 .tcs-lsq-focus-bar .tcs-lsq-slip-solid {
-  border: 1px solid var(--ls-link-text-color, #316292);
-  background: var(--ls-link-text-color, #316292);
+  border: 1px solid var(--fc-amber);
+  background: var(--fc-amber);
   color: #ffffff;
   padding: 4px 13px;
   border-radius: 6px;
@@ -269,24 +307,41 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
 .tcs-lsq-focus-bar .tcs-lsq-slip-solid:hover {
   opacity: 0.9;
   color: #ffffff;
-  background: var(--ls-link-text-color, #316292);
+  background: var(--fc-amber);
 }
 html:is(.dark, [data-theme="dark"]) .tcs-lsq-focus-bar .tcs-lsq-slip-solid,
 html:is(.dark, [data-theme="dark"]) .tcs-lsq-focus-bar .tcs-lsq-slip-solid:hover,
 body.dark-theme .tcs-lsq-focus-bar .tcs-lsq-slip-solid,
 body.dark-theme .tcs-lsq-focus-bar .tcs-lsq-slip-solid:hover {
-  color: var(--ls-primary-background-color, #0f1419);
+  color: #211f1c;
 }
 .tcs-lsq-focus-draft {
   display: block;
   width: 100%;
   padding: 4px 0 4px 11px !important;
   margin-top: 10px;
-  border-left: 1px dashed var(--ls-border-color, #dad6cb) !important;
+  border-left: 1px dashed var(--fc-rule) !important;
   border-radius: 0 !important;
-  color: var(--ls-secondary-text-color, #626872) !important;
+  color: var(--fc-subtle) !important;
   text-align: left;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
   font-size: 12.5px !important;
+}
+@media (max-width: 600px) {
+  .tcs-lsq-focus-bar { max-width: calc(100vw - 16px); padding-inline: 0; gap: 1px; }
+  .tcs-lsq-focus-bar button { padding-inline: 4px; }
+  .tcs-lsq-focus-slip { right: 16px; }
+  .tcs-lsq-focus-slip li { flex-wrap: wrap; gap: 4px; }
+  .tcs-lsq-focus-slip li > span { flex-basis: 100%; text-wrap: pretty; }
+  .tcs-lsq-focus-slip li > button { margin-inline-start: auto; }
+  .tcs-lsq-focus-slip .tcs-lsq-slip-foot { flex-wrap: wrap; }
+  .tcs-lsq-focus-bar button[data-fc-last-stop] { flex: 1; min-width: 0; }
+}
+@media (pointer: coarse) {
+  .tcs-lsq-focus-bar { top: 1px; height: 44px; }
+  .tcs-lsq-focus-bar button, .tcs-lsq-focus-slip .tcs-lsq-slip-foot button { min-height: 44px; }
+  .tcs-lsq-focus-slip textarea { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tcs-lsq-focus-slip { animation: none; }
@@ -313,7 +368,7 @@ const IDLE_POLL_INTERVAL_MS = 20_000;
 const ACTIVE_POLL_INTERVAL_MS = 4_000;
 
 /**
- * Quiet Logseq focus ribbon + bottom-right 10-Second Slip:
+ * Quiet Logseq focus ribbon + two distinct paper slips:
  * - Mounted ONLY while an activeFocus session exists (zero floating bar on ordinary pages).
  * - Hides constant ticking minutes during focus; reveals elapsed time calmly inside 抬头换气.
  * - Uses left/right + margin-inline auto (never transform) so fixed slips dock to viewport.
@@ -329,8 +384,11 @@ export class QuietFocusCapsule {
   private zenEnabled = true;
   private localParagraphFocus = false;
   private saving = false;
-  private navigatingKey: string | null = null;
-  private lastNavigatedKey: string | null = null;
+  private lastAttempt: string | null = null;
+  private retryWork = false;
+  private peekId: string | null = null;
+  private stopInput = "";
+  private exit: { id: string; result: Promise<boolean> } | null = null;
   private pollTimer: number | null = null;
   private pollWin: Window | null = null;
   private pollDoc: Document | null = null;
@@ -460,29 +518,31 @@ export class QuietFocusCapsule {
     const prev = this.session;
     const next = snapshot.time?.activeFocus ?? null;
     const enteredNew = Boolean(next && (!prev || prev.id !== next.id));
-    const exited = Boolean(prev && !next);
 
     this.snapshot = snapshot;
     this.session = next;
     if (this.pollStarted && this.desiredPollIntervalMs() !== this.currentPollDelayMs) {
       this.scheduleNextPoll();
     }
-    if (enteredNew) {
+    if (enteredNew || !next) {
       this.slip = null;
+      this.peekId = null;
       this.anchor = null;
       this.draft = "";
-      this.zenEnabled = true;
-    } else if (!next) {
-      this.slip = null;
-      this.anchor = null;
-      this.draft = "";
+      this.stopInput = "";
+      this.retryWork = false;
+      this.lastAttempt = null;
+      if (enteredNew) {
+        this.zenEnabled = true;
+        this.exit = null;
+      }
     }
 
     const doc = targetDocument();
     const editingStop =
       this.slip === "pause"
-      && Boolean(this.el?.querySelector('input[name="stopNote"]'))
-      && this.el?.querySelector('input[name="stopNote"]') === doc?.activeElement;
+      && Boolean(this.el?.querySelector('textarea[name="stopNote"]'))
+      && this.el?.querySelector('textarea[name="stopNote"]') === doc?.activeElement;
     if (!editingStop) {
       this.render();
     }
@@ -491,38 +551,68 @@ export class QuietFocusCapsule {
       ? Promise.resolve(this.port.onEnterFocusMode?.(next)).catch(() => undefined)
       : Promise.resolve();
 
-    if (exited) {
-      void Promise.resolve(this.port.onExitFocusMode?.(prev)).catch(() => undefined);
+    if (prev && !next) {
+      this.exit = {
+        id: prev.id,
+        result: Promise.resolve().then(() => this.port.onExitFocusMode?.(prev))
+          .then(restored => restored === true, () => false),
+      };
     }
 
-    if (next && next.pendingNavigationAt !== undefined) {
+    if (next?.pendingNavigationAt !== undefined && next.status === "running") {
       const navKey = `${next.id}:${next.pendingNavigationAt}`;
-      if (this.lastNavigatedKey !== navKey && this.navigatingKey !== navKey && !this.port.isComposing?.()) {
-        this.navigatingKey = navKey;
-        void enterPromise
-          .then(async () => {
-            const res = await this.port.onNavigateWork(next);
-            if (res !== false) {
-              this.lastNavigatedKey = navKey;
-              await this.dispatchTime({ type: "ack-focus-navigation", sessionId: next.id });
-            }
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            if (this.navigatingKey === navKey) this.navigatingKey = null;
-          });
+      if (this.lastAttempt !== navKey) {
+        // A failed or IME-cancelled attempt must not steal the cursor on the next poll.
+        this.lastAttempt = navKey;
+        if (this.port.isComposing?.()) {
+          this.retryWork = true;
+        } else {
+          void enterPromise.then(() => this.navigateWork(next, navKey));
+        }
       }
     }
   }
 
-  private async dispatchTime(action: TimeUserAction): Promise<void> {
+  private async navigateWork(session: ActiveFocusSession, navKey?: string): Promise<void> {
+    const sameRequest = () => !this.disposed && this.session?.id === session.id
+      && this.session.status === "running" && (!navKey || navKey === this.lastAttempt);
+    if (!sameRequest()) return;
+    const ok = !this.port.isComposing?.() && await this.port.onNavigateWork(session).catch(() => false) !== false;
+    if (!sameRequest()) return;
+    this.retryWork = !ok;
+    if (!this.port.isComposing?.()) this.render();
+    if (ok && session.pendingNavigationAt !== undefined) {
+      await this.dispatchTime({ type: "ack-focus-navigation", sessionId: session.id });
+    }
+  }
+
+  private async dispatchTime(action: TimeUserAction): Promise<boolean> {
     try {
       const next = await this.port.dispatch({ type: "time", action });
       if (next && !this.disposed) {
         this.syncFromSnapshot(next);
+        return true;
+      }
+    } catch { /* Keep the current state and any editable text in place. */ }
+    if (!this.disposed && action.type !== "ack-focus-navigation") {
+      this.port.notify("未能确认计时变化，稍后再试", "warning");
+    }
+    return false;
+  }
+
+  private async restoreAnchor(anchor: FocusAnchor | null, session: ActiveFocusSession | null): Promise<void> {
+    if (this.port.isComposing?.() || this.disposed) return;
+    const owner = this.session?.id;
+    try {
+      const result = await this.port.onReturnToAnchor?.(anchor, session);
+      if (this.disposed || this.session?.id !== owner || !result || result.status === "aborted") return;
+      if (result.message) this.port.notify(result.message, result.status === "located" ? "success" : "warning");
+      if (session && this.session?.status === "running") {
+        this.retryWork = result.status === "missing" || result.status === "page-only";
+        if (!this.port.isComposing?.()) this.render();
       }
     } catch {
-      // Fail open quietly
+      if (!this.disposed && this.session?.id === owner) this.port.notify("未能确认原段的位置", "warning");
     }
   }
 
@@ -537,13 +627,12 @@ export class QuietFocusCapsule {
 
   private closeSlip(restoreAnchor: boolean): void {
     const anchor = this.anchor;
-    const session = this.session;
     this.slip = null;
     this.anchor = null;
+    this.peekId = null;
     this.render();
-    if (restoreAnchor && !this.port.isComposing?.()) {
-      void Promise.resolve(this.port.onReturnToAnchor?.(anchor, session)).catch(() => undefined);
-    }
+    // Returning from a brief rest is local, including in an unrelated journal.
+    if (restoreAnchor && anchor) void this.restoreAnchor(anchor, null);
   }
 
   private async captureCurrentAnchor(): Promise<FocusAnchor | null> {
@@ -582,6 +671,8 @@ export class QuietFocusCapsule {
       this.session.title,
       this.session.stopNote ?? "",
       this.slip,
+      this.peekId,
+      this.retryWork,
       this.draft,
       elapsedBucket,
       pendingSweepIds,
@@ -627,7 +718,8 @@ export class QuietFocusCapsule {
       );
       paragraphBtn.setAttribute("aria-pressed", String(paragraphOn));
       controls.push(paragraphBtn);
-      controls.push(this.makeButton(doc, "抬头换气", "data-fc-breathe", "查看已专注时长与待清今日小尾巴"));
+      if (this.retryWork) controls.push(this.makeButton(doc, "回原段", "data-fc-retry-work", "再次尝试打开原文"));
+      controls.push(this.makeButton(doc, "抬头换气", "data-fc-breathe", "歇一会儿"));
       controls.push(this.makeButton(doc, "暂停", "data-fc-pause", "暂停并留一句停点"));
       controls.push(this.makeButton(doc, "日程", "data-fc-zoom", "打开全局星图与日程"));
     } else {
@@ -647,10 +739,10 @@ export class QuietFocusCapsule {
         controls.push(stateLabel);
       }
       controls.push(this.makeButton(doc, "继续", "data-fc-resume", "继续当前专注并回到停笔行"));
-      if (!this.session.stopNote) {
+      if (!this.session.stopNote || this.stopInput) {
         controls.push(this.makeButton(doc, "补记停点", "data-fc-pause", "补写一句停点"));
       }
-      controls.push(this.makeButton(doc, "结束专注", "data-fc-finish", "结束本次专注并恢复现场"));
+      controls.push(this.makeButton(doc, "结束专注", "data-fc-finish", "只结束这次专注"));
       controls.push(this.makeButton(doc, "日程", "data-fc-zoom", "打开全局星图与日程"));
     }
 
@@ -659,6 +751,14 @@ export class QuietFocusCapsule {
     }
 
     this.el.replaceChildren(...controls);
+    if (this.slip === "pause") this.wrapStopLine();
+  }
+
+  private wrapStopLine(): void {
+    const field = this.el?.querySelector<HTMLTextAreaElement>("[data-fc-stop-input]");
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + 1}px`;
   }
 
   private renderSlip(doc: Document, session: ActiveFocusSession): HTMLElement {
@@ -675,52 +775,55 @@ export class QuietFocusCapsule {
 
     if (this.slip === "breathe") {
       slip.setAttribute("aria-label", "抬头换气");
-      const pending = this.snapshot?.inbox.filter((item) => item.pocket === "sweep" && !item.cooled) ?? [];
       title.textContent = "抬头换气";
-      meta.textContent = `已专注 ${elapsedFocusMinutes(session)} 分钟 · 今日小尾巴 ${pending.length} 项`;
+      meta.textContent = `已专注 ${elapsedFocusMinutes(session)} 分钟`;
       slip.append(head);
 
-      if (pending.length > 0) {
-        const list = doc.createElement("ul");
-        for (const item of pending.slice(0, 3)) {
-          const row = doc.createElement("li");
-          const label = doc.createElement("span");
-          label.textContent = item.text;
-          const doneBtn = this.makeButton(doc, "划掉", "data-fc-sweep-done");
-          doneBtn.className = "tcs-lsq-slip-accent";
-          doneBtn.dataset.fcSweepDone = item.id;
-          row.append(label, doneBtn);
-          list.append(row);
-        }
-        slip.append(list);
-      } else {
-        const quiet = doc.createElement("p");
-        quiet.textContent = "暂无待清小尾巴，稍歇片刻再继续。";
-        slip.append(quiet);
-      }
-
+      const item = this.peekId && this.snapshot?.inbox.find(row => row.id === this.peekId && row.pocket === "sweep" && !row.cooled);
       const foot = doc.createElement("div");
       foot.className = "tcs-lsq-slip-foot";
-      const backBtn = this.makeButton(doc, "回到刚写的那行", "data-fc-return");
+      if (item) {
+        const list = doc.createElement("ul");
+        const row = doc.createElement("li");
+        const label = doc.createElement("span");
+        label.textContent = item.text;
+        const doneBtn = this.makeButton(doc, "从清单划掉", "data-fc-sweep-done");
+        doneBtn.className = "tcs-lsq-slip-accent";
+        doneBtn.dataset.fcSweepDone = item.id;
+        row.append(label, doneBtn);
+        list.append(row);
+        slip.append(list);
+      } else if (this.snapshot?.inbox.some(row => row.pocket === "sweep" && !row.cooled)) {
+        const peek = this.makeButton(doc, "看一件", "data-fc-peek", "只看一件顺手能做的事");
+        peek.className = "tcs-lsq-peek";
+        foot.append(peek);
+      }
+      const backBtn = this.makeButton(doc, this.anchor ? "回到刚写的那行" : "继续", "data-fc-return");
       backBtn.className = "tcs-lsq-slip-accent";
       foot.append(backBtn);
       slip.append(foot);
       return slip;
     }
 
+    slip.classList.add("is-pause");
     slip.setAttribute("aria-label", "暂停并留一句停点");
-    title.textContent = "暂停 · 留一句停点";
-    meta.textContent = "写入顶部停点块";
+    title.textContent = "下次从哪儿接着写？";
+    meta.textContent = "更新原页停点";
     slip.append(head);
 
     const form = doc.createElement("form");
     form.dataset.fcPauseForm = "";
-    const input = doc.createElement("input");
-    input.type = "text";
+    const input = doc.createElement("textarea");
+    input.rows = 1;
     input.name = "stopNote";
     input.setAttribute("data-fc-stop-input", "");
     input.setAttribute("aria-label", "留一句停点");
-    input.placeholder = "写清做到哪、下一步...";
+    input.placeholder = "留给回来时的自己";
+    input.value = this.stopInput;
+    input.addEventListener("input", () => {
+      this.stopInput = input.value;
+      this.wrapStopLine();
+    });
     input.maxLength = 240;
 
     const foot = doc.createElement("div");
@@ -735,7 +838,7 @@ export class QuietFocusCapsule {
     slip.append(form);
 
     if (this.draft) {
-      const draftBtn = this.makeButton(doc, this.draft, "data-fc-use-draft", "后台草拟 · 点击填入停点");
+      const draftBtn = this.makeButton(doc, this.draft, "data-fc-use-draft", "用上一行作起点");
       draftBtn.className = "tcs-lsq-focus-draft";
       slip.append(draftBtn);
     }
@@ -756,14 +859,22 @@ export class QuietFocusCapsule {
       return;
     }
     if (btn.hasAttribute("data-fc-last-stop")) {
-      const uuid = this.session.lastBlockUuid;
-      if (uuid) {
-        void Promise.resolve(this.port.onReturnToAnchor?.({ uuid }, this.session)).catch(() => undefined);
-      }
+      const session = this.session;
+      const anchor = session.lastBlockUuid ? { uuid: session.lastBlockUuid } : null;
+      void this.restoreAnchor(anchor, session);
+      return;
+    }
+    if (btn.hasAttribute("data-fc-retry-work")) {
+      void this.navigateWork(this.session);
       return;
     }
     if (btn.hasAttribute("data-fc-zoom")) {
       this.port.onOpenStage();
+      return;
+    }
+    if (btn.hasAttribute("data-fc-peek")) {
+      this.peekId = this.snapshot?.inbox.find(row => row.pocket === "sweep" && !row.cooled)?.id ?? null;
+      this.render();
       return;
     }
     if (btn.dataset.fcSweepDone) {
@@ -772,13 +883,18 @@ export class QuietFocusCapsule {
       void this.port
         .dispatch({ type: "sweep-complete", inboxId, disposition: "done" })
         .then((next) => {
-          if (next && !this.disposed) this.syncFromSnapshot(next);
+          if (this.disposed) return;
+          if (!next || next.inbox.some(row => row.id === inboxId && !row.cooled)) {
+            this.port.notify("未能确认划掉，请稍后再试", "warning");
+            return;
+          }
+          this.peekId = null;
+          this.syncFromSnapshot(next);
           this.render();
+          this.port.notify("已从清单划掉，日记原文保留", "success");
         })
-        .catch((err) => this.port.notify(err instanceof Error ? err.message : "小尾巴划掉失败", "warning"))
-        .finally(() => {
-          this.saving = false;
-        });
+        .catch(() => this.port.notify("还没划掉，请稍后再试", "warning"))
+        .finally(() => { this.saving = false; });
       return;
     }
     if (btn.hasAttribute("data-fc-return")) {
@@ -791,8 +907,9 @@ export class QuietFocusCapsule {
         return;
       }
       this.port.onShowChrome?.();
+      const owner = this.session.id;
       void this.captureCurrentAnchor().then((anchor) => {
-        if (this.disposed || !this.session) return;
+        if (this.disposed || this.session?.id !== owner || this.port.isComposing?.()) return;
         this.anchor = anchor;
         this.slip = "breathe";
         this.render();
@@ -805,72 +922,71 @@ export class QuietFocusCapsule {
         return;
       }
       this.port.onShowChrome?.();
+      const owner = this.session.id;
       void this.captureCurrentAnchor().then((anchor) => {
-        if (this.disposed || !this.session) return;
+        if (this.disposed || this.session?.id !== owner || this.port.isComposing?.()) return;
         this.anchor = anchor;
         this.slip = "pause";
         this.render();
-        this.el?.querySelector<HTMLInputElement>('input[name="stopNote"]')?.focus();
+        this.el?.querySelector<HTMLTextAreaElement>('textarea[name="stopNote"]')?.focus();
       });
       return;
     }
     if (btn.hasAttribute("data-fc-use-draft")) {
-      const input = this.el?.querySelector<HTMLInputElement>('input[name="stopNote"]');
+      const input = this.el?.querySelector<HTMLTextAreaElement>('textarea[name="stopNote"]');
       if (input) {
-        input.value = this.draft;
+        input.value = this.stopInput = this.draft;
+        this.wrapStopLine();
         input.focus();
       }
       return;
     }
     if (btn.hasAttribute("data-fc-leave")) {
-      const anchor = this.anchor;
-      const session = this.session;
-      this.closeSlip(false);
-      void this.pauseWithStop("", anchor);
-      if (anchor?.uuid && session && this.port.onReadAnchorDraft) {
-        void this.port
-          .onReadAnchorDraft(anchor.uuid, session)
-          .then((line) => {
-            if (!this.disposed && this.session?.id === session.id && line) {
-              this.draft = line;
-              this.render();
-            }
-          })
-          .catch(() => undefined);
-      }
+      void this.pauseWithStop("", this.anchor);
       return;
     }
     if (btn.hasAttribute("data-fc-resume")) {
-      const session = this.session;
-      const uuid = session.lastBlockUuid;
-      void this.dispatchTime({ type: "resume-focus" }).then(() => {
-        if (uuid) {
-          void Promise.resolve(this.port.onReturnToAnchor?.({ uuid }, this.session)).catch(() => undefined);
-        }
-      });
+      void this.resume(this.session);
       return;
     }
     if (btn.hasAttribute("data-fc-finish")) {
-      const session = this.session;
-      const restoreSuffix = this.port.onExitFocusMode ? "，已恢复专注前现场" : "";
-      void this.dispatchTime({
+      void this.finish(this.session);
+    }
+  };
+
+  private async resume(session: ActiveFocusSession): Promise<void> {
+    this.saving = true;
+    try {
+      if (!await this.dispatchTime({ type: "resume-focus" })) return;
+      const active = this.session;
+      if (this.disposed || active?.id !== session.id || active.status !== "running" || this.port.isComposing?.()) return;
+      if (active.lastBlockUuid) {
+        await this.restoreAnchor({ uuid: active.lastBlockUuid }, active);
+      } else if (active.workRef || active.projectWorkKey) {
+        await this.navigateWork(active);
+      }
+    } finally { this.saving = false; }
+  }
+
+  private async finish(session: ActiveFocusSession): Promise<void> {
+    this.saving = true;
+    try {
+      if (!await this.dispatchTime({
         type: "finish-focus",
         sessionId: session.id,
         ...(session.stopNote ? { stopNote: session.stopNote } : {}),
         ...(session.lastBlockUuid ? { lastBlockUuid: session.lastBlockUuid } : {}),
-      }).then(() => {
-        this.port.notify(
-          session.stopNote
-            ? `已结束专注并记下停点便条${restoreSuffix}`
-            : `已结束专注并累计投入时长${restoreSuffix}`,
-          "success",
-        );
-      });
-    }
-  };
+      })) return;
+      if (this.disposed || this.session) return;
+      const restored = this.exit?.id === session.id && await this.exit.result;
+      if (this.disposed || this.session) return;
+      this.exit = null;
+      this.port.notify(restored ? "专注已结束，已恢复专注前现场" : "专注已结束", "success");
+    } finally { this.saving = false; }
+  }
 
   private onKeyDown = (event: KeyboardEvent): void => {
-    if (event.isComposing || this.port.isComposing?.() || !this.slip) return;
+    if (event.isComposing || this.port.isComposing?.() || this.saving || !this.slip) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -878,11 +994,11 @@ export class QuietFocusCapsule {
     } else if (
       this.slip === "pause"
       && event.key === "Enter"
-      && (event.target as Element | null)?.tagName === "INPUT"
+      && (event.target as Element | null)?.tagName === "TEXTAREA"
     ) {
       event.preventDefault();
       event.stopPropagation();
-      (event.target as HTMLInputElement).form?.requestSubmit();
+      (event.target as HTMLTextAreaElement).form?.requestSubmit();
     }
   };
 
@@ -891,9 +1007,15 @@ export class QuietFocusCapsule {
     if (this.port.isComposing?.() || this.saving || this.slip !== "pause") return;
     const form = event.target as HTMLFormElement | null;
     if (!form?.hasAttribute("data-fc-pause-form")) return;
-    const value = form.querySelector<HTMLInputElement>('input[name="stopNote"]')?.value.trim() ?? "";
+    const raw = form.querySelector<HTMLTextAreaElement>('textarea[name="stopNote"]')?.value ?? "";
+    const value = raw.trim();
     if (!value) {
       this.port.notify("写一句停点，或点「先走」直接暂停", "warning");
+      return;
+    }
+    this.stopInput = raw;
+    if (/[\r\n]/u.test(value)) {
+      this.port.notify("停点只记一句，请去掉换行再保存", "warning");
       return;
     }
     void this.pauseWithStop(value, this.anchor);
@@ -901,23 +1023,38 @@ export class QuietFocusCapsule {
 
   private async pauseWithStop(stopNote: string, anchor: FocusAnchor | null): Promise<void> {
     if (!this.session) return;
-    const session = this.session;
-    const sessionId = session.id;
+    const sessionId = this.session.id;
     this.saving = true;
     try {
-      await this.dispatchTime({
+      if (!await this.dispatchTime({
         type: "pause-focus",
         sessionId,
         ...(stopNote ? { stopNote } : {}),
         ...(anchor?.uuid ? { lastBlockUuid: anchor.uuid } : {}),
-      });
-      if (this.disposed || this.session?.id !== sessionId) return;
-      this.closeSlip(false);
-      if (stopNote && this.port.onSaveStop) {
-        await Promise.resolve(this.port.onSaveStop(this.session, stopNote, anchor)).catch(() => undefined);
+      })) return;
+      if (this.disposed || this.session?.id !== sessionId || this.session.status !== "paused") return;
+      if (stopNote && this.session.stopNote !== stopNote) {
+        this.port.notify("已暂停，停点尚未确认，请保留这句话", "warning");
+        return;
       }
-      if (stopNote) {
-        this.port.notify("已暂停专注并写入停点", "success");
+      if (stopNote && this.port.onSaveStop) {
+        const saved = await Promise.resolve().then(() => this.port.onSaveStop!(this.session!, stopNote, anchor)).catch(() => false);
+        if (this.disposed || this.session?.id !== sessionId) return;
+        if (saved !== true) {
+          this.port.notify("已暂停，原页停点未确认。文字还在，可重试", "warning");
+          return;
+        }
+        this.port.notify("已暂停，停点已写入原页", "success");
+      }
+      if (stopNote && this.stopInput.trim() !== stopNote) return;
+      if (stopNote) this.stopInput = "";
+      this.closeSlip(false);
+      if (!stopNote && anchor?.uuid && this.port.onReadAnchorDraft) {
+        const line = await this.port.onReadAnchorDraft(anchor.uuid, this.session).catch(() => undefined);
+        if (!this.disposed && this.session?.id === sessionId && line) {
+          this.draft = line;
+          if (!this.port.isComposing?.() && !this.slip) this.render();
+        }
       }
     } finally {
       this.saving = false;

@@ -83,7 +83,7 @@ export class WorkViewShell {
     const pendingReview=state.attention&&!state.review;
     this.menu.trigger.classList.toggle("wb-attention",pendingReview);
     this.menu.trigger.setAttribute("aria-label",pendingReview?"更多工作选项（有阶段记录待核对）":"更多工作选项");
-    this.native.title = state.draft ? "回到当前 Logseq 原生输入" : state.identity?.scope.kind === "page" ? "在 Logseq 编辑页面的第一个块" : "在 Logseq 编辑当前工作的根块";
+    this.native.title = state.draft ? "回到当前 Logseq 原生输入" : "打开原文停点或第一段正文";
     this.review.hidden = !state.reviewAvailable || !state.review; this.review.disabled = !state.identity;
     set(this.review, "结束审阅");
     this.review.setAttribute("aria-expanded", String(state.review)); this.review.classList.toggle("wb-attention", state.attention);

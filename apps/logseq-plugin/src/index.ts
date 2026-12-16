@@ -6,10 +6,11 @@ import { WorkspaceError, sameWorkScope, workKey, workRecord, type AgentWorkScope
 import type { ActiveFocusSession, StageWorkTarget } from "@task-copilot/stage-runtime";
 import { GlobalStageOverlay } from "./features/stage/overlay.ts";
 import { QuietFocusCapsule } from "./features/stage/focus-capsule.ts";
-import { FocusAnchorController } from "./features/stage/focus-anchor.ts";
+import { FocusAnchorController, type FocusAnchor, type FocusNavigationResult } from "./features/stage/focus-anchor.ts";
+import { explicitJournalDay, focusSessionForGraph } from "./features/stage/host-navigation.ts";
 import { FlowMode } from "./features/stage/flow-mode.ts";
 import { FreeNotesController } from "./features/stage/free-notes.ts";
-import { appendEveningNote, collectJournalFootprints } from "./features/stage/evening-journal.ts";
+import { appendEveningNote, collectJournalFootprints, readProjectFreeNotes } from "./features/stage/evening-journal.ts";
 import { findJournalPageByDay, journalDayFromMs, readRecentJournalBlocks } from "./features/agent-workspace/journal-inbox.ts";
 import { graphIdentity } from "./graph-adapter.ts";
 import { LogseqContentAdapter } from "./features/content-writeback/logseq-adapter.ts";
@@ -213,6 +214,7 @@ async function main(): Promise<void> {
   catalogRef = catalog;
   removeCatalog = catalog.dispose;
   interface PreFocusScene {
+    graphId: string;
     leftSidebarOpen: boolean;
     rightSidebarOpen: boolean;
     workbenchPanel: string | null;
@@ -226,6 +228,13 @@ async function main(): Promise<void> {
   let preFocusScene: PreFocusScene | null = null;
   let pendingEnterFocus: Promise<void> | null = null;
   let enteredFocusSessionId: string | null = null;
+  let pendingRestore: Promise<boolean> | null = null;
+  const readStageGraphId = async (): Promise<string | null> => {
+    const graph = await logseq.App.getCurrentGraph().catch(() => null);
+    return graph ? graphIdentity(graph) : null;
+  };
+  const stageIsComposing = () => Boolean(focusAnchor?.isComposing || flowMode?.isComposing);
+  const isStageGraph = async (graphId: string) => !disposed && !stageIsComposing() && await readStageGraphId() === graphId;
 
   const captureCurrentPage = async (): Promise<PreFocusScene["page"]> => {
     try {
@@ -260,11 +269,14 @@ async function main(): Promise<void> {
     }
   };
 
-  const enterFocusMode = (session: { id: string }): Promise<void> => {
+  const enterFocusMode = (session: { id: string }, isFresh = () => true): Promise<void> => {
     if (enteredFocusSessionId === session.id && pendingEnterFocus) return pendingEnterFocus;
     enteredFocusSessionId = session.id;
     const task = (async () => {
-      if (!preFocusScene) {
+      if (pendingRestore) await pendingRestore.catch(() => false);
+      const graphId = await readStageGraphId();
+      if (!graphId || !await isStageGraph(graphId) || !isFresh() || enteredFocusSessionId !== session.id) return;
+      if (!preFocusScene || preFocusScene.graphId !== graphId) {
         const doc = hostDocument();
         const leftSidebarOpen =
           isHostSidebarVisible("#left-sidebar") ||
@@ -272,7 +284,9 @@ async function main(): Promise<void> {
         const rightSidebarOpen = isHostSidebarVisible(".cp__right-sidebar");
         const workbenchPanel = panels.active;
         const page = await captureCurrentPage();
+        if (!await isStageGraph(graphId) || !isFresh() || enteredFocusSessionId !== session.id) return;
         preFocusScene = {
+          graphId,
           leftSidebarOpen,
           rightSidebarOpen,
           workbenchPanel,
@@ -286,52 +300,115 @@ async function main(): Promise<void> {
     return task;
   };
 
-  const restorePreFocusScene = async () => {
-    if (pendingEnterFocus) await pendingEnterFocus.catch(() => undefined);
-    pendingEnterFocus = null;
-    enteredFocusSessionId = null;
-    const scene = preFocusScene;
-    preFocusScene = null;
-    if (!scene || disposed) return;
-    try { logseq.App.setLeftSidebarVisible(scene.leftSidebarOpen); } catch { /* ignore */ }
-    try { logseq.App.setRightSidebarVisible(scene.rightSidebarOpen); } catch { /* ignore */ }
-    if (scene.navigatedByFocus && scene.page) {
+  const restorePreFocusScene = (): Promise<boolean> => {
+    if (pendingRestore) return pendingRestore;
+    const task = (async () => {
+      if (pendingEnterFocus) await pendingEnterFocus.catch(() => undefined);
+      pendingEnterFocus = null;
+      enteredFocusSessionId = null;
+      const scene = preFocusScene;
+      preFocusScene = null;
+      if (!scene || !hostDocument() || !await isStageGraph(scene.graphId)) return false;
       try {
-        if (scene.page.kind === "home") {
-          logseq.App.pushState("home");
-        } else if (scene.page.kind === "page") {
-          logseq.App.pushState("page", { name: scene.page.name });
-        } else {
-          logseq.App.pushState("page", { name: scene.page.uuid });
+        if (scene.navigatedByFocus) {
+          if (!scene.page) return false;
+          const page = scene.page;
+          if (page.kind === "home") logseq.App.pushState("home");
+          else logseq.App.pushState("page", { name: page.kind === "page" ? page.name : page.uuid });
+          const routeMatches = async () => {
+            const current = await captureCurrentPage();
+            if (page.kind === "home") return current?.kind === "home";
+            if (page.kind === "block") return current?.kind === "block" && current.uuid === page.uuid;
+            return current?.kind === "page" && current.name.toLowerCase() === page.name.toLowerCase();
+          };
+          if (!await waitForStageHost(scene.graphId, routeMatches)) return false;
         }
+        if (!await isStageGraph(scene.graphId)) return false;
+        logseq.App.setLeftSidebarVisible(scene.leftSidebarOpen);
+        logseq.App.setRightSidebarVisible(scene.rightSidebarOpen);
+        if (scene.workbenchPanel && !globalStage?.isOpen) {
+          if (scene.workbenchPanel === "work" && work) await work.openToolbar();
+          else if (scene.workbenchPanel === "search" && workSearch) await workSearch.open();
+          else if (scene.workbenchPanel === "materials" && materials) await materials.library(null);
+          else if (scene.workbenchPanel === "tasks") await openTaskCenter();
+          else return false;
+        }
+        return await waitForStageHost(scene.graphId, () => {
+          const left = isHostSidebarVisible("#left-sidebar") ||
+            Boolean(hostDocument()?.querySelector("#main-container.is-left-sidebar-open"));
+          return left === scene.leftSidebarOpen && isHostSidebarVisible(".cp__right-sidebar") === scene.rightSidebarOpen &&
+            (panels.active ?? null) === scene.workbenchPanel;
+        });
       } catch {
-        // ignore navigation failure on exit
+        return false;
       }
-    }
-    if (!globalStage?.isOpen && scene.workbenchPanel) {
-      try {
-        if (scene.workbenchPanel === "work") await work?.openToolbar();
-        else if (scene.workbenchPanel === "search") await workSearch?.open();
-        else if (scene.workbenchPanel === "materials") await materials?.library(null);
-        else if (scene.workbenchPanel === "tasks") await openTaskCenter();
-      } catch {
-        // ignore panel reopen error
-      }
-    }
+    })();
+    pendingRestore = task;
+    void task.finally(() => { if (pendingRestore === task) pendingRestore = null; });
+    return task;
   };
+
+  async function waitForStageHost(graphId: string, matches: () => boolean | Promise<boolean>): Promise<boolean> {
+    const deadline = performance.now() + 620;
+    do {
+      if (!await isStageGraph(graphId)) return false;
+      if (await matches()) return await isStageGraph(graphId);
+      await new Promise(resolve => window.setTimeout(resolve, 32));
+    } while (performance.now() < deadline);
+    return false;
+  }
 
   focusAnchor = new FocusAnchorController();
   flowMode = new FlowMode();
   freeNotes = new FreeNotesController(focusAnchor, report, () => flowMode?.showChrome());
-  const navigateFocusWork = async (session: ActiveFocusSession): Promise<boolean> => {
-    await enterFocusMode(session);
-    if (session.workRef?.kind !== "logseq" || !session.workRef.rootUuid) return true;
-    if (preFocusScene) preFocusScene.navigatedByFocus = true;
-    try {
-      return await focusAnchor!.openFocusWork(session);
-    } catch {
-      return false;
+  const resolveFocusSession = async (session: ActiveFocusSession): Promise<ActiveFocusSession | null> => {
+    const graphId = await readStageGraphId();
+    if (!graphId || disposed || stageIsComposing()) return null;
+    const immediate = focusSessionForGraph(session, graphId);
+    if (session.workRef && !immediate) return null;
+    const snapshot = await catalog.read().catch(() => undefined);
+    if (!await isStageGraph(graphId)) return null;
+    const resolved = focusSessionForGraph(session, graphId, snapshot);
+    const ref = resolved?.workRef;
+    if (!resolved || ref?.kind !== "logseq" || ref.sourceKind !== "page" || snapshot?.graphId !== graphId) return resolved;
+    const live = snapshot.works.find(entry => workKey(entry.workRef) === workKey(ref));
+    return live?.pageSourceUuid ? { ...resolved, workRef: { ...ref, rootUuid: live.pageSourceUuid } } : resolved;
+  };
+
+  let focusNavigation: { key: string; result: Promise<boolean> } | null = null;
+  const reportStageNavigation = (result: FocusNavigationResult) => {
+    if (result.message && result.status !== "aborted") {
+      void logseq.UI.showMsg(result.message, result.status === "located" ? "success" : "warning");
     }
+    return result.status === "edited" || result.status === "located";
+  };
+  const navigateFocusWork = (session: ActiveFocusSession): Promise<boolean> => {
+    const key = `${session.id}:${session.pendingNavigationAt ?? session.resumedAt}`;
+    if (focusNavigation?.key === key) return focusNavigation.result;
+    const isFresh = focusAnchor!.beginNavigationIntent();
+    const result = (async () => {
+      const resolved = await resolveFocusSession(session);
+      if (!isFresh()) return false;
+      if (!resolved) {
+        if (!disposed && !stageIsComposing()) void logseq.UI.showMsg("没有可核验的原文，先留在此页。", "warning");
+        return false;
+      }
+      await enterFocusMode(session, isFresh);
+      if (!isFresh()) return false;
+      if (preFocusScene) preFocusScene.navigatedByFocus = true;
+      return reportStageNavigation(await focusAnchor!.navigateFocusWork(resolved));
+    })().catch(() => false);
+    focusNavigation = { key, result };
+    void result.finally(() => { if (focusNavigation?.result === result) focusNavigation = null; });
+    return result;
+  };
+  const returnToStageAnchor = async (anchor: FocusAnchor | null, session: ActiveFocusSession | null): Promise<FocusNavigationResult> => {
+    if (!session || (!session.workRef && !session.projectWorkKey)) return await focusAnchor!.navigateToAnchor(anchor);
+    const isFresh = focusAnchor!.beginNavigationIntent();
+    const resolved = await resolveFocusSession(session);
+    if (!isFresh()) return { status: "aborted" };
+    return resolved ? await focusAnchor!.navigateFocusWork(resolved, anchor) :
+      { status: "missing", message: "找不到可核验的原段，留在此页。" };
   };
   focusCapsule = new QuietFocusCapsule({
     fetchSnapshot: async () => {
@@ -351,22 +428,25 @@ async function main(): Promise<void> {
       return await navigateFocusWork(session);
     },
     onEnterFocusMode: async session => {
-      await enterFocusMode(session);
+      if (session.pendingNavigationAt !== undefined && (session.workRef || session.projectWorkKey)) {
+        await enterFocusMode(session);
+      }
     },
     onZenModeChange: async enabled => {
       await applyZenDistractionHide(enabled);
     },
-    onExitFocusMode: async () => {
-      await restorePreFocusScene();
-    },
+    onExitFocusMode: restorePreFocusScene,
     onCaptureAnchor: () => focusAnchor!.captureAnchorWithFallback(),
-    onReturnToAnchor: async anchor => {
-      await focusAnchor!.returnToAnchor(anchor, true);
-    },
+    onReturnToAnchor: returnToStageAnchor,
     onSaveStop: async (session, stopNote, anchor) => {
-      await focusAnchor!.saveControlledStopBlock(session, stopNote, anchor);
+      const resolved = session.workRef || session.projectWorkKey ? await resolveFocusSession(session) : session;
+      return resolved ? await focusAnchor!.saveControlledStopBlock(resolved, stopNote, anchor) : false;
     },
-    onReadAnchorDraft: (uuid, session) => focusAnchor!.readAnchorDraft(uuid, session),
+    onReadAnchorDraft: async (uuid, session) => {
+      const target = session && (session.workRef || session.projectWorkKey) ? await resolveFocusSession(session) : session;
+      if (!target && session) return undefined;
+      return await focusAnchor!.readAnchorDraft(uuid, target);
+    },
     isComposing: () => Boolean(focusAnchor?.isComposing || flowMode?.isComposing),
     isParagraphFocusEnabled: () => flowMode?.isParagraphFocusEnabled ?? true,
     onToggleParagraphFocus: () => flowMode?.toggleParagraphFocus() ?? false,
@@ -399,18 +479,33 @@ async function main(): Promise<void> {
     const scope = await resolveStageTargetScope(target);
     await agentWorkspace!.local.openWork(scope, "continue", false, undefined, "dsh");
   };
-  const openStageTargetInLogseq = async (target: StageWorkTarget): Promise<void> => {
-    if (target.lastBlockUuid && focusAnchor) {
-      const opened = await focusAnchor.openTarget(target).catch(() => false);
-      if (opened) return;
+  const openStageTargetInLogseq = async (target: StageWorkTarget): Promise<boolean> => {
+    const isFresh = focusAnchor!.beginNavigationIntent();
+    const graphId = await readStageGraphId();
+    if (!graphId || !await isStageGraph(graphId) || !isFresh()) return false;
+    if (target.workRef.kind !== "logseq" || target.workRef.graphId !== graphId) {
+      return reportStageNavigation({ status: "missing", message: "没有这个图谱里的原文，留在此页。" });
     }
-    if (!work) return;
-    if (target.workRef.kind === "logseq") {
-      if (target.workRef.sourceKind === "page") await work.openPage(target.title);
-      else await work.open(target.workRef.rootUuid);
-      return;
-    }
-    await work.openPage(target.title);
+    const ref = target.workRef;
+    const snapshot = ref.sourceKind === "page" ? await catalog.read().catch(() => undefined) : undefined;
+    if (!await isStageGraph(graphId) || !isFresh()) return false;
+    const page = snapshot?.graphId === graphId ? snapshot.works.find(entry => workKey(entry.workRef) === workKey(ref)) : null;
+    return reportStageNavigation(await focusAnchor!.navigateTarget(
+      page?.pageSourceUuid ? { ...target, workRef: { ...ref, rootUuid: page.pageSourceUuid } } : target,
+    ));
+  };
+  const openJournalFromStage = async (): Promise<boolean> => {
+    const graphId = await readStageGraphId();
+    if (!graphId || !await isStageGraph(graphId)) return false;
+    const day = journalDayFromMs(Date.now());
+    const page = await findJournalPageByDay(day);
+    const name = page?.originalName ?? page?.name;
+    if (!name || !await isStageGraph(graphId)) return false;
+    logseq.App.pushState("page", { name });
+    return await waitForStageHost(graphId, async () => {
+      const current = await logseq.Editor.getCurrentPage();
+      return current?.["journal?"] === true && current.journalDay === day;
+    });
   };
   globalStage = new GlobalStageOverlay({
     remote: {
@@ -434,9 +529,9 @@ async function main(): Promise<void> {
     openInDsh: async target => {
       await openStageTargetInDsh(target);
     },
-    openTargetInLogseq: async target => {
-      await openStageTargetInLogseq(target);
-    },
+    openTargetInLogseq: openStageTargetInLogseq,
+    openJournal: openJournalFromStage,
+    readGraphId: readStageGraphId,
     discussInDsh: async (summary) => {
       try {
         const res = await agentWorkspace!.local.stageOpenDsh();
@@ -452,26 +547,24 @@ async function main(): Promise<void> {
       await copyMaterialLink(summary).catch(() => undefined);
       throw new Error("未能取得 DSH 入口，已复制当前画面摘要到剪贴板。");
     },
-    openFocusWork: async session => {
-      await navigateFocusWork(session);
-    },
+    openFocusWork: navigateFocusWork,
     onSnapshot: snap => {
       focusCapsule?.syncFromSnapshot(snap);
     },
     promoteTodo: async (item, project) => {
       const text = `TODO ${item.title}`;
-      if (project?.workRef.kind === "logseq") {
-        if (project.workRef.sourceKind === "page") {
-          await logseq.Editor.appendBlockInPage(project.title, text);
-          return;
-        }
-        await logseq.Editor.insertBlock(project.workRef.rootUuid, text, { sibling: false });
-        return;
-      }
-      const root = currentWorkRoot();
-      if (root) {
-        await logseq.Editor.insertBlock(root, text, { sibling: false });
-        return;
+      const graphId = await readStageGraphId();
+      if (!graphId || !await isStageGraph(graphId)) throw new Error("未能核验当前图谱，未写入 TODO。");
+      const ref = project?.workRef;
+      if (ref?.kind === "logseq" && ref.graphId !== graphId) throw new Error("原项目不在当前图谱，未写入 TODO。");
+      const root = ref?.kind === "logseq" ? ref.rootUuid : currentWorkRoot();
+      const created = ref?.kind === "logseq" && ref.sourceKind === "page"
+        ? await logseq.Editor.appendBlockInPage(project!.title, text)
+        : root ? await logseq.Editor.insertBlock(root, text, { sibling: false }) : null;
+      if (created?.uuid) {
+        const actual = await logseq.Editor.getBlock(created.uuid).catch(() => null);
+        if (actual?.content === text && await isStageGraph(graphId)) return;
+        throw new Error("未能确认 TODO 已写入。请先查看原处，避免重写。");
       }
       throw new Error("请先在 Logseq 打开目标项目页或块后再写入 TODO。");
     },
@@ -484,6 +577,7 @@ async function main(): Promise<void> {
     onCloseSurface: () => {
       leaveFullscreenMainUI();
     },
+    readProjectFreeNotes,
     readLocalTodayJournal: async () => {
       const graph = await logseq.App.getCurrentGraph();
       if (!graph) return null;
@@ -495,18 +589,19 @@ async function main(): Promise<void> {
       const graph = await logseq.App.getCurrentGraph();
       if (!graph) throw new Error("未检测到当前图谱");
       const graphId = graphIdentity(graph);
-      if (input.graphId && input.graphId !== graphId) throw new Error("当前图谱已切换");
-      const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(input.date.trim());
-      const targetDay = match ? Number(`${match[1]}${match[2]}${match[3]}`) : journalDayFromMs(Date.now());
+      if (!input.graphId || input.graphId !== graphId) throw new Error("当前图谱不匹配，未写入手记。");
+      const targetDay = explicitJournalDay(input.date);
+      if (targetDay === null) throw new Error("目标日记日期未核验，未写入手记。");
       const found = await findJournalPageByDay(targetDay);
-      const pages = found ? [found] : [];
-      await appendEveningNote({
+      if (!await isStageGraph(graphId)) throw new Error("当前图谱已切换，未写入手记。");
+      const result = await appendEveningNote({
         uuid: input.requestId,
         text: input.text,
         journalDate: input.date,
         graphId,
-        pages,
+        pages: found ? [found] : [],
       });
+      if (!result) throw new Error("未能确认手记已写入，草稿仍保留。");
     },
     notify: (message, status) => {
       void logseq.UI.showMsg(message, status ?? "success");

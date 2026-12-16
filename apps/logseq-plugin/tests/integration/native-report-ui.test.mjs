@@ -482,3 +482,16 @@ test('a deleted report source leaves no orphan paragraph; unchanged bodies and c
     assert.equal((await f.work.reportAPI.openNative(old)).ok,false);assert.deepEqual(f.nativeCalls,[]);assert.equal(f.work.snapshot().root,'root');
   } finally {await f.close();}
 });
+
+test('the writing entry lands on native body, not the project property row',async()=>{
+  const f=await reportFixture(1400);
+  try {
+    f.content('root','PARA:: [[PARA/Project]]\nAreas:: [[港口运维]]\nstate:: active');
+    f.content('b0','status:: waiting');
+    await f.tick();
+    f.work.panel.root.querySelector('.wb-write-entry').click();
+    await nativeReady(f,'b1');
+    assert.deepEqual(f.nativeCalls,[['locate','b1','fixture'],['edit','b1']]);
+    assert.equal(f.blocks.get('root').content,'PARA:: [[PARA/Project]]\nAreas:: [[港口运维]]\nstate:: active');
+  } finally {await f.close();}
+});

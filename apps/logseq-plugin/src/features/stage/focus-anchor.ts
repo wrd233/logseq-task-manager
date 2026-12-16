@@ -4,11 +4,17 @@ import { graphIdentity } from "../../graph-adapter.ts";
 import { hostDocument } from "../../host/panel-host.ts";
 import { currentGraphIsDb, ensurePersistentSourceIdentity } from "../../source-identity.ts";
 import { journalDayFromMs } from "../agent-workspace/journal-inbox.ts";
+import {
+  ensureAnchorStyle,
+  isPageProperty,
+  navigateBlockInView,
+  restoreMountedCaret,
+  writingBlocks,
+  type FocusAnchor,
+  type FocusNavigationResult,
+} from "./focus-navigation.ts";
 
-export interface FocusAnchor {
-  uuid: string;
-  start?: number;
-}
+export { jumpToBlockWithBeacon, type FocusAnchor, type FocusNavigationResult } from "./focus-navigation.ts";
 
 export interface FocusStopRecord {
   uuid: string;
@@ -18,25 +24,8 @@ export interface FocusStopRecord {
 
 export const STOP_ANCHOR_PROPERTY = "tc-stop-anchor";
 
-const BEACON_STYLE_ID = "tcs-lsq-beacon-style";
-const BEACON_CSS = `
-.ls-block.tc-beacon > .block-main-container,
-.ls-block.tc-beacon {
-  animation: tc-beacon-glow 1.5s ease-out;
-}
-@keyframes tc-beacon-glow {
-  0% { background: color-mix(in srgb, var(--ls-link-text-color, #316292) 22%, transparent); border-radius: 6px; }
-  35% { background: color-mix(in srgb, var(--ls-link-text-color, #316292) 14%, transparent); border-radius: 6px; }
-  100% { background: transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ls-block.tc-beacon > .block-main-container,
-  .ls-block.tc-beacon { animation: none; }
-}
-`;
-
 export function parseControlledStopBlock(block: { uuid?: string; content?: string } | null | undefined): FocusStopRecord | null {
-  if (!block?.uuid || typeof block.content !== "string") return null;
+  if (!block?.uuid || typeof block.content !== "string" || !block.content.startsWith("上次停点 · ")) return null;
   const match = new RegExp(`^${STOP_ANCHOR_PROPERTY}::\\s*(\\S+)`, "mu").exec(block.content);
   if (!match?.[1]) return null;
   const text = block.content.split("\n", 1)[0]?.replace(/^上次停点 · /u, "").trim() ?? "";
@@ -53,7 +42,7 @@ export function captureEditingAnchorFromDoc(doc: Document | null): FocusAnchor |
   const editor =
     active?.closest?.(".editor-wrapper textarea") as HTMLTextAreaElement | null
     ?? (active?.tagName === "TEXTAREA" ? (active as HTMLTextAreaElement) : null)
-    ?? doc.querySelector<HTMLTextAreaElement>(".editor-wrapper textarea");
+    ?? (active && active !== doc.body ? null : doc.querySelector<HTMLTextAreaElement>(".editor-wrapper textarea"));
   const blockEl = (editor ?? active)?.closest?.(".ls-block[blockid]") as HTMLElement | null;
   const uuid = blockEl?.getAttribute("blockid")?.trim();
   if (!uuid) return null;
@@ -61,89 +50,29 @@ export function captureEditingAnchorFromDoc(doc: Document | null): FocusAnchor |
   return { uuid, ...(start !== undefined ? { start } : {}) };
 }
 
-function hostWindow(doc: Document): Window {
-  return doc.defaultView ?? window;
-}
-
-function ensureBeaconStyle(doc: Document): void {
-  const existing = doc.getElementById(BEACON_STYLE_ID);
-  if (existing) {
-    if (existing.textContent !== BEACON_CSS) existing.textContent = BEACON_CSS;
-    return;
-  }
-  const style = doc.createElement("style");
-  style.id = BEACON_STYLE_ID;
-  style.textContent = BEACON_CSS;
-  doc.head.appendChild(style);
-}
-
-function triggerBlockBeacon(doc: Document, blockEl: HTMLElement): void {
-  ensureBeaconStyle(doc);
-  blockEl.classList.remove("tc-beacon");
-  void blockEl.offsetWidth;
-  blockEl.classList.add("tc-beacon");
-  const win = hostWindow(doc);
-  win.setTimeout(() => {
-    blockEl.classList.remove("tc-beacon");
-  }, 1550);
-}
-
-/**
- * Waits up to maxWaitMs (default 600ms) for the target Logseq block DOM node to mount,
- * focuses it cleanly without interrupting IME composition, and triggers a 1.5s soft glow.
- */
-export async function jumpToBlockWithBeacon(
-  doc: Document | null,
-  anchor: FocusAnchor,
-  editBlock: (anchor: FocusAnchor) => Promise<void>,
-  options: {
-    isComposing?: () => boolean;
-    routeStillMatches?: () => boolean;
-    beacon?: boolean;
-    maxWaitMs?: number;
-    stepMs?: number;
-  } = {},
-): Promise<boolean> {
-  if (!doc || !anchor.uuid || options.isComposing?.()) return false;
-  const maxWaitMs = options.maxWaitMs ?? 600;
-  const stepMs = options.stepMs ?? 50;
-  const win = hostWindow(doc);
-  const selector = `.ls-block[blockid="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(anchor.uuid) : anchor.uuid.replace(/["\\]/g, "\\$&")}"]`;
-
-  let blockEl = doc.querySelector<HTMLElement>(selector);
-  const deadline = Date.now() + maxWaitMs;
-  while (!blockEl && Date.now() < deadline) {
-    if (options.isComposing?.()) return false;
-    if (options.routeStillMatches && !options.routeStillMatches()) return false;
-    await new Promise<void>((resolve) => win.setTimeout(resolve, stepMs));
-    blockEl = doc.querySelector<HTMLElement>(selector);
-  }
-
-  if (options.isComposing?.()) return false;
-  if (options.routeStillMatches && !options.routeStillMatches()) return false;
-  if (!blockEl) return false;
-
-  try {
-    blockEl.scrollIntoView?.({ block: "center", behavior: "smooth" });
-  } catch {
-    // happy-dom or restricted scroll container
-  }
-  try {
-    await editBlock(anchor);
-  } catch {
-    // Fail open: still show beacon so the user immediately sees the target block
-  }
-  if (options.beacon !== false) {
-    triggerBlockBeacon(doc, blockEl);
-  }
-  return true;
-}
-
 interface ResolvedContainer {
   graphId: string;
   kind: "page" | "block";
   uuid: string;
   routeName: string;
+  root?: BlockEntity;
+}
+
+type NavigationTarget = Pick<StageWorkTarget, "workRef" | "title" | "pageTitle" | "lastBlockUuid">;
+const ABORTED = { status: "aborted" } as const;
+const NO_SOURCE = { status: "missing", message: "没有找到原文，留在此页" } as const;
+
+async function graphIdNow(): Promise<string | null> {
+  const graph = await logseq.App.getCurrentGraph();
+  return graph ? graphIdentity(graph) : null;
+}
+
+function pageContainer(graphId: string, page: PageEntity): ResolvedContainer {
+  return { graphId, kind: "page", uuid: page.uuid, routeName: page.originalName ?? page.name };
+}
+
+function controlledStops(rows: BlockEntity[]): FocusStopRecord[] {
+  return rows.map(parseControlledStopBlock).filter((stop): stop is FocusStopRecord => !!stop);
 }
 
 export class FocusAnchorController {
@@ -151,14 +80,32 @@ export class FocusAnchorController {
   private readonly anchors = new Map<string, string>();
   private composing = false;
   private navigationSeq = 0;
+  private lookup: { started: boolean } | null = null;
+  private graphEpoch = 0;
+  private readonly captures = new WeakMap<FocusAnchor, {
+    epoch: number;
+    route: string;
+    graph: Promise<string | null>;
+    editor: Element | null;
+  }>();
+  private stopQueue = Promise.resolve(false);
+  private unsubscribeGraph?: () => void;
   private disposed = false;
 
   constructor(doc?: Document | null) {
     this.doc = doc !== undefined ? doc : hostDocument();
-    if (this.doc) {
-      this.doc.addEventListener("compositionstart", this.onCompositionStart, true);
-      this.doc.addEventListener("compositionend", this.onCompositionEnd, true);
-      this.doc.addEventListener("click", this.onNativeStopBlockClick, true);
+    if (this.doc) ensureAnchorStyle(this.doc);
+    this.doc?.addEventListener("compositionstart", this.onCompositionStart, true);
+    this.doc?.addEventListener("compositionend", this.onCompositionEnd, true);
+    this.doc?.addEventListener("click", this.onNativeStopBlockClick, true);
+    this.doc?.addEventListener("pointerdown", this.cancelNavigation, true);
+    this.doc?.addEventListener("keydown", this.cancelNavigation, true);
+    if (typeof logseq !== "undefined") {
+      const remove = logseq.App?.onCurrentGraphChanged?.(() => {
+        this.graphEpoch++;
+        this.cancelNavigation();
+      });
+      if (typeof remove === "function") this.unsubscribeGraph = remove;
     }
   }
 
@@ -170,7 +117,24 @@ export class FocusAnchorController {
     return this.doc;
   }
 
+  /** Guard work-key/catalog resolution before a concrete destination is available. */
+  beginNavigationIntent(): () => boolean {
+    this.cancelNavigation();
+    const route = this.route();
+    const token = { started: false };
+    this.lookup = token;
+    return () => !this.composing && !this.disposed && this.lookup === token
+      && (token.started || this.route() === route);
+  }
+
+  /** A later keystroke, route change or command always belongs to the writer. */
+  cancelNavigation = (): void => {
+    this.lookup = null;
+    this.navigationSeq++;
+  };
+
   private onCompositionStart = (): void => {
+    this.cancelNavigation();
     this.composing = true;
   };
 
@@ -181,24 +145,21 @@ export class FocusAnchorController {
   private onNativeStopBlockClick = (event: MouseEvent): void => {
     if (this.composing || this.disposed) return;
     const target = event.target as Element | null;
-    const blockEl = target?.closest?.(".block-content")?.closest?.(".ls-block[blockid]") as HTMLElement | null;
-    const uuid = blockEl?.getAttribute("blockid");
-    if (!uuid) return;
-    const text = blockEl?.textContent ?? "";
-    if (!text.includes("上次停点 ·") && !text.includes(STOP_ANCHOR_PROPERTY)) return;
-    void logseq.Editor.getBlock(uuid)
-      .then((blk) => {
-        const stop = parseControlledStopBlock(blk);
-        if (!stop?.anchor) return;
-        event.preventDefault();
-        event.stopPropagation();
-        return this.returnToAnchor({ uuid: stop.anchor }, true);
-      })
-      .catch(() => undefined);
+    const block = target?.closest?.(".block-content")?.closest?.(".ls-block[blockid]");
+    const uuid = block?.getAttribute("blockid");
+    if (!uuid || !block?.textContent?.includes("上次停点 ·")) return;
+    const ticket = this.navigationSeq;
+    const route = this.route();
+    void logseq.Editor.getBlock(uuid).then(async row => {
+      const stop = parseControlledStopBlock(row);
+      if (!stop?.anchor || ticket !== this.navigationSeq || route !== this.route() || !block.isConnected) return;
+      const result = await this.navigateToAnchor({ uuid: stop.anchor });
+      if (result.message) void logseq.UI.showMsg(result.message, result.status === "located" ? "success" : "warning");
+    }).catch(() => undefined);
   };
 
   private storageKey(container: ResolvedContainer): string {
-    const id = container.kind === "page" ? container.routeName.toLowerCase() : container.uuid;
+    const id = container.uuid;
     return `${container.graphId}/${container.kind}/${id}`;
   }
 
@@ -221,117 +182,114 @@ export class FocusAnchorController {
     }
   }
 
+  private bindCapture(anchor: FocusAnchor): FocusAnchor {
+    this.captures.set(anchor, {
+      epoch: this.graphEpoch, route: this.route(),
+      graph: graphIdNow().catch(() => null), editor: this.doc?.activeElement ?? null,
+    });
+    return anchor;
+  }
+
   captureAnchor(): FocusAnchor | null {
-    return captureEditingAnchorFromDoc(this.doc);
+    if (this.composing || this.disposed) return null;
+    const anchor = captureEditingAnchorFromDoc(this.doc);
+    return anchor ? this.bindCapture(anchor) : null;
   }
 
   async captureAnchorWithFallback(): Promise<FocusAnchor | null> {
     const fromDom = this.captureAnchor();
-    if (fromDom) return fromDom;
+    if (fromDom || this.composing || this.disposed) return fromDom;
+    const ticket = this.navigationSeq;
+    const route = this.route();
     try {
       const current = await logseq.Editor.getCurrentBlock();
-      if (current?.uuid) return { uuid: current.uuid };
-    } catch {
-      // fail open
-    }
+      if (current?.uuid && ticket === this.navigationSeq && route === this.route()) {
+        return this.bindCapture({ uuid: current.uuid });
+      }
+    } catch { /* No native editing context to restore. */ }
     return null;
   }
 
   private async resolveCurrentContainer(): Promise<ResolvedContainer | null> {
-    try {
-      const graph = await logseq.App.getCurrentGraph();
-      if (!graph) return null;
-      const graphId = graphIdentity(graph);
-      const current = await logseq.Editor.getCurrentPage();
-      if (current && "name" in current && typeof current.name === "string" && current.uuid) {
-        const page = current as PageEntity;
-        const routeName = page.originalName ?? page.name;
-        return { graphId, kind: "page", uuid: page.uuid, routeName };
-      }
-      if (current && "uuid" in current && typeof current.uuid === "string") {
-        return { graphId, kind: "block", uuid: current.uuid, routeName: current.uuid };
-      }
-      const today = journalDayFromMs(Date.now());
-      const pages = (await logseq.Editor.getAllPages().catch(() => [])) ?? [];
-      const journal = pages.find((p) => p["journal?"] && p.journalDay === today);
-      if (journal?.uuid) {
-        const routeName = journal.originalName ?? journal.name;
-        return { graphId, kind: "page", uuid: journal.uuid, routeName };
-      }
-    } catch {
-      // fail open
+    const graphId = await graphIdNow();
+    if (!graphId) return null;
+    const current = await logseq.Editor.getCurrentPage();
+    if (current?.uuid && typeof current.name === "string") return pageContainer(graphId, current as PageEntity);
+    if (current?.uuid) {
+      return { graphId, kind: "block", uuid: current.uuid, routeName: current.uuid, root: current as BlockEntity };
     }
-    return null;
+    if (!["", "#/", "#/journals"].includes(this.route())) return null;
+    const today = journalDayFromMs(Date.now());
+    const pages = await logseq.Editor.getAllPages();
+    const journal = pages?.find(p => p["journal?"] && p.journalDay === today);
+    return journal?.uuid ? pageContainer(graphId, journal) : null;
   }
 
-  private async resolveTargetContainer(target: {
-    workRef?: { kind: string; graphId?: string; rootUuid?: string; sourceKind?: string } | null;
-    title: string;
-    pageTitle?: string;
-  }): Promise<ResolvedContainer | null> {
-    if (target.workRef?.kind !== "logseq" || !target.workRef.rootUuid) return null;
-    const graph = await logseq.App.getCurrentGraph();
-    if (!graph) return null;
-    const graphId = graphIdentity(graph);
-    if (target.workRef.graphId && graphId !== target.workRef.graphId) return null;
+  private async resolveTargetContainer(target: { workRef?: StageWorkTarget["workRef"] | null }): Promise<ResolvedContainer | null> {
+    const ref = target.workRef;
+    if (ref?.kind !== "logseq" || !ref.rootUuid || !ref.graphId) return null;
+    const graphId = await graphIdNow();
+    if (graphId !== ref.graphId) return null;
+    const uuid = ref.rootUuid;
+    if (ref.sourceKind === "block") {
+      const root = await logseq.Editor.getBlock(uuid);
+      return root?.uuid === uuid ? { graphId, kind: "block", uuid, routeName: uuid, root } : null;
+    }
+    // A selected file-graph page may be identified by a durable block witness.
+    // A remembered display name alone is never authority to write to a same-named page.
+    const page = await logseq.Editor.getPage(uuid);
+    if (page?.uuid === uuid) return pageContainer(graphId, page);
+    const witness = await logseq.Editor.getBlock(uuid);
+    if (witness?.uuid !== uuid || !witness.page?.id) return null;
+    const owner = await logseq.Editor.getPage(witness.page.id);
+    return owner?.uuid && owner.id === witness.page.id ? pageContainer(graphId, owner) : null;
+  }
 
-    if (target.workRef.sourceKind === "block") {
-      const block = await logseq.Editor.getBlock(target.workRef.rootUuid).catch(() => null);
-      if (!block) return null;
-      return { graphId, kind: "block", uuid: block.uuid, routeName: block.uuid };
-    }
-
-    let page = await logseq.Editor.getPage(target.workRef.rootUuid).catch(() => null);
-    if (!page) {
-      const blk = await logseq.Editor.getBlock(target.workRef.rootUuid).catch(() => null);
-      if (blk?.page?.id) page = await logseq.Editor.getPage(blk.page.id).catch(() => null);
-    }
-    if (!page && (target.pageTitle || target.title)) {
-      page = await logseq.Editor.getPage(target.pageTitle ?? target.title).catch(() => null);
-    }
-    if (!page) {
-      return { graphId, kind: "page", uuid: target.workRef.rootUuid, routeName: target.pageTitle ?? target.title };
-    }
-    const routeName = (page as PageEntity).originalName ?? (page as PageEntity).name;
-    return { graphId, kind: "page", uuid: page.uuid, routeName };
+  private route(): string {
+    const hash = this.doc?.defaultView?.location.hash.split("?")[0] ?? "";
+    try { return decodeURIComponent(hash).toLowerCase(); }
+    catch { return hash.toLowerCase(); }
   }
 
   private routeMatches(container: ResolvedContainer): boolean {
-    const hash = this.doc?.defaultView?.location.hash;
-    if (!hash) return true;
-    const path = hash.split("?")[0]?.toLowerCase();
-    return path === `#/page/${encodeURIComponent(container.routeName)}`.toLowerCase();
+    const route = this.route();
+    return !route || route === "#/page/" + container.routeName.toLowerCase();
+  }
+
+  private async onTarget(container: ResolvedContainer): Promise<boolean> {
+    const current = await logseq.Editor.getCurrentPage();
+    if (!this.routeMatches(container)) return false;
+    if (current?.uuid === container.uuid) return true;
+    // Some file-graph releases return the owning page while the route is a block zoom.
+    return container.kind === "block" && !!this.route() && !!current?.id && current.id === container.root?.page?.id;
   }
 
   private async containerChildren(container: ResolvedContainer): Promise<BlockEntity[]> {
     if (container.kind === "page") {
-      return (await logseq.Editor.getPageBlocksTree(container.routeName).catch(() => [])) ?? [];
+      const rows = await logseq.Editor.getPageBlocksTree(container.routeName);
+      if (!rows) throw Error("无法读取原页");
+      return rows;
     }
-    const blk = await logseq.Editor.getBlock(container.uuid, { includeChildren: true }).catch(() => null);
-    return (blk?.children ?? []).filter((child): child is BlockEntity => !Array.isArray(child));
-  }
-
-  private async readStopBlock(container: ResolvedContainer): Promise<FocusStopRecord | null> {
-    for (const block of await this.containerChildren(container)) {
-      const parsed = parseControlledStopBlock(block);
-      if (parsed) return parsed;
-    }
-    return null;
+    const root = await logseq.Editor.getBlock(container.uuid, { includeChildren: true });
+    if (!root || root.uuid !== container.uuid || root.children?.some(Array.isArray)) throw Error("无法读取原段");
+    return (root.children ?? []).filter((child): child is BlockEntity => !Array.isArray(child));
   }
 
   private async stabilizeBlockUuid(anchorUuid: string, container: ResolvedContainer): Promise<void> {
+    const epoch = this.graphEpoch;
     const isDbGraph = await currentGraphIsDb(logseq.App);
-    if (isDbGraph) return;
     const uuids = new Set([anchorUuid, ...(container.kind === "block" ? [container.uuid] : [])]);
     for (const uuid of uuids) {
-      const blk = await logseq.Editor.getBlock(uuid).catch(() => null);
-      if (typeof blk?.content !== "string" || blk.properties?.id === uuid) continue;
+      const blk = await logseq.Editor.getBlock(uuid);
+      if (blk?.uuid !== uuid) throw Error("原段已不存在");
+      if (isDbGraph || blk.properties?.id === uuid) continue;
+      if (typeof blk.content !== "string") throw Error("无法核对原段");
       await ensurePersistentSourceIdentity(
         {
           getBlock: (id) => logseq.Editor.getBlock(id),
           upsertBlockProperty: async (id, property, value) => {
             const current = await logseq.App.getCurrentGraph();
-            if (!current || graphIdentity(current) !== container.graphId || this.composing) {
+            if (!current || graphIdentity(current) !== container.graphId || this.composing || this.disposed || epoch !== this.graphEpoch) {
               throw new Error("停笔行所在图谱已切换");
             }
             await logseq.Editor.upsertBlockProperty(id, property, value);
@@ -343,117 +301,216 @@ export class FocusAnchorController {
   }
 
   /**
-   * Dual-granularity navigation for Page vs native Block Zoom-in,
-   * followed by finite <= 600ms poll and 1.5s soft beacon on the last edited block.
+   * An explicit paragraph is a promise; never substitute an unrelated paragraph.
+   * A writing request with no such promise may choose the best native body.
    */
-  async openTarget(target: Pick<StageWorkTarget, "workRef" | "title" | "pageTitle" | "lastBlockUuid">): Promise<boolean> {
-    if (this.composing || this.disposed) return false;
+  async navigateTarget(target: NavigationTarget, anchor?: FocusAnchor | null): Promise<FocusNavigationResult> {
+    if (this.composing || this.disposed) return ABORTED;
+    if (!this.doc) return NO_SOURCE;
+    if (this.lookup) this.lookup.started = true;
     const seq = ++this.navigationSeq;
-    const container = await this.resolveTargetContainer(target);
-    if (!container || this.disposed || seq !== this.navigationSeq) return false;
+    const valid = () => !this.disposed && !this.composing && seq === this.navigationSeq;
+    const origin = this.route();
+    try {
+      const container = await this.resolveTargetContainer(target);
+      if (!valid() || origin !== this.route()) return ABORTED;
+      if (!container) return NO_SOURCE;
+      const rows = await this.containerChildren(container);
+      const bodies = writingBlocks(container.root ? [...rows, { ...container.root, children: [] }] : rows);
+      const requested = anchor?.uuid ?? target.lastBlockUuid;
+      const stop = controlledStops(rows)[0]?.anchor;
+      const uuid = requested
+        ? (bodies.has(requested) ? requested : null)
+        : [stop, this.readRememberedAnchor(container)].find(id => id && bodies.has(id))
+          ?? bodies.keys().next().value;
+      const exact = uuid && anchor?.uuid === uuid ? anchor : null;
+      const graphMatches = async () => valid() && await graphIdNow() === container.graphId && valid();
 
-    const stop = await this.readStopBlock(container);
-    if (this.disposed || seq !== this.navigationSeq || this.composing) return false;
+      if (!await graphMatches() || origin !== this.route()) return ABORTED;
+      const routed = !await this.onTarget(container);
+      if (routed) {
+        if (!await graphMatches() || origin !== this.route()) return ABORTED;
+        await logseq.App.pushState("page", { name: container.routeName }, uuid ? { anchor: "block-content-" + uuid } : undefined);
+      }
 
-    if (!this.routeMatches(container)) {
-      logseq.App.pushState("page", { name: container.routeName });
+      // The route and the native editor mount on different frames. Waiting for the old
+      // route is fine; following the user onto a *third* route is not.
+      const until = Date.now() + 650;
+      while (!await this.onTarget(container)) {
+        if (!valid() || (this.route() !== origin && !this.routeMatches(container))) return ABORTED;
+        if (Date.now() >= until) return { status: "missing", message: "没有确认原页已打开" };
+        await new Promise<void>(resolve => setTimeout(resolve, 30));
+      }
+      if (!await graphMatches() || !this.routeMatches(container)) return ABORTED;
+      const verify = async () => valid() && await this.onTarget(container) && await graphMatches();
+      if (!uuid) {
+        return {
+          status: "page-only",
+          message: requested || stop ? "原段没找到，已打开原页" : "已打开原页，还没有正文，可在属性下方另起一段",
+        };
+      }
+      const result = await navigateBlockInView(
+        this.doc, exact ?? { uuid }, this.editBlock,
+        { routeStillMatches: () => valid() && this.routeMatches(container), verify, routed },
+      );
+      if (result.status === "missing") {
+        return { status: "page-only", message: "已打开原页，原段还没有显示" };
+      }
+      if (result.status === "edited") this.rememberAnchor(container, uuid);
+      return result;
+    } catch {
+      return valid() ? { status: "missing", message: "无法确认原文位置，请稍后再试" } : ABORTED;
     }
-
-    const anchorUuid =
-      target.lastBlockUuid
-      ?? this.readRememberedAnchor(container)
-      ?? stop?.anchor
-      ?? (container.kind === "block" ? container.uuid : null);
-
-    if (anchorUuid) {
-      this.rememberAnchor(container, anchorUuid);
-      await this.returnToAnchor({ uuid: anchorUuid }, true, () => this.routeMatches(container));
-    }
-    return true;
   }
 
-  async openFocusWork(session: ActiveFocusSession): Promise<boolean> {
-    if (!session.workRef || session.workRef.kind !== "logseq") return false;
-    return this.openTarget({
+  async navigateFocusWork(session: ActiveFocusSession, anchor?: FocusAnchor | null): Promise<FocusNavigationResult> {
+    if (session.workRef?.kind !== "logseq") return NO_SOURCE;
+    return this.navigateTarget({
       workRef: session.workRef,
       title: session.title,
       ...(session.lastBlockUuid ? { lastBlockUuid: session.lastBlockUuid } : {}),
-    });
+    }, anchor);
+  }
+
+  private editBlock = async (anchor: FocusAnchor): Promise<void> => {
+    await logseq.Editor.editBlock(anchor.uuid, anchor.start === undefined ? undefined : { pos: anchor.start });
+  };
+
+  /** No WorkRef: only restore a mounted local editor, never infer a page from a UUID. */
+  async navigateToAnchor(anchor: FocusAnchor | null, beacon = true, routeStillMatches?: () => boolean): Promise<FocusNavigationResult> {
+    if (!anchor?.uuid) return NO_SOURCE;
+    if (this.composing || this.disposed) return ABORTED;
+    const seq = ++this.navigationSeq;
+    const route = this.route();
+    const captured = this.captures.get(anchor);
+    if (captured && (captured.epoch !== this.graphEpoch || captured.route !== route)) return ABORTED;
+    const valid = () => !this.composing && !this.disposed && seq === this.navigationSeq
+      && route === this.route() && (routeStillMatches?.() ?? true);
+    try {
+      const graphId = await graphIdNow();
+      if (!graphId || (captured && await captured.graph !== graphId) || !valid()) return ABORTED;
+      const doc = this.doc;
+      const edit = async (point: FocusAnchor) => {
+        if (captured && doc && (doc.activeElement === doc.body || doc.activeElement === captured.editor)
+          && restoreMountedCaret(doc, captured.editor, point)) return;
+        await this.editBlock(point);
+      };
+      return await navigateBlockInView(doc, anchor, edit, {
+        routeStillMatches: valid,
+        verify: async () => await graphIdNow() === graphId,
+        beacon,
+      });
+    } catch {
+      return valid() ? NO_SOURCE : ABORTED;
+    }
+  }
+
+  /** Boolean compatibility is deliberately strict: only verified editing counts. */
+  async openTarget(target: NavigationTarget): Promise<boolean> {
+    return (await this.navigateTarget(target)).status === "edited";
+  }
+
+  async openFocusWork(session: ActiveFocusSession): Promise<boolean> {
+    return (await this.navigateFocusWork(session)).status === "edited";
   }
 
   async returnToAnchor(anchor: FocusAnchor | null, beacon = true, routeStillMatches?: () => boolean): Promise<boolean> {
-    if (!anchor?.uuid || this.composing || this.disposed) return false;
-    return jumpToBlockWithBeacon(
-      this.doc,
-      anchor,
-      async (target) => {
-        await logseq.Editor.editBlock(target.uuid, target.start === undefined ? undefined : { pos: target.start });
-      },
-      {
-        isComposing: () => this.composing || this.disposed,
-        ...(routeStillMatches ? { routeStillMatches } : {}),
-        beacon,
-      },
-    );
+    return (await this.navigateToAnchor(anchor, beacon, routeStillMatches)).status === "edited";
+  }
+
+  private async sourceContainer(session: ActiveFocusSession | null): Promise<ResolvedContainer | null> {
+    if (!session?.workRef && session?.projectWorkKey) return null;
+    return session?.workRef ? this.resolveTargetContainer(session) : this.resolveCurrentContainer();
   }
 
   async readAnchorDraft(uuid: string, session: ActiveFocusSession | null): Promise<string | undefined> {
-    if (!uuid || this.composing) return undefined;
-    const container = (session ? await this.resolveTargetContainer(session) : null) ?? (await this.resolveCurrentContainer());
-    if (container && !this.composing) {
-      this.rememberAnchor(container, uuid);
-      await this.stabilizeBlockUuid(uuid, container).catch(() => undefined);
-    }
-    const blk = await logseq.Editor.getBlock(uuid).catch(() => null);
-    const firstLine = blk?.content?.split("\n", 1)[0]?.trim();
-    return firstLine ? firstLine.slice(0, 160) : undefined;
+    if (!uuid || this.composing || this.disposed) return undefined;
+    const epoch = this.graphEpoch;
+    const container = await this.sourceContainer(session);
+    if (!container) return undefined;
+    const rows = await this.containerChildren(container);
+    const block = writingBlocks(container.root ? [...rows, container.root] : rows).get(uuid);
+    if (!block || await graphIdNow() !== container.graphId || this.composing || this.disposed || epoch !== this.graphEpoch) return undefined;
+    this.rememberAnchor(container, uuid);
+    const line = (block.content ?? block.title)?.split("\n", 1)[0]?.trim();
+    return line ? line.slice(0, 160) : undefined;
   }
 
-  async saveControlledStopBlock(session: ActiveFocusSession | null, stopNote: string, anchor: FocusAnchor | null): Promise<boolean> {
+  /** Serialise check/create/read-back, so rapid clicks can't each observe an empty page. */
+  saveControlledStopBlock(session: ActiveFocusSession | null, stopNote: string, anchor: FocusAnchor | null): Promise<boolean> {
     const clean = stopNote.trim();
-    if (!clean || this.composing || this.disposed) return false;
-    const container =
-      (await this.resolveCurrentContainer())
-      ?? (session ? await this.resolveTargetContainer(session) : null);
-    if (!container) return false;
+    if (!clean || /[\r\n]/u.test(clean) || this.composing || this.disposed) return Promise.resolve(false);
+    const epoch = this.graphEpoch;
+    const opening = this.sourceContainer(session).catch(() => null);
+    this.stopQueue = this.stopQueue.then(async () => {
+      const container = await opening;
+      if (!container) return false;
+      const valid = async () => await graphIdNow() === container.graphId
+        && !this.composing && !this.disposed && epoch === this.graphEpoch;
+      const bound = anchor && this.captures.get(anchor);
+      if (bound && (bound.epoch !== epoch || await bound.graph !== container.graphId)) return false;
+      if (!await valid()) return false;
 
-    if (anchor?.uuid) {
-      this.rememberAnchor(container, anchor.uuid);
-      await this.stabilizeBlockUuid(anchor.uuid, container).catch(() => undefined);
-    }
-
-    const existing = await this.readStopBlock(container);
-    const currentGraph = await logseq.App.getCurrentGraph();
-    if (!currentGraph || graphIdentity(currentGraph) !== container.graphId || this.composing) return false;
-
-    const anchorVal = anchor?.uuid ?? existing?.anchor ?? "true";
-    const content = `上次停点 · ${clean}\n${STOP_ANCHOR_PROPERTY}:: ${anchorVal}`;
-
-    if (existing?.uuid) {
-      await logseq.Editor.updateBlock(existing.uuid, content);
+      const rows = await this.containerChildren(container);
+      const stops = controlledStops(rows);
+      if (stops.length > 1) return false;
+      const existing = stops[0];
+      if (anchor?.uuid) {
+        if (!writingBlocks(container.root ? [...rows, container.root] : rows).has(anchor.uuid)) return false;
+        if (!await valid()) return false;
+        await this.stabilizeBlockUuid(anchor.uuid, container);
+      }
+      const anchorVal = anchor?.uuid ?? existing?.anchor ?? "true";
+      const title = `上次停点 · ${clean}`;
+      const property = `${STOP_ANCHOR_PROPERTY}:: ${anchorVal}`;
+      const content = `${title}\n${property}`;
+      if (!await valid()) return false;
+      let writtenId = existing?.uuid;
+      if (writtenId) {
+        // Replace just our title and anchor. Keep native id:: and any notes the writer added.
+        const source = rows.find(row => row.uuid === writtenId)?.content;
+        const current = await logseq.Editor.getBlock(writtenId);
+        if (!source || current?.content !== source || !await valid()) return false;
+        const next = source.replace(/^[^\r\n]*/u, () => title).replace(/^tc-stop-anchor::[^\r\n]*/mu, () => property);
+        await logseq.Editor.updateBlock(writtenId, next);
+      } else if (container.kind === "page") {
+        let lastAttribute: BlockEntity | null = null;
+        for (const row of rows) {
+          if (!isPageProperty(row)) break;
+          lastAttribute = row;
+        }
+        // Logseq Desktop accepts focus:false even where the older SDK omits the flag.
+        const quiet: { focus: false; properties?: Record<string, unknown> } = { focus: false };
+        if (lastAttribute) {
+          const after = { ...quiet, sibling: true, before: false };
+          writtenId = (await logseq.Editor.insertBlock(lastAttribute.uuid, content, after))?.uuid;
+        } else {
+          writtenId = (await logseq.Editor.prependBlockInPage(container.routeName, content, quiet))?.uuid;
+        }
+      } else {
+        const first = rows[0];
+        const place = { sibling: !!first, before: !!first, focus: false };
+        writtenId = (await logseq.Editor.insertBlock(first?.uuid ?? container.uuid, content, place))?.uuid;
+      }
+      if (!writtenId || !await valid()) return false;
+      const persisted = controlledStops(await this.containerChildren(container));
+      const saved = persisted[0];
+      if (persisted.length !== 1 || saved?.uuid !== writtenId || saved.text !== clean
+        || (saved.anchor ?? "true") !== anchorVal || !await valid()) return false;
+      if (anchor?.uuid) this.rememberAnchor(container, anchor.uuid);
       return true;
-    }
-    if (container.kind === "page") {
-      const created = await logseq.Editor.prependBlockInPage(container.routeName, content);
-      return Boolean(created?.uuid);
-    }
-    const children = await this.containerChildren(container);
-    const first = children[0];
-    if (this.composing) return false;
-    const created = await logseq.Editor.insertBlock(first?.uuid ?? container.uuid, content, {
-      sibling: Boolean(first),
-      before: Boolean(first),
-    });
-    return Boolean(created?.uuid);
+    }).catch(() => false);
+    return this.stopQueue;
   }
 
   dispose(): void {
     this.disposed = true;
-    this.navigationSeq += 1;
-    if (this.doc) {
-      this.doc.removeEventListener("compositionstart", this.onCompositionStart, true);
-      this.doc.removeEventListener("compositionend", this.onCompositionEnd, true);
-      this.doc.removeEventListener("click", this.onNativeStopBlockClick, true);
-    }
+    this.cancelNavigation();
+    this.unsubscribeGraph?.();
+    this.doc?.removeEventListener("compositionstart", this.onCompositionStart, true);
+    this.doc?.removeEventListener("compositionend", this.onCompositionEnd, true);
+    this.doc?.removeEventListener("click", this.onNativeStopBlockClick, true);
+    this.doc?.removeEventListener("pointerdown", this.cancelNavigation, true);
+    this.doc?.removeEventListener("keydown", this.cancelNavigation, true);
   }
 }
