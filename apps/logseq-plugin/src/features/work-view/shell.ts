@@ -11,6 +11,7 @@ export interface WorkShellState {
   parent?: {title:string;run():Promise<void>} | undefined;
   reviewAvailable: boolean; attention: boolean; notice: string; actions: WorkShellAction[];
   browsing?:string;
+  comparing?: boolean;
 }
 
 /** Work-level chrome only. The existing modules retain source, bookmarks, drafts and permissions. */
@@ -19,7 +20,7 @@ export class WorkViewShell {
   private readonly title = element("strong", "选择一份工作", "wb-work-title");
   private readonly browsing = element("small", "", "wb-work-browsing");
   private readonly native: HTMLButtonElement;
-  private readonly zoomOutBtn: HTMLButtonElement | null = null;
+  private readonly meta = button("", () => undefined);
   private readonly body: HTMLButtonElement;
   private readonly materials: HTMLButtonElement;
   private readonly review: HTMLButtonElement;
@@ -27,7 +28,7 @@ export class WorkViewShell {
   private readonly notice = element("div", "", "wb-work-notice");
   private readonly menu = disclosureMenu("···", "更多工作选项");
   private actionSignature = "";
-  constructor(actions: { body(): void; materials(): void; native(): void; review(): void; zoomOut?(): void; changed(): void; fail(error: unknown): void }) {
+  constructor(actions: { body(): void; materials(): void; native(): void; review(): void; changed(): void; fail(error: unknown): void }) {
     this.native = button("写作", actions.native); this.native.className = "wb-write-entry";
     this.native.onpointerdown = event => event.preventDefault();
     this.menu.trigger.onpointerdown = event => event.preventDefault();
@@ -37,20 +38,14 @@ export class WorkViewShell {
     this.review = button("审阅与历史", actions.review); this.review.className = "wb-review-entry";
     const identity = element("div", "", "wb-work-identity"); identity.append(this.title);
     const line = element("div", "", "wb-work-line");
-    if (actions.zoomOut) {
-      this.zoomOutBtn = button("拉远", actions.zoomOut);
-      this.zoomOutBtn.className = "wb-zoomout-entry";
-      this.zoomOutBtn.title = "从当前工作拉远到全局领域星图";
-      this.zoomOutBtn.onpointerdown = event => event.preventDefault();
-      line.append(identity, this.zoomOutBtn, this.native, this.menu.root);
-    } else {
-      line.append(identity, this.native, this.menu.root);
-    }
+    line.append(identity, this.materials, this.body, this.native, this.menu.root);
+    this.meta.className = "wb-work-meta"; this.meta.hidden = true;
+    this.meta.onpointerdown = event => event.preventDefault();
     const tabs = element("nav", "", "wb-content-navigation"); tabs.setAttribute("aria-label", "当前工作内容");
-    tabs.append(this.body, this.materials, this.parent, this.review);
+    tabs.append(this.parent, this.review);
     this.body.dataset.workContent = "body"; this.materials.dataset.workContent = "materials";
     this.notice.setAttribute("role", "status"); this.notice.hidden = true;
-    this.root.append(line, tabs, this.browsing, this.notice);
+    this.root.append(line, this.meta, tabs, this.browsing, this.notice);
     this.menu.content.addEventListener("click", event => {
       const target = (event.target as Element).closest("button"); if (!target || target.disabled) return;
       this.menu.close(target.dataset.preserveInputFocus !== "true");
@@ -61,6 +56,13 @@ export class WorkViewShell {
   private readonly changed: () => void;
   private readonly fail: (error: unknown) => void;
   mount(surface: HTMLElement): void { if (this.root.parentElement !== surface) surface.prepend(this.root); }
+  properties(label: string, expanded: boolean, toggle: () => void): void {
+    this.meta.hidden = !label;
+    if (this.meta.textContent !== label) this.meta.textContent = label;
+    this.meta.title = expanded ? "收起页面属性" : "展开页面属性";
+    this.meta.setAttribute("aria-expanded", String(expanded));
+    this.meta.onclick = toggle;
+  }
   render(state: WorkShellState): void {
     const set = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
     set(this.title, state.identity?.title ?? "当前工作");
@@ -78,7 +80,10 @@ export class WorkViewShell {
     set(this.body, state.native && state.content === "body" ? "返回文章" : "文章");
     set(this.native, state.draft ? "继续写作" : "写作");
     this.native.disabled = !state.identity || state.historical || state.content === "materials";
-    this.native.hidden = state.content === "materials";
+    this.native.hidden = state.content === "materials" || !!state.comparing;
+    this.body.hidden = state.content === "body" && (!state.native || state.draft || !!state.comparing);
+    this.materials.hidden = state.content === "materials";
+    this.meta.hidden ||= state.content === "materials" || !!state.comparing;
     this.menu.root.hidden = state.content === "materials";
     const pendingReview=state.attention&&!state.review;
     this.menu.trigger.classList.toggle("wb-attention",pendingReview);

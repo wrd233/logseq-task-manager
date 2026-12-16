@@ -115,6 +115,7 @@ export function installReportStyle(): () => void {
     .wb-progressive-track{height:5px;border-radius:3px;background:var(--wb-edge);overflow:hidden}.wb-progressive-track>span{height:100%;background:var(--wb-accent);display:block;border-radius:3px}
     @media(max-width:360px){.wb-progressive{font-size:14px;line-height:1.8}.wb-progressive-context{font-size:13px;padding-inline-start:9px;margin-inline-start:0}.wb-progressive-popup{padding-inline:9px}}
     .wb-reading-ai{position:relative;flex:none;padding:3px 18px 5px;border-bottom:1px solid var(--wb-edge);background:var(--wb-paper);font-size:12px;color:var(--wb-muted)}
+    .wb-reading-ai:not(:has(.wb-ai-bar>button:not([hidden]), .wb-ai-status:not(:empty), .wb-ai-form:not([hidden]), .wb-ai-handoff-ready:not([hidden]), .wb-ai-undo-bar:not([hidden]), .wb-ai-candidate:not([hidden]))){padding:0;border:0}
     .wb-reading-ai[hidden],.wb-reading-ai [hidden]{display:none!important}.wb-ai-bar,.wb-ai-tools{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
     .wb-reading-ai button{padding:3px 5px;min-height:27px;color:var(--wb-accent);font-size:12px}.wb-ai-bar>button:first-child{font-weight:550;padding-inline-start:0}
     .wb-ai-bar>button[aria-expanded=true]{background:var(--wb-soft);padding-inline-start:5px}

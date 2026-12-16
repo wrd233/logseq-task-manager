@@ -7,6 +7,7 @@ import { reconcile, type LayoutItem, type SourceRow } from "./model.mjs";
 import { scopeKey, panels } from "../../workspace/context.ts";
 import { applyPresentation, copyPresentation, type ViewPresentation, type ViewResult } from "./operations.ts";
 import { contentChanges, readDraft, readSource, SourceRefresh, type EditingDraft } from "./source.ts";
+import { WritingAside, pageHeading } from "./reading-context.ts";
 import { WorkViewRenderer } from "./renderer.ts";
 import { WorkViewLenses } from "./lens-controller.ts";
 import { composeWorkView } from "./view-composer.ts";
@@ -65,6 +66,8 @@ export class WorkView {
   private initialBrowsingPage = "";
   private workOriginPage = "";
   private failure = "";
+  private propertiesOpen = false;
+  private comparing = false;
   private readonly lastWrittenByScope = new Map<string, string>();
   private discoverWorks: (() => void) | null = null;
   private openGlobalStage: (() => void) | null = null;
@@ -75,11 +78,23 @@ export class WorkView {
     materials: () => { void this.openMaterials(); },
     native: () => { void this.openWritingPlace().catch(this.fail); },
     review: () => { void this.setReviewOpen(!this.reviewOpen).catch(this.fail); },
-    zoomOut: () => { this.openGlobalStage?.(); },
     changed: () => this.renderHeading(),
     fail: error => this.fail(error),
   });
   private readonly content = element("div", "", "wb-scroll");
+  private readonly aside = new WritingAside(uuid => {
+    if (this.report.composing || this.renderer.composing) return;
+    this.comparing = false;
+    this.render();
+    if (!uuid) return;
+    const target = Array.from(this.content.querySelectorAll<HTMLElement>(".wb-row")).find(row => row.dataset.uuid === uuid);
+    if (!target || target.hidden) {
+      this.fail(new Error("这段已折叠或移走，未改变左侧写作位置。"));
+      return;
+    }
+    target.scrollIntoView?.({ block: "center" });
+    target.animate?.([{ backgroundColor: "var(--wb-soft)" }, { backgroundColor: "transparent" }], 900);
+  });
   private readonly status = element("div", "", "wb-status");
   private readonly lenses: WorkViewLenses;
   private review: ReviewPort | null = null;
@@ -136,7 +151,7 @@ export class WorkView {
       open: uuid => this.pageName ? this.openPage(this.pageName) : this.open(uuid), notify: text => { this.fail(new Error(text)); void logseq.UI?.showMsg(text,"warning"); },
     }, options.readingMode ?? options.initialReadingMode ?? "report");
     this.disposers.push(installLensStyle(),installReportStyle());
-    this.panel.root.append(this.shell.root, this.lensBar.root, this.reviewHost, this.content, this.status);
+    this.panel.root.append(this.shell.root, this.lensBar.root, this.reviewHost, this.content, this.aside.root, this.status);
     this.reviewHost.hidden = true; this.reviewHost.setAttribute("aria-label", "审阅与历史");
     this.status.setAttribute("role", "status");
     this.renderHeading();
@@ -223,6 +238,9 @@ export class WorkView {
     this.sourceRows = []; this.rows = []; this.draft = null; this.draftReading = null;
     this.lenses.reset(); this.lensBar.render(this.lenses.read());
     this.materialBookmark = null;this.materialTarget=null; this.reviewOpen = false; this.reviewHost.hidden = true; this.contentChoice = "body"; this.failure = ""; this.shell.closeMenu();
+    delete this.status.dataset.writingFailure;
+    this.comparing = false; this.propertiesOpen = false; this.aside.render([], null);
+    this.shell.properties("", false, () => undefined); this.content.hidden = false;
     this.rawBodies.clear(); this.renderer.clear(); this.sourceAvailable = false; this.sourceAvailability = "unavailable"; this.sourceRevision++;
     this.browsingPage="";this.initialBrowsingPage="";this.workOriginPage="";
   }
@@ -363,6 +381,7 @@ export class WorkView {
     const rows = this.sourceRows.map(row => draft?.uuid === row.uuid ? { ...row, content: draft.content } : { ...row });
     if (this.sourceRevision === this.publishedSourceRevision && JSON.stringify(rows) === JSON.stringify(this.rows) && draft?.uuid === this.draft?.uuid) return;
     this.publishedSourceRevision = this.sourceRevision;
+    if (this.draft && !draft) this.comparing = false;
     this.draft = draft; this.rows = rows;
     if (!draft) this.report.sourceChanged();
     this.state = { ...this.state, items: reconcile(this.state.items, rows) };
@@ -536,7 +555,7 @@ export class WorkView {
   async openPage(name?: string, fromSearch = false): Promise<void> {
     const ticket=++this.navigationEpoch,page=name ? await logseq.Editor.getPage(name) : await logseq.Editor.getCurrentPage();
     if(this.disposed || ticket!==this.navigationEpoch)return;
-    if(!page?.uuid || !page.name)throw new Error("当前页面暂不可读。");
+    if (!page?.uuid || !page.name) throw new Error(name ? "找不到这页笔记，请确认页名。" : "请先打开具体的一篇日记或笔记，再在右侧读。");
     await this.enter(page.uuid,panels.reserve(),String(page.originalName??page.name),fromSearch);
   }
   async openToolbar(): Promise<void> {
@@ -665,12 +684,15 @@ export class WorkView {
       run:async()=>{const result=await this.report.readingAPI.restore(currentReading.planId);if(!result.ok)throw new Error(result.reason);}});
     if(currentReading&&!currentReading.progressive)actions.push({group:"阅读成果与版本",label:"回到原文",disabled,run:async()=>{const result=await this.report.readingAPI.select(null);if(!result.ok)throw new Error(result.reason);}});
     for (const crumb of this.trace.objects) if (crumb.uuid !== this.rootUuid && crumb.uuid!==parent?.uuid) actions.push({group:"上层工作",label: crumb.title, run: () => this.enter(crumb.uuid), disabled: !this.rootUuid || this.historical });
-    actions.push(...this.contextActions());
+    if (this.openGlobalStage && !document.querySelector('#workbench-navigation [data-module="全局星图"]')) {
+      actions.push({ label: "全局星图", run: this.openGlobalStage });
+    }
+    actions.push(...this.readingAI?.menuActions() ?? [], ...this.contextActions());
     actions.push({group:"维护",label:"重新读取原文",description:"核对当前已保存记录",disabled,run:async()=>{await this.refresh();const result=await this.report.api.refresh();if(!result.ok)throw Error(result.reason);this.failure="";this.render();}});
-    const notice = this.contentChoice === "materials" ? this.failure : this.historical ? "正在查看阶段历史。结束审阅可回到当前文章。" : this.draft ? "写作完成后这里会更新。" : report?.status === "stale" ? "正在重新读取原文…" : "";
+    const notice = this.contentChoice === "materials" ? this.failure : this.historical ? "正在查看阶段历史。结束审阅可回到当前文章。" : this.draft ? (this.comparing ? "" : "右侧只显示已保存的原文。") : report?.status === "stale" ? "正在重新读取原文…" : "";
     showCurrentWorkEntry(!!work);
     this.shell.root.hidden = !work;
-    this.shell.render({ browsing:this.browsingPage&&this.browsingPage!==this.workOriginPage&&(report?.native||this.browsingPage!==this.initialBrowsingPage)?this.browsingPage:"", parent:parent ? {title:parent.title,run:()=>this.enter(parent.uuid)} : undefined, identity: work, content: this.contentChoice, native: !!report?.native, draft: !!this.draft, historical: this.historical,
+    this.shell.render({ comparing: this.comparing && !!this.draft, browsing:this.browsingPage&&this.browsingPage!==this.workOriginPage&&(report?.native||this.browsingPage!==this.initialBrowsingPage)?this.browsingPage:"", parent:parent ? {title:parent.title,run:()=>this.enter(parent.uuid)} : undefined, identity: work, content: this.contentChoice, native: !!report?.native, draft: !!this.draft, historical: this.historical,
       review: this.reviewOpen, reviewAvailable: !!this.review && !this.pageName, attention: !!review?.attention, notice: (this.contentChoice === "materials" ? this.failure : (reading.persistenceError?"文章未能保存，请保持窗口打开。":"") || notice || (this.reviewOpen ? review?.notice ?? "" : "")), actions });
   }
   private async openMaterials(): Promise<void> {
@@ -689,9 +711,21 @@ export class WorkView {
     const review = this.reviewOpen ? composedReview : null;
     this.reviewHost.hidden = !this.reviewOpen;
     this.historical=!!review?.historical;
-    this.renderHeading();
     const report=this.historical ? null : review && readingReport ? this.report.compose(this.state,this.lenses.selection,review.view) : readingReport;
-    this.renderer.render(review?.rows??rows,review?.state??this.state,this.rawBodies,report?.view??review?.view??view,review??undefined,report??undefined);
+    const plain = report && !review && !report.reading && !report.progressive && !this.lenses.selection;
+    const heading = plain ? pageHeading(rows) : null;
+    if (!plain || !this.report.nativeActive) this.comparing = false;
+    const writing = this.comparing && this.draft ? this.draft.uuid : null;
+    this.content.hidden = !!writing;
+    this.aside.render(rows, writing);
+    this.shell.properties(!writing && this.contentChoice === "body" ? heading?.label ?? "" : "", this.propertiesOpen, () => {
+      if (this.report.composing || this.renderer.composing) return;
+      this.propertiesOpen = !this.propertiesOpen;
+      this.render();
+    });
+    this.renderHeading();
+    this.renderer.render(review?.rows??rows,review?.state??this.state,this.rawBodies,report?.view??review?.view??view,review??undefined,report??undefined,
+      this.propertiesOpen ? undefined : heading?.ids);
     // Only a single-line object title can be represented by the source-mapped chrome.
     // Multi-line roots, ordinary prose and historical text remain in the report owner's body.
     const root = rows.find(row => row.uuid === this.rootUuid);
@@ -727,6 +761,7 @@ export class WorkView {
     // uses source order, never the top metadata row or a saved presentation order.
     if (this.draft?.uuid) {
       await this.locate(this.draft.uuid);
+      this.showEvidence(scope);
       return;
     }
     const key = scopeKey(scope.graphId, scope.rootUuid);
@@ -737,6 +772,7 @@ export class WorkView {
     const uuid = [stop, remembered, bodies.values().next().value].find(id => id && bodies.has(id));
     if (uuid) {
       await this.locate(uuid, undefined, true);
+      this.showEvidence(scope);
       this.lastWrittenByScope.delete(key);
       this.lastWrittenByScope.set(key, uuid);
       if (this.lastWrittenByScope.size > 24) this.lastWrittenByScope.delete(this.lastWrittenByScope.keys().next().value!);
@@ -747,6 +783,14 @@ export class WorkView {
       throw new Error("没有找到可直接写入的正文，请在原文下方另起一段。");
     }
   }
+  private showEvidence(scope: SourceScope): void {
+    const current = this.readingScope();
+    if (!current || !sameLensScope(scope, current) || this.disposed || !this.panel.visible || !this.report.nativeActive) return;
+    this.comparing = true;
+    if (this.draft) this.render();
+    else void this.pollDraft().catch(this.fail);
+  }
+
   private async locate(uuid: string, control?: ReadingFocus["control"], holdAfterRoute = false): Promise<void> {
     if (!this.report.composing && !this.renderer.composing && typeof logseq.Editor.exitEditingMode === "function") {
       const editing = await logseq.Editor.checkEditing();
@@ -758,8 +802,20 @@ export class WorkView {
         this.draft = null;
       }
     }
-    const result=await this.report.navigate(uuid, control, holdAfterRoute);
-    if (!result.ok) throw new Error(result.reason === "editing-in-progress" ? "请先完成当前写作，再打开另一原块。" : "原文暂不能打开，请重新读取当前记录后再试。");
+    const scope = this.epoch;
+    const result = await this.report.navigate(uuid, control, holdAfterRoute);
+    if (!this.valid(scope)) return;
+    if (!result.ok) {
+      this.status.dataset.writingFailure = result.reason;
+      if (result.reason === "editing-in-progress") throw new Error("左侧仍在编辑。按 Esc 结束编辑后再试。");
+      if (result.reason === "native-input-unavailable") throw new Error("光标没能停在原段。请点正文后再写。");
+      throw new Error("没能定位这段原文。请从更多选项重新读取。");
+    }
+    delete this.status.dataset.writingFailure;
+    if (this.failure) {
+      this.failure = "";
+      this.render();
+    }
   }
   dispose(): void {
     if (this.disposed) return;

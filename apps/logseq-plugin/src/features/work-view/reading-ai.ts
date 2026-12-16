@@ -9,6 +9,7 @@ import { workObject } from "./focus.mjs";
 import { briefingParagraphs, retainUnchangedParagraphs, progressivePlanId, progressivePurpose, type ReadingChanges, type WorkBriefing } from "./briefing-model.ts";
 import { renderMarkdown } from "./markdown.ts";
 import type { ReadingMaterial } from "./reading-layout.ts";
+import type { WorkShellAction } from "./shell.ts";
 import type { WorkViewReport } from "./report-controller.ts";
 import { pageWorkIds } from "../../workspace/page-identity.ts";
 import { applyNoteTidyPlan, buildNoteTidyInputFromSnapshot } from "../note-tidy/executor.ts";
@@ -852,6 +853,20 @@ export class WorkReadingAI {
     this.schedule();
   }
 
+  /** Keep the same controls/selection and handoff path, but move idle invitations out of the reading line. */
+  menuActions(): WorkShellAction[] {
+    if (this.root.hidden || this.state.open) return [];
+    return [this.toggle, this.handoff].map(control => ({
+      label: control.textContent!, disabled: control.disabled, preserveInputFocus: true,
+      description: control === this.handoff ? "带上当前工作、选文和请求继续协作" : "对照原文提问或整理",
+      run: () => {
+        if (this.root.hidden || control.disabled) return;
+        this.pointerSelection = selectedText();
+        control.click();
+      },
+    }));
+  }
+
   private paintControls() {
     const blocked = this.form.dataset.blocked === "true";
     const question = !!this.state.question.trim();
@@ -863,6 +878,7 @@ export class WorkReadingAI {
     this.rewrite.hidden = !this.state.selection?.uuid;
     this.organize.disabled = this.state.busy || blocked;
     this.toggle.setAttribute("aria-expanded", String(this.state.open));
+    this.toggle.hidden = this.handoff.hidden = !this.state.open;
     this.cancel.hidden = !this.state.job && !this.state.activeJobId;
     this.writebackButton.hidden = !this.state.proposals.length;
     if (this.state.proposals.length) {

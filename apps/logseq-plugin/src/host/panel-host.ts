@@ -186,11 +186,13 @@ export function installNavigation(actions: Record<string, () => void>): () => vo
   const menu = disclosureMenu("其他", "其他工作台入口");
   for (const [name, action] of Object.entries(actions)) {
     const item = button(name, () => { menu.close(); action(); }); item.dataset.module = name;
-    if (name === "找工作" || name === "当前工作" || name === "全局星图") {
+    if (name === "找工作" || name === "当前工作") {
       primary.append(item); item.hidden = name === "当前工作";item.onpointerdown=event=>event.preventDefault();
       if (name === "找工作") item.title = "搜索笔记与最近工作";
-      if (name === "全局星图") item.title = "拉远到季节星区 / 本周容器 / 今日容器";
-    } else menu.content.append(item);
+    } else {
+      if (name === "全局星图") item.title = "查看今天、本周和本季安排";
+      menu.content.append(item);
+    }
   }
   const close = button("×", () => void panels.closeActive());
   close.title = "关闭工作台"; close.setAttribute("aria-label", close.title); close.className = "wb-navigation-close";
@@ -201,11 +203,17 @@ export function installNavigation(actions: Record<string, () => void>): () => vo
 
 export function markNavigation(label: string): void {
   const destination = label === "工作视图" ? "当前工作" : label === "工作搜索" ? "找工作" : label === "材料" ? "全部材料" : label;
-  document.querySelectorAll<HTMLElement>("#workbench-navigation [data-module]").forEach(node => node.setAttribute("aria-current", String(node.dataset.module === destination)));
+  document.querySelectorAll<HTMLElement>("#workbench-navigation [data-module]").forEach(node => {
+    node.setAttribute("aria-current", String(node.dataset.module === destination));
+    if (node.dataset.module === "当前工作") node.hidden = destination === "当前工作" || node.dataset.available !== "true";
+  });
 }
 export function showCurrentWorkEntry(available: boolean): void {
   const entry = document.querySelector<HTMLElement>('#workbench-navigation [data-module="当前工作"]');
-  if (entry) entry.hidden = !available;
+  if (entry) {
+    entry.dataset.available = String(available);
+    entry.hidden = !available || entry.getAttribute("aria-current") === "true";
+  }
 }
 
 export class FeaturePanel {

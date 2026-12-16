@@ -48,16 +48,27 @@ html,body{margin:0;height:100%;overflow:hidden}
 .wb-panel[hidden]{display:none!important}.wb-heading{padding:9px 16px;flex:none;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--wb-paper)}.wb-heading strong{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}
 .wb-scroll{overflow:auto;flex:1;min-height:0;min-width:0;padding:14px 18px 28px;scrollbar-gutter:stable}
 .wb-status{padding:7px 16px;color:var(--wb-muted);background:var(--wb-soft);font-size:13px;overflow-wrap:anywhere}.wb-status:empty{display:none}
-.wb-work-shell{flex:none;padding:14px 18px 0;background:var(--wb-paper)}
-.wb-work-line{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap}
+.wb-work-shell{flex:none;padding:15px 18px 0;background:var(--wb-paper)}
+.wb-work-line>button[data-work-content]{color:var(--wb-muted)}
+.wb-work-shell .wb-work-meta{color:var(--wb-muted);font-size:12px;line-height:1.5;text-align:left;min-height:23px;padding:1px 0;margin-top:2px;border:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.wb-work-meta::after{content:" ›";opacity:.7}
+.wb-work-meta[aria-expanded=true]::after{content:" ﹀"}
+.wb-work-shell .wb-work-meta:is(:hover,:focus-visible){color:var(--wb-accent);background:transparent}
+.wb-writing-aside{padding:20px 18px 18px;overflow:auto;min-height:0}
+.wb-writing-quotes h3{margin:0 0 10px;color:var(--wb-muted);font-size:12px;font-weight:500}
+.wb-writing-quotes p{margin:0 0 10px;color:var(--wb-muted);font-size:13px}
+.wb-writing-quotes .wb-writing-quote{display:block;width:100%;text-align:left;line-height:1.72;padding:10px 0;border:0;border-block-start:1px solid var(--wb-edge);border-radius:0}
+.wb-writing-quote small{display:block;font-size:11.5px;line-height:1.6;color:var(--wb-accent);margin-bottom:3px}
+.wb-writing-quote span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.wb-writing-aside .wb-writing-full{color:var(--wb-accent);font-size:13px;margin-top:8px;padding-inline-start:0}
+.wb-content-navigation:not(:has(>button:not([hidden]))){display:none}
+.wb-work-line{display:flex;align-items:flex-start;gap:4px 3px;flex-wrap:wrap}
 .wb-work-identity{flex:1 1 120px;min-width:0;overflow-wrap:anywhere}
 .wb-work-title{display:block;font-size:20px;font-weight:640;line-height:1.35}
 .wb-work-title:focus{outline:none}
 .wb-work-browsing{display:block;color:var(--wb-muted);font-size:11px;padding:2px 0 5px;overflow-wrap:anywhere}.wb-work-browsing[hidden]{display:none}
 .wb-work-line>button,.wb-work-line>.wb-menu>summary{white-space:nowrap;font-size:13px;padding:3px 7px;min-height:28px}
 .wb-write-entry{color:var(--wb-accent);font-weight:550}
-.wb-zoomout-entry{color:var(--wb-muted);font-size:12px;padding:3px 7px;border-radius:6px}
-.wb-zoomout-entry:hover{color:var(--wb-accent)}
 .wb-content-navigation{display:flex;gap:2px 15px;align-items:center;margin-top:9px;min-height:29px;flex-wrap:wrap}
 .wb-content-navigation>button{border:0;border-bottom:2px solid transparent;border-radius:0;padding:4px 0;min-height:29px;font-size:13px}
 .wb-content-navigation>button[aria-current=true]{border-bottom-color:var(--wb-accent);color:var(--wb-accent);font-weight:650}

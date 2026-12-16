@@ -169,7 +169,7 @@ export class WorkViewRenderer {
     return { node, grip, fold, body, select, controls, menu, summary, expand, indent, outdent, range, menuContext, nativeEdit, actionsBar, compare, label, disposeMenu: overlay.dispose };
   }
 
-  render(rows: SourceRow[], state: ViewPresentation, rawBodies: ReadonlySet<string>, composition?: ComposedView, review?: {changes: ReadonlyMap<string,ReviewChange>; historical: boolean}, report?: ReportComposition): void {
+  render(rows: SourceRow[], state: ViewPresentation, rawBodies: ReadonlySet<string>, composition?: ComposedView, review?: {changes: ReadonlyMap<string,ReviewChange>; historical: boolean}, report?: ReportComposition, collapsedProperties?: ReadonlySet<string>): void {
     this.historical=!!review?.historical;
     this.reporting=!!report;
     if(report){this.container.dataset.reportRange=report.coverage.range;this.container.dataset.reportAvailable=String(report.coverage.available);this.container.dataset.reportShown=String(report.coverage.shown);}
@@ -204,12 +204,16 @@ export class WorkViewRenderer {
       const row = source.get(item.uuid); if (!row) return;
       let entry = this.entries.get(item.uuid);
       if (!entry) { entry = this.create(item.uuid); this.entries.set(item.uuid, entry); }
-      const { hidden, folded, child } = item;
+      const { folded, child } = item;
+      const isProperty = collapsedProperties?.has(item.uuid) ?? false;
+      entry.node.toggleAttribute("data-wb-property", isProperty);
+      const hidden = item.hidden || isProperty;
       const heading=headings.get(item.uuid);
       if (heading) {
         let node=this.headings.get(heading.key);
         if (!node) { node=element("h2","","wb-report-section"); node.dataset.reportSection=heading.key; this.headings.set(heading.key,node); }
         if (node.textContent!==heading.title) node.textContent=heading.title;
+        node.hidden = isProperty;
         node.tabIndex=0;node.setAttribute("role","button");
         node.onclick=event=>{if(!event.defaultPrevented&&document.getSelection()?.isCollapsed!==false)this.actions.sources?.(heading.sourceIds,true);};
         node.onkeydown=event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();this.actions.sources?.(heading.sourceIds,true);}};

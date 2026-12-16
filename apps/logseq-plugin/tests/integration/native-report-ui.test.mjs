@@ -122,7 +122,7 @@ test('wide docked window retains the report and native input, while report refle
     assert.equal(f.work.panel.visible,true);assert.equal(f.work.reportAPI.read().native.mode,'beside');
     f.editing('b0','[注] 尚未提交的原生草稿');await f.tick();
     assert.ok(!row(f,'b0').querySelector('.wb-body').textContent.includes('尚未提交'));
-    assert.match(f.work.panel.root.querySelector('.wb-work-notice').textContent,/写作完成后这里会更新/);
+    assert.match(f.work.panel.root.querySelector('.wb-work-notice').textContent,/右侧只显示已保存的原文/);
     const fragment=f.work.reportAPI.read().fragments.find(f=>f.target.blockUuid==='b0');
     assert.equal(fragment.contentVersion,(await f.work.lensesAPI.source()).value.blocks.find(b=>b.target.blockUuid==='b0').contentVersion);
     f.editing(false);assert.equal((await f.work.reportAPI.resume()).ok,true);
@@ -566,4 +566,90 @@ test('a user taking a different input during routed writing gets no focus retry'
     assert.equal(calls,1,'a different live input cannot trigger another native edit');
     assert.equal(f.browser.document.activeElement,other);
   }finally{await f.close();}
+});
+
+test('writing from the page header replaces the right duplicate with evidence and a safe full-text switch', async () => {
+  const f = await reportFixture(1400);
+  try {
+    f.content('root','PARA:: [[PARA/Project]]\nAreas:: [[港口运维]]\nstate:: active');
+    f.content('b0','夜班只有九十分钟。');
+    f.content('b1','TODO 请值班组确认切换窗口');
+    f.content('b2','[问题] 异常时由谁回退？');
+    f.content('b3','DONE 旧事已结');
+    f.content('b4','\u0060\u0060\u0060\nTODO 代码中的反例\n\u0060\u0060\u0060');
+    await f.tick();
+    const before=JSON.stringify([...f.blocks]);
+    const panel = f.work.panel.root;
+    const props=panel.querySelector('.wb-work-meta');
+    assert.equal(props?.textContent,'港口运维 · 进行中');
+    assert.equal(props.getAttribute('aria-expanded'),'false');
+    assert.equal(row(f,'root').hidden,true);
+    props.click();
+    assert.equal(row(f,'root').hidden,false);
+    assert.match(row(f,'root').querySelector('.wb-body').textContent,/state:: active/);
+    props.click();
+    assert.equal(row(f,'root').hidden,true);
+    panel.querySelector('.wb-write-entry').click();
+    await nativeReady(f,'b0');
+    await delay(650);await f.tick();
+    const input=f.browser.document.querySelector('textarea');
+    input.setSelectionRange(1,3);
+    const evidence=panel.querySelector('.wb-writing-aside');
+    assert.equal(evidence.hidden,false);
+    assert.match(evidence.textContent,/请值班组确认切换窗口/);
+    assert.match(evidence.textContent,/异常时由谁回退/);
+    assert.doesNotMatch(evidence.textContent,/夜班只有九十分钟|旧事已结|代码中的反例|PARA::|state::/);
+    assert.equal(panel.querySelector('[aria-label="工作内容"]').hidden,true);
+    assert.equal(panel.querySelector('.wb-write-entry').hidden,true);
+    const full=panel.querySelector('.wb-writing-full');
+    const down=new f.browser.PointerEvent('pointerdown',{cancelable:true,bubbles:true});
+    full.dispatchEvent(down);assert.equal(down.defaultPrevented,true);
+    full.click();
+    assert.equal(evidence.hidden,true);
+    assert.equal(panel.querySelector('[aria-label="工作内容"]').hidden,false);
+    assert.equal(f.browser.document.activeElement,input);
+    assert.deepEqual([input.selectionStart,input.selectionEnd],[1,3]);
+    assert.deepEqual(f.nativeCalls,[['locate','b0','fixture'],['edit','b0']]);
+    assert.equal(JSON.stringify([...f.blocks]), before);
+  }finally{await f.close();}
+});
+
+test('only source-order leading properties collapse, preserving page references, literal text and editor-independent navigation',async()=>{
+  let reader;
+  const f=await fixture(null,7,{initialReadingMode:'report',source:{read:scope=>reader.read(scope,()=>true)}});
+  try {
+    const page={uuid:'pg',name:'栈桥方案'};
+    globalThis.logseq.Editor.getPage=async()=>page;
+    globalThis.logseq.Editor.getPageBlocksTree=async()=>f.root.children;
+    const values=['PARA:: [[PARA/Project]]','Areas:: [[港口运维]], [[夜班]]','state:: paused','正文 [[卯班]]','state:: active\n不应吞掉的正文','Areas:: 不是页首'];
+    values.forEach((value,i)=>{f.blocks.get('b'+i).content=value;});
+    const {SourceReader}=await import('../../src/workspace/source-reader.ts');
+    reader=new SourceReader({graphId:async()=> 'one:/one',getBlock:uuid=>globalThis.logseq.Editor.getBlock(uuid),getPage:()=>globalThis.logseq.Editor.getPage(),getPageBlocksTree:()=>globalThis.logseq.Editor.getPageBlocksTree()});
+    const {installNavigation}=await import('../../src/host/panel-host.ts');
+    const opened=[];
+    const dispose=installNavigation({'找工作':()=>{},'当前工作':()=>{},'全局星图':()=>opened.push('全局星图')});
+    try {
+      f.work.setReadingAI({complete:async()=>({}),handoff:async scope=>{opened.push(scope.pageName);return {target:'dsh'};}});
+      await f.work.openPage(page.name);
+      const panel=f.work.panel.root, nav=f.browser.document.querySelector('#workbench-navigation');
+      const summary=panel.querySelector('.wb-work-meta');
+      assert.equal(summary?.textContent,'港口运维、夜班 · 已暂停');
+      for(const key of ['b0','b1','b2'])assert.equal(row(f,key).hidden,true);
+      for(const key of ['b3','b4','b5'])assert.equal(row(f,key).hidden,false);
+      assert.equal(f.work.reportAPI.read().fragments.length,6);
+      assert.ok(row(f,'b3').querySelector('a[data-wb-page-reference]'));
+      assert.match(row(f,'b4').querySelector('.wb-body').textContent,/不应吞掉的正文/);
+      assert.equal(nav.querySelector('[data-module="当前工作"]').hidden,true);
+      const count=[nav,panel.querySelector('.wb-work-shell'),panel.querySelector('.wb-reading-ai')].flatMap(node=>[...node.querySelectorAll('button,summary')]).filter(button=>!button.closest('[hidden]')&&!button.closest('.wb-menu-content'));
+      assert.ok(count.length<=7,count.map(n=>n.textContent).join(' / '));
+      const menu=panel.querySelector('.wb-work-shell .wb-menu');
+      menu.open=true;
+      assert.ok(menu.querySelector('[data-action-label="AI 助手"]'));
+      menu.querySelector('[data-action-label="在 DSH 继续"]').click();
+      await delay(50);
+      nav.querySelector('.wb-menu [data-module="全局星图"]').click();
+      assert.deepEqual(opened,[page.name,'全局星图']);
+      assert.deepEqual(f.root.children.map(child=>child.content),values);
+    } finally {dispose();}
+  } finally {await f.close();}
 });
