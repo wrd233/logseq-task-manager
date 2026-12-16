@@ -1,14 +1,9 @@
+import { StageConnection } from "./connection.ts";
 import type { CatalogSnapshot } from "@task-copilot/contracts";
 import {
-  StageEngine,
-  TimeEngine,
-  dateKeyFromMs,
-  growIdea,
   mountSharedStageView,
-  reflectToday,
   stageRenderSignature,
   type ActiveFocusSession,
-  type GrowingIdea,
   type JournalTraceSource,
   type MountedStageView,
   type StageAdvancementItem,
@@ -27,11 +22,16 @@ export interface GlobalStageRemotePort {
 export interface GlobalStageHostPort {
   remote?: GlobalStageRemotePort | null;
   readLocalCatalog(): Promise<CatalogSnapshot>;
+  readGraphId?(): Promise<string | null> | string | null;
+  openJournal?(): boolean | Promise<boolean>;
+  readProjectFreeNotes?(input: { graphId: string; date: string }): Promise<readonly {
+    blockUuid: string; text: string; at: number; title?: string;
+  }[]>;
   openProject(project: StageProjectNode): Promise<void>;
   openInDsh?(target: StageWorkTarget): Promise<void>;
-  openTargetInLogseq?(target: StageWorkTarget): Promise<void>;
+  openTargetInLogseq?(target: StageWorkTarget): Promise<boolean | void>;
   discussInDsh?(summary: string, snapshot: StageSnapshot): Promise<void>;
-  openFocusWork?(session: ActiveFocusSession): Promise<void>;
+  openFocusWork?(session: ActiveFocusSession): Promise<boolean | void>;
   onSnapshot?(snapshot: StageSnapshot): void;
   promoteTodo(item: StageAdvancementItem, project: StageProjectNode | null): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
@@ -70,14 +70,11 @@ const OVERLAY_CSS = `
 export class GlobalStageOverlay {
   private backdrop: HTMLDivElement | null = null;
   private mounted: MountedStageView | null = null;
-  private localEngine = new StageEngine();
-  private localTimeEngine = new TimeEngine();
-  private localIdeas: GrowingIdea[] = [];
-  private usingLocal = false;
+  private readonly sessions = new Map<string | null, StageConnection>();
+  private current: StageConnection | null = null;
   private pollTimer: number | null = null;
   private lastPollSignature = "";
-  private lastAppliedVersion = -1;
-  private inFlightDispatches = 0;
+  private generation = 0;
   private previousFocus: HTMLElement | null = null;
   private disposed = false;
 
@@ -95,91 +92,46 @@ export class GlobalStageOverlay {
     document.head.appendChild(style);
   }
 
-  private async fetchSnapshot(anchorWorkKey?: string | null): Promise<StageSnapshot> {
-    if (this.port.remote) {
-      try {
-        const snap = anchorWorkKey
-          ? await this.port.remote.stageAnchor(anchorWorkKey)
-          : await this.port.remote.stageState();
-        this.usingLocal = false;
-        this.port.onSnapshot?.(snap);
-        return snap;
-      } catch {
-        // Companion offline -> fail open cleanly to local catalog snapshot
-      }
+  private async session(): Promise<StageConnection> {
+    const graphId = await this.port.readGraphId?.() ?? null;
+    let session = this.sessions.get(graphId);
+    if (!session) {
+      session = new StageConnection(this.port, graphId);
+      this.sessions.set(graphId, session);
     }
-    this.usingLocal = true;
-    const now = Date.now();
-    const catalog = await this.port.readLocalCatalog();
-    const todayJournal = await this.port.readLocalTodayJournal?.().catch(() => null);
-    if (anchorWorkKey) this.localEngine.anchorFromWorkKey(anchorWorkKey, "logseq", now);
-    const timeSnap = this.localTimeEngine.buildSnapshot(now);
-    const today = dateKeyFromMs(now);
-    const reflection = reflectToday({
-      date: today,
-      ...(todayJournal?.graphId || catalog.graphId ? { graphId: todayJournal?.graphId ?? catalog.graphId } : {}),
-      focus: timeSnap.recentFocusRecords,
-      ...(todayJournal && todayJournal.date === today ? { journal: { graphId: todayJournal.graphId, blocks: todayJournal.blocks } } : {}),
-      ideas: this.localIdeas,
-    });
-    const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, timeSnap, { reflection });
-    this.port.onSnapshot?.(snap);
-    return snap;
+    return session;
+  }
+
+  private show(snap: StageSnapshot, force = false): void {
+    const signature = snap.connection?.status + ":" + stageRenderSignature(snap);
+    if (!force && signature === this.lastPollSignature) return;
+    this.mounted?.update(snap);
+    this.lastPollSignature = signature;
+    if (snap.connection?.status !== "offline") this.port.onSnapshot?.(snap);
+  }
+
+  private async refresh(session: StageConnection, anchor?: string | null, force = false): Promise<void> {
+    const generation = this.generation;
+    const snap = await session.read(anchor);
+    if (generation !== this.generation || this.current !== session || !this.backdrop) return;
+    this.show(snap, force);
   }
 
   async dispatchAction(action: StageUserAction): Promise<StageSnapshot> {
-    this.inFlightDispatches += 1;
+    const session = this.current ?? await this.session();
     try {
-      if (!this.usingLocal && this.port.remote) {
-        try {
-          const out = await this.port.remote.stageAction(action);
-          if (out.warning) this.port.notify(out.warning, "warning");
-          this.lastAppliedVersion = Math.max(this.lastAppliedVersion, out.snapshot.version);
-          this.lastPollSignature = stageRenderSignature(out.snapshot);
-          this.port.onSnapshot?.(out.snapshot);
-          return out.snapshot;
-        } catch {
-          this.usingLocal = true;
-        }
+      // A capsule may outlive the overlay: re-probe instead of leaving it permanently offline.
+      if (!this.current && session.snapshot?.connection?.status === "offline") await session.read();
+      const next = await session.dispatch(action);
+      if (this.disposed) return next;
+      if (this.current === session) {
+        this.lastPollSignature = next.connection?.status + ":" + stageRenderSignature(next);
       }
-      const now = Date.now();
-      const catalog = await this.port.readLocalCatalog();
-      if (action.type === "time") {
-        this.localTimeEngine.applyAction(action.action, now);
-        this.localEngine.touchVersion();
-      } else if (action.type === "append-idea-note") {
-        this.localIdeas = growIdea(this.localIdeas, {
-          ...(action.ideaId ? { ideaId: action.ideaId } : {}),
-          id: action.entryId,
-          date: dateKeyFromMs(now),
-          text: action.text.trim().slice(0, 600),
-        });
-        this.localEngine.touchVersion();
-      } else if (action.type === "save-evening-note") {
-        if (this.port.saveLocalEveningNote) {
-          await this.port.saveLocalEveningNote(action);
-        }
-        this.localEngine.touchVersion();
-      } else {
-        this.localEngine.applyUserAction(action, { catalog: [catalog], inbox: [], now });
-      }
-      const timeSnap = this.localTimeEngine.buildSnapshot(now);
-      const todayJournal = await this.port.readLocalTodayJournal?.().catch(() => null);
-      const today = dateKeyFromMs(now);
-      const reflection = reflectToday({
-        date: today,
-        ...(todayJournal?.graphId || catalog.graphId ? { graphId: todayJournal?.graphId ?? catalog.graphId } : {}),
-        focus: timeSnap.recentFocusRecords,
-        ...(todayJournal && todayJournal.date === today ? { journal: { graphId: todayJournal.graphId, blocks: todayJournal.blocks } } : {}),
-        ideas: this.localIdeas,
-      });
-      const snap = this.localEngine.buildSnapshot([catalog], [], now, undefined, undefined, timeSnap, { reflection });
-      this.lastAppliedVersion = Math.max(this.lastAppliedVersion, snap.version);
-      this.lastPollSignature = stageRenderSignature(snap);
-      this.port.onSnapshot?.(snap);
-      return snap;
-    } finally {
-      this.inFlightDispatches = Math.max(0, this.inFlightDispatches - 1);
+      if (next.connection?.status !== "offline") this.port.onSnapshot?.(next);
+      return next;
+    } catch (error) {
+      if (this.current === session && session.snapshot?.connection?.status === "offline") this.show(session.snapshot);
+      throw error;
     }
   }
 
@@ -193,6 +145,11 @@ export class GlobalStageOverlay {
 
   async open(anchorWorkKey?: string | null): Promise<void> {
     if (this.disposed) return;
+    const opening = ++this.generation;
+    const session = await this.session();
+    if (this.disposed || opening !== this.generation) return;
+    if (this.current && this.current !== session) this.close();
+    this.current = session;
     this.ensureStyle();
     if (!this.backdrop) {
       this.port.onOpenSurface?.();
@@ -213,13 +170,25 @@ export class GlobalStageOverlay {
 
       this.mounted = mountSharedStageView(dialog, {
         source: "logseq",
+        drafts: session.drafts,
+        retryConnection: async () => {
+          await this.refresh(session, null, true);
+          if (session.snapshot?.connection?.status === "offline") throw new Error("仍未连接");
+        },
+        ...(this.port.readProjectFreeNotes ? { readProjectFreeNotes: this.port.readProjectFreeNotes } : {}),
+        ...(this.port.openJournal ? { onOpenJournal: async () => {
+          this.close(false);
+          const opened = await Promise.resolve().then(() => this.port.openJournal!()).catch(() => false);
+          if (!opened) this.port.notify("未能打开今天的日记，仍在原页", "warning");
+          return opened;
+        } } : {}),
         openWorkLabel: "回到 Logseq 原文现场",
         openDshLabel: "在 DSH 打开",
         showStandaloneButton: true,
         showCloseButton: true,
         dispatch: (action) => this.dispatchAction(action),
         onOpenWork: async (project) => {
-          this.close();
+          this.close(false);
           await this.port.openProject(project);
         },
         ...(this.port.openInDsh
@@ -232,8 +201,8 @@ export class GlobalStageOverlay {
         ...(this.port.openTargetInLogseq
           ? {
               onOpenTargetInLogseq: async (target) => {
-                this.close();
-                await this.port.openTargetInLogseq!(target);
+                const reached = await this.port.openTargetInLogseq!(target);
+                if (reached !== false) this.close(false);
               },
             }
           : {}),
@@ -252,54 +221,48 @@ export class GlobalStageOverlay {
           void this.port.openExternalUrl(url);
         },
         onFocusStarted: async (session) => {
-          this.close();
-          if (this.port.openFocusWork) {
-            await this.port.openFocusWork(session).catch(() => undefined);
+          this.close(false);
+          if (!session.workRef && !session.projectWorkKey && !session.lastBlockUuid) {
+            this.port.notify(`已开始计时：${session.title}`, "success");
+            return;
           }
-          this.port.notify(`已进入专注：${session.title}`, "success");
+          const reached = await this.port.openFocusWork?.(session).catch(() => false);
+          if (reached === false || !this.port.openFocusWork) {
+            this.port.notify("已开始计时，未能定位原文。", "warning");
+          } else {
+            this.port.notify(`已进入专注：${session.title}`, "success");
+          }
         },
         onRequestClose: () => this.close(),
       });
       window.addEventListener("keydown", this.onKeyDown, true);
     }
 
-    const snap = await this.fetchSnapshot(anchorWorkKey);
-    if (this.disposed || !this.backdrop) return;
-    this.lastAppliedVersion = Math.max(this.lastAppliedVersion, snap.version);
-    this.lastPollSignature = stageRenderSignature(snap);
-    this.mounted?.update(snap);
-
-    this.ensurePolling();
-  }
-
-  private ensurePolling(): void {
-    if (this.pollTimer !== null || this.usingLocal || !this.port.remote || !this.backdrop) return;
+    try {
+      await this.refresh(session, anchorWorkKey, true);
+    } catch (error) {
+      if (this.current === session) this.close();
+      throw error;
+    }
+    if (!this.backdrop || !this.port.remote || this.pollTimer !== null) return;
     this.pollTimer = window.setInterval(() => {
-      if (!this.backdrop || this.disposed || this.usingLocal || !this.port.remote || this.inFlightDispatches > 0) return;
-      void this.port.remote
-        .stageState()
-        .then((latest) => {
-          if (this.disposed || !this.backdrop || this.inFlightDispatches > 0) return;
-          if (latest.version < this.lastAppliedVersion) return;
-          const sig = stageRenderSignature(latest);
-          if (sig === this.lastPollSignature) return;
-          this.lastAppliedVersion = Math.max(this.lastAppliedVersion, latest.version);
-          this.lastPollSignature = sig;
-          this.mounted?.update(latest);
-        })
-        .catch(() => undefined);
+      if (this.disposed || !this.current || this.current.busy) return;
+      const active = this.current;
+      void this.refresh(active).catch(() => {
+        if (this.current === active) this.close();
+      });
     }, 2400);
   }
 
-  close(): void {
+  close(restoreFocus = true): void {
+    this.generation++;
+    this.current = null;
     const wasOpen = this.backdrop !== null;
     if (this.pollTimer !== null) {
       window.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    this.lastAppliedVersion = -1;
     this.lastPollSignature = "";
-    this.inFlightDispatches = 0;
     window.removeEventListener("keydown", this.onKeyDown, true);
     this.mounted?.dispose();
     this.mounted = null;
@@ -308,7 +271,7 @@ export class GlobalStageOverlay {
     if (wasOpen) {
       this.port.onCloseSurface?.();
     }
-    if (this.previousFocus && document.contains(this.previousFocus)) {
+    if (restoreFocus && this.previousFocus && document.contains(this.previousFocus)) {
       this.previousFocus.focus({ preventScroll: true });
     }
     this.previousFocus = null;
@@ -317,5 +280,6 @@ export class GlobalStageOverlay {
   dispose(): void {
     this.disposed = true;
     this.close();
+    this.sessions.clear();
   }
 }

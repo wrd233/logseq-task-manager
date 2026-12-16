@@ -269,21 +269,22 @@ export function installAgentWorkspace(options: {
         const descriptor=await currentDescriptor();
         await post(descriptor,"/plugin/writeback-proposals",{action,proposalId},10000);
     };
-    const stageState=async():Promise<StageSnapshot>=>{
-        const descriptor=await currentDescriptor();
-        const response=await post(descriptor,"/plugin/stage/state",{},10000);
-        return response.value as StageSnapshot;
+    // Do not deliver a response from the previous graph to either the stage or the focus capsule.
+    const stageRequest = async <T,>(path: string, input: unknown): Promise<T> => {
+        const epoch = graphGeneration;
+        const check = () => {
+            if (disposed || graphGeneration !== epoch) throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "图谱已切换，请回到原图谱核对。");
+        };
+        const descriptor = await currentDescriptor();
+        check();
+        const response = await post(descriptor, path, input, 10000);
+        check();
+        return response.value as T;
     };
-    const stageAction=async(action:StageUserAction):Promise<{snapshot:StageSnapshot;archivedInboxIds:string[];warning?:string}>=>{
-        const descriptor=await currentDescriptor();
-        const response=await post(descriptor,"/plugin/stage/action",{action},10000);
-        return response.value as {snapshot:StageSnapshot;archivedInboxIds:string[];warning?:string};
-    };
-    const stageAnchor=async(workKey:string):Promise<StageSnapshot>=>{
-        const descriptor=await currentDescriptor();
-        const response=await post(descriptor,"/plugin/stage/anchor",{workKey,source:"logseq"},10000);
-        return response.value as StageSnapshot;
-    };
+    const stageState = () => stageRequest<StageSnapshot>("/plugin/stage/state", {});
+    const stageAction = (action: StageUserAction) =>
+        stageRequest<{ snapshot: StageSnapshot; archivedInboxIds: string[]; warning?: string }>("/plugin/stage/action", { action });
+    const stageAnchor = (workKey: string) => stageRequest<StageSnapshot>("/plugin/stage/anchor", { workKey, source: "logseq" });
     const stageOpenDsh=async():Promise<{url:string;gaze?:string;stageWorkspaceDir:string}>=>{
         const epoch=graphGeneration;
         const check=()=>{if(disposed||graphGeneration!==epoch)throw new WorkspaceError("GRAPH_SCOPE_CHANGED");};

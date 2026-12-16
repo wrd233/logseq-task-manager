@@ -283,7 +283,7 @@ test("Companion TimeHub serves time_* MCP tools, Apple Calendar 3-layer synergy,
   }
 });
 
-test("TimeHub asks Apple Calendar for next Monday on Sunday without changing the seven-day week", async () => {
+test("TimeHub asks Apple Calendar through next Friday on Sunday without changing the seven-day week", async () => {
   const root = await mkdtemp(join(tmpdir(), "tc-time-sunday-"));
   try {
     const sunday = new Date(2026, 10, 29, 17);
@@ -293,7 +293,7 @@ test("TimeHub asks Apple Calendar for next Monday on Sunday without changing the
         platform: "darwin",
         disabled: false,
         runOsascript: async (_script, args) => {
-          assert.deepEqual(args.slice(0, 2), ["2026-11-23", "2026-11-30"]);
+          assert.deepEqual(args.slice(0, 2), ["2026-11-23", "2026-12-04"]);
           return JSON.stringify([
             { id: "monday", title: "周一评审", calendarName: "工作", date: "2026-11-30", startTime: "09:00", endTime: "10:00", durationMinutes: 60 },
           ]);
@@ -301,6 +301,7 @@ test("TimeHub asks Apple Calendar for next Monday on Sunday without changing the
       },
     });
     const snapshot = await hub.snapshot(sunday.getTime());
+    assert.equal(snapshot.calendarDiagnostics?.throughDate, "2026-12-04");
     assert.equal(snapshot.weekCapacity.dailyOverview.length, 7);
     assert.equal(snapshot.weekCapacity.totalHardEventMinutes, 0);
     assert.equal(snapshot.tomorrowDate, "2026-11-30");
@@ -335,7 +336,9 @@ test("AppleCalendarBridge never blocks interactive clicks on slow cold reads and
     footprintCalendarEnabled: false,
   });
   assert.ok(Date.now() - t0 < 250, "Cold interactive read must return within budget");
-  assert.equal(cold.diagnostics.status, "ok");
+  assert.equal(cold.diagnostics.status, "ok", "preserve the historical wire status");
+  assert.equal(cold.diagnostics.availability, "unconnected", "a slow initial query is not an empty calendar");
+  assert.equal(cold.diagnostics.throughDate, undefined);
   assert.equal(cold.events.length, 0);
   assert.equal(calls, 1);
 
@@ -363,6 +366,8 @@ test("AppleCalendarBridge never blocks interactive clicks on slow cold reads and
     footprintCalendarName: "Task Copilot 足迹",
     footprintCalendarEnabled: false,
   });
+  assert.equal(warm.diagnostics.availability, "ok");
+  assert.equal(warm.diagnostics.throughDate, today);
   assert.equal(warm.events.length, 1);
   assert.equal(warm.events[0]?.title, "慢日历会议");
   assert.equal(calls, 1);

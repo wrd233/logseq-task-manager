@@ -5,7 +5,7 @@ import {
   TimeEngine,
   dateKeyFromMs,
   parseTimeRegistry,
-  scheduleCalendarRange,
+  offsetDate,
   weekKeyFor,
   type ActiveFocusSession,
   type CalendarDiagnostics,
@@ -34,11 +34,12 @@ export interface TimeHubOptions {
 export class TimeHub {
   private readonly stateDirectory: string;
   private readonly registryPath: string;
-  private readonly engine = new TimeEngine();
+  private engine = new TimeEngine();
   private readonly calendar: AppleCalendarBridge;
   private readonly activateLogseqFn: NonNullable<TimeHubOptions["activateLogseq"]>;
   private loadPromise: Promise<void> | undefined;
-  private writeQueue: Promise<unknown> = Promise.resolve();
+  private stateQueue: Promise<void> = Promise.resolve();
+  private checkpoint: TimeEngine | undefined;
 
   constructor(options: TimeHubOptions) {
     this.stateDirectory = resolve(options.stateDirectory);
@@ -48,33 +49,72 @@ export class TimeHub {
   }
 
   private ensureLoaded(): Promise<void> {
-    this.loadPromise ??= this.loadRegistry();
+    this.loadPromise ??= this.loadRegistry().catch((error: unknown) => {
+      this.loadPromise = undefined; // A repaired file should be readable without another restart.
+      throw error;
+    });
     return this.loadPromise;
   }
 
   private async loadRegistry(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.registryPath, "utf8")) as unknown;
-      this.engine.replaceRegistry(parseTimeRegistry(raw));
+      const next = parseTimeRegistry(raw);
+      const file = raw as Record<string, unknown> | null;
+      if (
+        file?.schemaVersion !== 1 ||
+        (["weekMoves", "dayItems", "focusHistory"] as const).some(key => {
+          const rows = file[key];
+          if (rows === undefined) return false;
+          if (!Array.isArray(rows)) return true;
+          // The existing reader retains the last 400 sessions from older registries.
+          return next[key].length !== (key === "focusHistory" ? Math.min(400, rows.length) : rows.length);
+        }) ||
+        (file.activeFocus != null && !next.activeFocus)
+      ) {
+        throw new Error("invalid time-stage");
+      }
+      this.engine.replaceRegistry(next);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        // Corrupt file fails open to clean operational time state; never blocks Companion.
+        throw new WorkspaceError("TIME_DATA_UNREADABLE", "时间安排暂时读不到，原文件未改动。请检查后重试。");
       }
     }
   }
 
-  private persist(): Promise<void> {
-    const data = this.engine.getRegistry();
-    const pending = this.writeQueue.then(() => atomicJson(this.registryPath, data));
-    this.writeQueue = pending.catch(() => undefined);
-    return pending;
+  // Serialize reads as well as writes: a poll must never publish an uncommitted plan.
+  // Save the full engine including its undo/proposal state, not just the JSON registry.
+  private withState<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.stateQueue.then(async () => {
+      await this.ensureLoaded();
+      try {
+        return await operation();
+      } catch (error) {
+        if (this.checkpoint) this.engine = this.checkpoint;
+        throw error;
+      } finally {
+        this.checkpoint = undefined;
+      }
+    });
+    this.stateQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async persist(): Promise<void> {
+    try {
+      await atomicJson(this.registryPath, this.engine.getRegistry());
+      this.checkpoint = undefined;
+    } catch {
+      throw new WorkspaceError("TIME_WRITE_FAILED", "未能保存这次安排，请检查磁盘后重试。");
+    }
   }
 
   private async readWeekCalendar(now: number, forceRefresh = false) {
     const today = dateKeyFromMs(now);
     const reg = this.engine.getRegistry();
     return this.calendar.readHardEvents({
-      ...scheduleCalendarRange(today),
+      startDate: weekKeyFor(today),
+      endDate: offsetDate(weekKeyFor(today), 11), // next Mon–Fri, not just this week
       footprintCalendarName: reg.footprintCalendarName,
       footprintCalendarEnabled: reg.footprintCalendarEnabled,
       now,
@@ -83,15 +123,22 @@ export class TimeHub {
   }
 
   async calendarStatus(forceRefresh = true): Promise<CalendarDiagnostics> {
-    await this.ensureLoaded();
-    const { diagnostics } = await this.readWeekCalendar(Date.now(), forceRefresh);
-    return diagnostics;
+    return this.withState(async () => {
+      const { diagnostics } = await this.readWeekCalendar(Date.now(), forceRefresh);
+      return diagnostics;
+    });
   }
 
   async snapshot(now = Date.now(), forceRefreshCalendar = false): Promise<TimeSnapshot> {
-    await this.ensureLoaded();
-    const carryoverMutated = this.engine.syncCarryover(now);
-    if (carryoverMutated) {
+    return this.withState(() => this.readSnapshot(now, forceRefreshCalendar));
+  }
+
+  private async readSnapshot(now: number, forceRefreshCalendar = false): Promise<TimeSnapshot> {
+    // Carry-over runs on a candidate copy. Read-only polls keep their last durable state.
+    const candidate = this.engine.fork();
+    if (candidate.syncCarryover(now)) {
+      this.checkpoint = this.engine;
+      this.engine = candidate;
       await this.persist();
     }
     const { events, diagnostics } = await this.readWeekCalendar(now, forceRefreshCalendar);
@@ -99,13 +146,16 @@ export class TimeHub {
   }
 
   async focusHistoryForDate(date: string): Promise<CompletedFocusRecord[]> {
-    await this.ensureLoaded();
-    return this.engine
+    return this.withState(async () => this.engine
       .getRegistry()
-      .focusHistory.filter((rec) => rec.date === date || dateKeyFromMs(rec.endedAt) === date);
+      .focusHistory.filter((rec) => rec.date === date || dateKeyFromMs(rec.endedAt) === date));
   }
 
-  async applyAction(
+  async applyAction(action: TimeUserAction, now = Date.now()) {
+    return this.withState(() => this.applyWithinState(action, now));
+  }
+
+  private async applyWithinState(
     action: TimeUserAction,
     now = Date.now(),
   ): Promise<{
@@ -117,7 +167,7 @@ export class TimeHub {
     finishedFocus?: CompletedFocusRecord;
     startedFocus?: ActiveFocusSession;
   }> {
-    await this.ensureLoaded();
+    this.checkpoint = this.engine.fork();
 
     if (action.type === "create-calendar-shield") {
       const reg = this.engine.getRegistry();
@@ -126,7 +176,7 @@ export class TimeHub {
         throw new WorkspaceError("INVALID_INPUT", `未找到对应的今日事项：${action.itemId}`);
       }
       if (target.calendarShield) {
-        return { snapshot: await this.snapshot(now), shield: target.calendarShield };
+        return { snapshot: await this.readSnapshot(now), shield: target.calendarShield };
       }
       const created = await this.calendar.createShieldEvent({
         date: target.date,
@@ -137,16 +187,25 @@ export class TimeHub {
       });
       if (!created.ok) {
         return {
-          snapshot: await this.snapshot(now),
+          snapshot: await this.readSnapshot(now),
           warning: created.guidance ? `${created.message} ${created.guidance}` : created.message,
         };
       }
       this.engine.setCalendarShield(target.id, created.shield, now);
-      await this.persist();
-      return { snapshot: await this.snapshot(now, true), shield: created.shield };
+      try {
+        await this.persist();
+      } catch {
+        throw new WorkspaceError("CALENDAR_WRITE_FAILED", "日历已写入，但没能记下这次安排。请先核对日历，不要重复添加。");
+      }
+      return { snapshot: await this.readSnapshot(now, true), shield: created.shield };
     }
 
     const res = this.engine.applyAction(action, now);
+    if (!res.mutatedRegistry && !["dismiss-all-time-proposals", "resolve-time-proposals", "ack-focus-navigation", "ack-workbench-restart"].includes(action.type)) {
+      throw new WorkspaceError("TIME_ACTION_REJECTED", "这项安排已变化，未能保存。请刷新后再试。");
+    }
+    // Only a durable transition may activate another app or write a calendar footprint.
+    if (res.mutatedRegistry) await this.persist();
     let activatedLogseq: { activated: boolean; appPath: string | null; pid: number | null } | undefined;
     let footprintWritten: boolean | undefined;
     let warning: string | undefined;
@@ -175,6 +234,7 @@ export class TimeHub {
           calendarName: reg.footprintCalendarName,
         });
         if (fp.ok) {
+          this.checkpoint = this.engine.fork();
           this.engine.attachFootprintEventId(res.finishedFocus.id, fp.eventId);
           footprintWritten = true;
         } else {
@@ -184,11 +244,16 @@ export class TimeHub {
       }
     }
 
-    if (res.mutatedRegistry || footprintWritten) {
-      await this.persist();
+    if (footprintWritten) {
+      try {
+        await this.persist();
+      } catch {
+        if (this.checkpoint) this.engine = this.checkpoint;
+        warning = "专注已结束，日历也已写入，但没能记下日历中的位置。";
+      }
     }
 
-    const snapshot = await this.snapshot(now);
+    const snapshot = await this.readSnapshot(now);
     return {
       snapshot,
       ...(activatedLogseq ? { activatedLogseq } : {}),
@@ -259,72 +324,77 @@ export class TimeHub {
       triageAction?: "to-today" | "to-week" | "drop";
     }>;
   }) {
-    await this.ensureLoaded();
-    const now = Date.now();
-    const snapBefore = await this.snapshot(now);
-    const reg = this.engine.getRegistry();
-    for (const p of input.proposals) {
-      if (p.kind === "carryover-triage") {
-        if (!p.dayItemId || !snapBefore.carryoverItems.some((c) => c.id === p.dayItemId)) {
-          throw new WorkspaceError("INVALID_INPUT", "carryover-triage 需指定当前遗留抽屉中存在的 dayItemId。");
+    return this.withState(async () => {
+      const now = Date.now();
+      const snapBefore = await this.readSnapshot(now);
+      const reg = this.engine.getRegistry();
+      for (const p of input.proposals) {
+        if (p.kind === "carryover-triage") {
+          if (!p.dayItemId || !snapBefore.carryoverItems.some((c) => c.id === p.dayItemId)) {
+            throw new WorkspaceError("INVALID_INPUT", "carryover-triage 需指定当前遗留抽屉中存在的 dayItemId。");
+          }
+        }
+        if (p.kind === "day-rescue") {
+          const targetDate = p.date ?? snapBefore.today;
+          const openOnTarget = reg.dayItems.filter((i) => i.state === "open" && i.date === targetDate);
+          if (openOnTarget.length === 0) {
+            throw new WorkspaceError(
+              "INVALID_INPUT",
+              `日期 ${targetDate} 的三槽当前为空，没有需要退回本周的事项；请改用 day-place-item 直接安排。`,
+            );
+          }
+          if (p.dayItemId && !openOnTarget.some((i) => i.id === p.dayItemId)) {
+            throw new WorkspaceError("INVALID_INPUT", `未在 ${targetDate} 的待办槽位中找到保留项 dayItemId：${p.dayItemId}`);
+          }
         }
       }
-      if (p.kind === "day-rescue") {
-        const targetDate = p.date ?? snapBefore.today;
-        const openOnTarget = reg.dayItems.filter((i) => i.state === "open" && i.date === targetDate);
-        if (openOnTarget.length === 0) {
-          throw new WorkspaceError(
-            "INVALID_INPUT",
-            `日期 ${targetDate} 的三槽当前为空，没有需要退回本周的事项；请改用 day-place-item 直接安排。`,
-          );
-        }
-        if (p.dayItemId && !openOnTarget.some((i) => i.id === p.dayItemId)) {
-          throw new WorkspaceError("INVALID_INPUT", `未在 ${targetDate} 的待办槽位中找到保留项 dayItemId：${p.dayItemId}`);
-        }
-      }
-    }
-    const proposals = this.engine.proposeTimePlan(
-      {
-        agent: input.agent,
-        recommendedWeekMax: snapBefore.weekCapacity.recommendedMax,
-        proposals: input.proposals,
-      },
-      now,
-    );
-    return {
-      proposals,
-      writesFormalState: false,
-      weekCapacitySummary: snapBefore.weekCapacity.summary,
-    };
+      const proposals = this.engine.proposeTimePlan(
+        {
+          agent: input.agent,
+          recommendedWeekMax: snapBefore.weekCapacity.recommendedMax,
+          proposals: input.proposals,
+        },
+        now,
+      );
+      return {
+        proposals,
+        writesFormalState: false,
+        weekCapacitySummary: snapBefore.weekCapacity.summary,
+      };
+    });
   }
 
   async mcpResolveProposals(decisions: readonly TimeResolveDecision[]) {
-    await this.ensureLoaded();
-    const missing = this.engine.findMissingProposalIds(decisions);
-    if (missing.length > 0) {
-      throw new WorkspaceError("PROPOSAL_NOT_FOUND", `未找到待确认的时间虚态提议：${missing.join(", ")}`);
-    }
-    const result = this.engine.resolveTimeProposals(decisions, Date.now());
-    if (result.committedIds.length > 0) {
-      await this.persist();
-    }
-    return { ...result, operationalLayer: "companion-time-stage" };
+    return this.withState(async () => {
+      const missing = this.engine.findMissingProposalIds(decisions);
+      if (missing.length > 0) {
+        throw new WorkspaceError("PROPOSAL_NOT_FOUND", `未找到待确认的时间虚态提议：${missing.join(", ")}`);
+      }
+      this.checkpoint = this.engine.fork();
+      const result = this.engine.resolveTimeProposals(decisions, Date.now());
+      if (result.committedIds.length > 0) {
+        await this.persist();
+      }
+      return { ...result, operationalLayer: "companion-time-stage" };
+    });
   }
 
   async mcpUndoLastCommit() {
-    await this.ensureLoaded();
-    if (!this.engine.canUndo()) {
-      throw new WorkspaceError("NOTHING_TO_UNDO", "当前没有可撤销的上一步时间层凝固操作。");
-    }
-    const undone = this.engine.undoLastCommit();
-    if (undone) {
-      await this.persist();
-    }
-    return {
-      undone,
-      canUndo: this.engine.canUndo(),
-      operationalLayer: "companion-time-stage",
-    };
+    return this.withState(async () => {
+      if (!this.engine.canUndo()) {
+        throw new WorkspaceError("NOTHING_TO_UNDO", "当前没有可撤销的上一步时间层凝固操作。");
+      }
+      this.checkpoint = this.engine.fork();
+      const undone = this.engine.undoLastCommit();
+      if (undone) {
+        await this.persist();
+      }
+      return {
+        undone,
+        canUndo: this.engine.canUndo(),
+        operationalLayer: "companion-time-stage",
+      };
+    });
   }
 
   async mcpFocusControl(input: {
@@ -342,82 +412,83 @@ export class TimeHub {
     startTime?: string;
     endTime?: string;
   }) {
-    await this.ensureLoaded();
-    const now = Date.now();
-    const formatFocusResult = (
-      out: Awaited<ReturnType<TimeHub["applyAction"]>>,
-    ) => ({
-      command: input.command,
-      activeFocus: out.snapshot.activeFocus,
-      overview: this.formatOverview(out.snapshot),
-      ...(out.startedFocus ? { startedFocus: out.startedFocus } : {}),
-      ...(out.finishedFocus ? { finishedFocus: out.finishedFocus } : {}),
-      ...(out.shield ? { shield: out.shield } : {}),
-      ...(out.activatedLogseq ? { activatedLogseq: out.activatedLogseq } : {}),
-      ...(out.footprintWritten !== undefined ? { footprintWritten: out.footprintWritten } : {}),
-      ...(out.warning ? { warning: out.warning } : {}),
-    });
+    return this.withState(async () => {
+      const now = Date.now();
+      const formatFocusResult = (
+        out: Awaited<ReturnType<TimeHub["applyAction"]>>,
+      ) => ({
+        command: input.command,
+        activeFocus: out.snapshot.activeFocus,
+        overview: this.formatOverview(out.snapshot),
+        ...(out.startedFocus ? { startedFocus: out.startedFocus } : {}),
+        ...(out.finishedFocus ? { finishedFocus: out.finishedFocus } : {}),
+        ...(out.shield ? { shield: out.shield } : {}),
+        ...(out.activatedLogseq ? { activatedLogseq: out.activatedLogseq } : {}),
+        ...(out.footprintWritten !== undefined ? { footprintWritten: out.footprintWritten } : {}),
+        ...(out.warning ? { warning: out.warning } : {}),
+      });
 
-    if (input.command === "start") {
-      const out = await this.applyAction(
-        {
-          type: "start-focus",
-          ...(input.dayItemId ? { dayItemId: input.dayItemId } : {}),
-          ...(input.weekMoveId ? { weekMoveId: input.weekMoveId } : {}),
-          ...(input.title ? { title: input.title } : {}),
-          ...(input.slotId ? { slotId: input.slotId } : {}),
-          ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
-          ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
-          ...(input.focusRole ? { focusRole: input.focusRole } : {}),
-        },
-        now,
-      );
-      return formatFocusResult(out);
-    }
-    if (input.command === "pause") {
-      const active = this.engine.getActiveFocus();
-      if (!active) throw new WorkspaceError("NO_ACTIVE_FOCUS", "当前没有进行中的专注会话。");
-      if (active.status === "paused") throw new WorkspaceError("FOCUS_ALREADY_PAUSED", "当前专注会话已处于暂停状态。");
-      return formatFocusResult(await this.applyAction({ type: "pause-focus" }, now));
-    }
-    if (input.command === "resume") {
-      const active = this.engine.getActiveFocus();
-      if (!active) throw new WorkspaceError("NO_ACTIVE_FOCUS", "当前没有进行中的专注会话。");
-      if (active.status === "running") throw new WorkspaceError("FOCUS_ALREADY_RUNNING", "当前专注会话正在进行中。");
-      return formatFocusResult(await this.applyAction({ type: "resume-focus" }, now));
-    }
-    if (input.command === "finish") {
-      const active = this.engine.getActiveFocus();
-      if (!active) throw new WorkspaceError("NO_ACTIVE_FOCUS", "当前没有进行中的专注会话。");
-      return formatFocusResult(
-        await this.applyAction(
+      if (input.command === "start") {
+        const out = await this.applyWithinState(
           {
-            type: "finish-focus",
-            ...(input.stopNote !== undefined ? { stopNote: input.stopNote } : {}),
-            ...(input.markDayItemDone !== undefined ? { markDayItemDone: input.markDayItemDone } : {}),
-            ...(input.writeFootprint !== undefined ? { writeFootprint: input.writeFootprint } : {}),
+            type: "start-focus",
+            ...(input.dayItemId ? { dayItemId: input.dayItemId } : {}),
+            ...(input.weekMoveId ? { weekMoveId: input.weekMoveId } : {}),
+            ...(input.title ? { title: input.title } : {}),
+            ...(input.slotId ? { slotId: input.slotId } : {}),
+            ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
+            ...(input.projectWorkKey !== undefined ? { projectWorkKey: input.projectWorkKey } : {}),
+            ...(input.focusRole ? { focusRole: input.focusRole } : {}),
           },
           now,
-        ),
-      );
-    }
-    if (input.command === "create_shield") {
-      if (!input.dayItemId) {
-        throw new WorkspaceError("INVALID_INPUT", "create_shield 需要提供目标今日事项 dayItemId。");
+        );
+        return formatFocusResult(out);
       }
-      return formatFocusResult(
-        await this.applyAction(
-          {
-            type: "create-calendar-shield",
-            itemId: input.dayItemId,
-            ...(input.startTime ? { startTime: input.startTime } : {}),
-            ...(input.endTime ? { endTime: input.endTime } : {}),
-          },
-          now,
-        ),
-      );
-    }
-    throw new WorkspaceError("INVALID_INPUT", `未知的专注控制命令：${String(input.command)}`);
+      if (input.command === "pause") {
+        const active = this.engine.getActiveFocus();
+        if (!active) throw new WorkspaceError("NO_ACTIVE_FOCUS", "当前没有进行中的专注会话。");
+        if (active.status === "paused") throw new WorkspaceError("FOCUS_ALREADY_PAUSED", "当前专注会话已处于暂停状态。");
+        return formatFocusResult(await this.applyWithinState({ type: "pause-focus" }, now));
+      }
+      if (input.command === "resume") {
+        const active = this.engine.getActiveFocus();
+        if (!active) throw new WorkspaceError("NO_ACTIVE_FOCUS", "当前没有进行中的专注会话。");
+        if (active.status === "running") throw new WorkspaceError("FOCUS_ALREADY_RUNNING", "当前专注会话正在进行中。");
+        return formatFocusResult(await this.applyWithinState({ type: "resume-focus" }, now));
+      }
+      if (input.command === "finish") {
+        const active = this.engine.getActiveFocus();
+        if (!active) throw new WorkspaceError("NO_ACTIVE_FOCUS", "当前没有进行中的专注会话。");
+        return formatFocusResult(
+          await this.applyWithinState(
+            {
+              type: "finish-focus",
+              ...(input.stopNote !== undefined ? { stopNote: input.stopNote } : {}),
+              ...(input.markDayItemDone !== undefined ? { markDayItemDone: input.markDayItemDone } : {}),
+              ...(input.writeFootprint !== undefined ? { writeFootprint: input.writeFootprint } : {}),
+            },
+            now,
+          ),
+        );
+      }
+      if (input.command === "create_shield") {
+        if (!input.dayItemId) {
+          throw new WorkspaceError("INVALID_INPUT", "create_shield 需要提供目标今日事项 dayItemId。");
+        }
+        return formatFocusResult(
+          await this.applyWithinState(
+            {
+              type: "create-calendar-shield",
+              itemId: input.dayItemId,
+              ...(input.startTime ? { startTime: input.startTime } : {}),
+              ...(input.endTime ? { endTime: input.endTime } : {}),
+            },
+            now,
+          ),
+        );
+      }
+      throw new WorkspaceError("INVALID_INPUT", `未知的专注控制命令：${String(input.command)}`);
+    });
   }
 
   /** Helper exposing current week key for tests and diagnostics. */

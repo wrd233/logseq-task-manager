@@ -10,7 +10,7 @@ import {
 } from "@task-copilot/stage-runtime";
 
 export const MACOS_CALENDAR_TCC_GUIDANCE =
-  "请在 macOS「系统设置 -> 隐私与安全性 -> 日历」及「自动化」中，允许当前终端或宿主应用访问「日历」；若暂不使用日历协同，系统会自动以纯语义模式运行。";
+  "请在 macOS「系统设置 -> 隐私与安全性 -> 日历」及「自动化」中，允许当前终端或宿主应用访问「日历」；暂不连接也能继续安排。";
 
 export type OsascriptRunner = (script: string, args: string[]) => Promise<string>;
 
@@ -75,47 +75,41 @@ function run(argv) {
   var fmtDate = function(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
   var fmtTime = function(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
   var out = [];
+  var calendarsRead = 0;
   for (var i = 0; i < cals.length; i++) {
     var cal = cals[i];
-    var calName = "";
-    try { calName = String(cal.name()); } catch (e) { continue; }
+    var calName = String(cal.name());
     if (excludeName && calName === excludeName) continue;
-    var events = [];
-    try {
-      events = cal.events.whose({
+    var events = cal.events.whose({
         _and: [
           { startDate: { _greaterThanEquals: rangeStart } },
           { startDate: { _lessThanEquals: rangeEnd } }
         ]
-      })();
-    } catch (e) { continue; }
+    })();
+    calendarsRead++;
     for (var j = 0; j < events.length; j++) {
       var ev = events[j];
-      try {
-        if (ev.alldayEvent()) continue;
-        var s = ev.startDate();
-        var eDate = ev.endDate();
-        if (!s || !eDate || eDate.getTime() <= s.getTime()) continue;
-        var dur = Math.round((eDate.getTime() - s.getTime()) / 60000);
-        if (dur <= 0 || dur >= 1440) continue;
-        var uid = "";
-        try { uid = String(ev.uid()); } catch (e2) { uid = calName + "-" + s.getTime() + "-" + j; }
-        var title = "";
-        try { title = String(ev.summary() || ""); } catch (e3) { title = ""; }
-        if (!title.trim()) continue;
-        out.push({
-          id: uid,
-          title: title.trim().slice(0, 160),
-          calendarName: calName.slice(0, 80),
-          date: fmtDate(s),
-          startTime: fmtTime(s),
-          endTime: fmtTime(eDate),
-          durationMinutes: dur
-        });
-      } catch (e4) {}
+      if (ev.alldayEvent()) continue;
+      var s = ev.startDate();
+      var eDate = ev.endDate();
+      if (!s || !eDate || eDate.getTime() <= s.getTime()) continue;
+      var dur = Math.round((eDate.getTime() - s.getTime()) / 60000);
+      if (dur <= 0 || dur >= 1440) continue;
+      var uid = "";
+      try { uid = String(ev.uid()); } catch (e2) { uid = calName + "-" + s.getTime() + "-" + j; }
+      var title = String(ev.summary() || "").trim() || "已有安排";
+      out.push({
+        id: uid,
+        title: title.trim().slice(0, 160),
+        calendarName: calName.slice(0, 80),
+        date: fmtDate(s),
+        startTime: fmtTime(s),
+        endTime: fmtTime(eDate),
+        durationMinutes: dur
+      });
     }
   }
-  return JSON.stringify(out);
+  return calendarsRead ? JSON.stringify(out) : "TC_CALENDAR_NONE";
 }
 `;
 
@@ -191,9 +185,15 @@ function run(argv) {
 }
 `;
 
+function calendarWriteId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
+  return id && id !== "null" && id !== "undefined" ? id : null;
+}
+
 export function parseRawHardEvents(rawJson: string): CalendarHardEvent[] {
   const parsed = JSON.parse(rawJson) as unknown;
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) throw new Error("日程格式无法辨认");
   const out: CalendarHardEvent[] = [];
   for (const item of parsed) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
@@ -220,6 +220,7 @@ export function parseRawHardEvents(rawJson: string): CalendarHardEvent[] {
       ...(title.startsWith("[主线护盾]") ? { isShield: true } : {}),
     });
   }
+  if (out.length !== parsed.length) throw new Error("未能读取完整日程");
   out.sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime) || a.id.localeCompare(b.id));
   return out;
 }
@@ -279,9 +280,19 @@ export class AppleCalendarBridge {
           input.footprintCalendarName,
         ]);
         const checkedAt = input.now ?? Date.now();
-        const events = parseRawHardEvents(stdout.trim() || "[]");
+        if (stdout.trim() === "TC_CALENDAR_NONE") {
+          const diagnostics: CalendarDiagnostics = {
+            status: "unavailable", availability: "unconnected", eventCount: 0,
+            checkedAt, message: "还没有可读取的日历。",
+            footprintCalendarName: input.footprintCalendarName,
+            footprintCalendarEnabled: input.footprintCalendarEnabled,
+          };
+          this.cache = { key: cacheKey, expiresAt: checkedAt + this.errorBackoffMs, events: [], diagnostics };
+          return { events: [], diagnostics: structuredClone(diagnostics) };
+        }
+        const events = parseRawHardEvents(stdout.trim());
         const diagnostics: CalendarDiagnostics = {
-          status: "ok",
+          status: "ok", availability: "ok", throughDate: input.endDate,
           eventCount: events.length,
           footprintCalendarName: input.footprintCalendarName,
           footprintCalendarEnabled: input.footprintCalendarEnabled,
@@ -297,14 +308,15 @@ export class AppleCalendarBridge {
         const timedOut = code === "ETIMEDOUT" || message === "OSASCRIPT_TIMEOUT";
         const diagnostics: CalendarDiagnostics = {
           status: denied ? "permission-denied" : "error",
+          availability: denied ? "denied" : "error",
           eventCount: 0,
           footprintCalendarName: input.footprintCalendarName,
           footprintCalendarEnabled: input.footprintCalendarEnabled,
           ...(code ? { errorCode: code } : {}),
           message: denied
-            ? "读取 Apple 日历被系统权限拦截（Fail Open，未影响语义时间容器）。"
+            ? "Apple 日历未授权。"
             : timedOut
-              ? "读取 Apple 日历超时（可能正在等待系统权限弹窗确认，或日历应用响应较慢；已 Fail Open）。"
+              ? "读取日历超时，可能正在等你确认访问权限。"
               : `读取 Apple 日历失败：${message.slice(0, 160)}`,
           ...(denied || timedOut ? { guidance: MACOS_CALENDAR_TCC_GUIDANCE } : {}),
           checkedAt,
@@ -335,11 +347,11 @@ export class AppleCalendarBridge {
 
     if (this.disabled) {
       const diagnostics: CalendarDiagnostics = {
-        status: "disabled",
+        status: "disabled", availability: "unconnected",
         eventCount: 0,
         footprintCalendarName: input.footprintCalendarName,
         footprintCalendarEnabled: input.footprintCalendarEnabled,
-        message: "已通过配置关闭 Apple 日历桥接，当前以纯语义模式运行。",
+        message: "未连接 Apple 日历。",
         checkedAt: now,
       };
       this.cache = { key: cacheKey, expiresAt: now + this.cacheTtlMs, events: [], diagnostics };
@@ -348,11 +360,11 @@ export class AppleCalendarBridge {
 
     if (this.platform !== "darwin") {
       const diagnostics: CalendarDiagnostics = {
-        status: "unavailable",
+        status: "unavailable", availability: "unconnected",
         eventCount: 0,
         footprintCalendarName: input.footprintCalendarName,
         footprintCalendarEnabled: input.footprintCalendarEnabled,
-        message: "当前非 macOS 环境，跳过 Apple 日历协同（纯语义模式运行）。",
+        message: "这台设备无法连接 Apple 日历。",
         checkedAt: now,
       };
       this.cache = { key: cacheKey, expiresAt: now + this.cacheTtlMs, events: [], diagnostics };
@@ -368,10 +380,13 @@ export class AppleCalendarBridge {
       }
       // Stale-while-revalidate: never block interactive clicks on slow osascript refreshes
       void this.startRefresh(cacheKey, input);
-      return {
-        events: structuredClone(this.cache.events),
-        diagnostics: structuredClone(this.cache.diagnostics),
-      };
+      const diagnostics = structuredClone(this.cache.diagnostics);
+      if (diagnostics.availability === "ok") {
+        diagnostics.availability = "unconnected";
+        diagnostics.message = "日历更新中，仍显示上次读到的安排。";
+        delete diagnostics.throughDate;
+      }
+      return { events: structuredClone(this.cache.events), diagnostics };
     }
 
     const refresh = this.startRefresh(cacheKey, input);
@@ -384,11 +399,12 @@ export class AppleCalendarBridge {
     const pendingFallback = {
       events: [] as CalendarHardEvent[],
       diagnostics: {
-        status: "ok" as const,
+        // Keep the legacy transport status; availability alone authorizes free-time estimates.
+        status: "ok" as const, availability: "unconnected" as const,
         eventCount: 0,
         footprintCalendarName: input.footprintCalendarName,
         footprintCalendarEnabled: input.footprintCalendarEnabled,
-        message: "Apple 日历后台同步中，已先以纯语义模式响应。",
+        message: "正在读取日历，暂不估算空闲时间。",
         checkedAt: now,
       },
     };
@@ -445,10 +461,12 @@ export class AppleCalendarBridge {
       ]);
       const parsed = JSON.parse(stdout.trim()) as { eventId?: string; calendarName?: string };
       this.invalidateCache();
+      const eventId = calendarWriteId(parsed?.eventId);
+      if (!eventId) return { ok: false, status: "error", message: "未收到日历确认，请打开日历核对后再试。" };
       return {
         ok: true,
         shield: {
-          eventId: parsed.eventId || `shield-${now.toString(36)}`,
+          eventId,
           calendarName: parsed.calendarName || input.calendarName || "日历",
           date: input.date,
           startTime,
@@ -491,7 +509,8 @@ export class AppleCalendarBridge {
         (input.stopNote ? `停点便条：${input.stopNote}` : "由 Task Copilot 记录的真实专注足迹。").slice(0, 300),
       ]);
       const parsed = JSON.parse(stdout.trim()) as { eventId?: string };
-      return { ok: true, eventId: parsed.eventId || `footprint-${Date.now().toString(36)}` };
+      const eventId = calendarWriteId(parsed?.eventId);
+      return eventId ? { ok: true, eventId } : { ok: false, message: "未收到日历确认，请核对专注足迹。" };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message.slice(0, 160) : "写入专注足迹失败。" };
     }

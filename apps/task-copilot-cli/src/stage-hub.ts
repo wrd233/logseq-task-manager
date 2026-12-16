@@ -15,7 +15,7 @@ import {
   formatRecencyLabel,
   growIdea,
   parseStageRegistry,
-  pocketLabel,
+  validDate,
   recencyDays,
   reflectToday,
   type GrowingIdea,
@@ -235,7 +235,7 @@ export class StageHub {
   private readonly pendingCaptureAckWaiters = new Map<string, (ack: CaptureAckResult) => void>();
   private lastPluginHeartbeatAt = 0;
   private icloudWatcher: { close(): void } | null = null;
-  private loaded = false;
+  private loaded: Promise<void> | undefined;
   private writeQueue: Promise<unknown> = Promise.resolve();
   private workspaceQueue: Promise<unknown> = Promise.resolve();
   private activeGraph: StageGraphLocation | undefined;
@@ -350,19 +350,32 @@ export class StageHub {
     });
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+  private ensureLoaded(): Promise<void> {
+    // A concurrent stage/state must wait for the same read; a boolean exposed the empty constructor state.
+    this.loaded ??= this.loadState().catch((error: unknown) => {
+      this.loaded = undefined;
+      throw error;
+    });
+    return this.loaded;
+  }
+
+  private async loadState(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.registryPath, "utf8")) as unknown;
       const parsed = parseStageRegistry(raw);
+      const file = raw as Record<string, unknown> | null;
+      if (file?.schemaVersion !== 1 || !Array.isArray(file.areas) || file.areas.length !== parsed.areas.length ||
+          (file.advancements !== undefined &&
+            (!Array.isArray(file.advancements) || file.advancements.length !== parsed.advancements.length))) {
+        throw new Error("invalid stage areas");
+      }
       for (const adv of parsed.advancements) {
         if (adv.sourceInboxId) this.consumedInboxIds.add(adv.sourceInboxId);
       }
       this.engine.replaceRegistry(parsed);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        // Corrupt registry falls back cleanly to empty operational state; never blocks Companion.
+        throw new WorkspaceError("STAGE_DATA_UNREADABLE", "暂时无法读取季度安排，原文件未改动。请检查后重试。");
       }
     }
     const [inboxState, journalSignals, pendingCaptures] = await Promise.all([
@@ -404,8 +417,10 @@ export class StageHub {
           }
         }
       }
-    } catch {
-      // Missing or invalid reflection file fails open cleanly
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new WorkspaceError("STAGE_DATA_UNREADABLE", "暂时无法读取回望记录，原文件未改动。请检查后重试。");
+      }
     }
 
     if (this.shouldWatchIcloud && !this.icloudWatcher) {
@@ -424,14 +439,18 @@ export class StageHub {
     return pending;
   }
 
-  private persistReflectionState(): Promise<void> {
-    const data: ReflectionStateFile = {
+  private reflectionState(ideas: GrowingIdea[]): ReflectionStateFile {
+    return {
       schemaVersion: 1,
-      ideas: structuredClone(this.reflectionIdeas),
+      ideas: structuredClone(ideas),
       ackedEveningNoteIds: [...this.ackedEveningNoteIds].slice(-400),
       updatedAt: Date.now(),
     };
-    const pending = this.writeQueue.then(() => atomicJson(this.reflectionStatePath, data));
+  }
+
+  private persistReflectionState(): Promise<void> {
+    const pending = this.writeQueue.then(() =>
+      atomicJson(this.reflectionStatePath, this.reflectionState(this.reflectionIdeas)));
     this.writeQueue = pending.catch(() => undefined);
     return pending;
   }
@@ -461,8 +480,28 @@ export class StageHub {
   }
 
   private persistPendingCaptures(): Promise<void> {
-    const copy = structuredClone(this.pendingCaptures);
-    const pending = this.writeQueue.then(() => writePendingJournalCaptures(this.stateDirectory, copy));
+    const pending = this.writeQueue.then(() =>
+      writePendingJournalCaptures(this.stateDirectory, this.pendingCaptures));
+    this.writeQueue = pending.catch(() => undefined);
+    return pending;
+  }
+
+  /** Publish only after atomic rename. A failed disk write cannot leak to a polling plugin. */
+  private enqueueCapture(capture: PendingJournalCapture): Promise<boolean> {
+    const pending = this.writeQueue.then(async () => {
+      if (this.captureToBlockMap.has(capture.captureId) ||
+          (capture.requestId && this.ackedEveningNoteIds.has(capture.requestId))) return false;
+      const previous = this.pendingCaptures.find(row => row.captureId === capture.captureId);
+      if (previous) {
+        if (previous.graphId !== capture.graphId || previous.text !== capture.text || previous.journalDate !== capture.journalDate) {
+          throw new WorkspaceError("INVALID_INPUT", "这一笔之前的内容或日期不同，请先核对原文。");
+        }
+        return false;
+      }
+      await writePendingJournalCaptures(this.stateDirectory, [...this.pendingCaptures, capture]);
+      this.pendingCaptures.push(capture);
+      return true;
+    });
     this.writeQueue = pending.catch(() => undefined);
     return pending;
   }
@@ -805,6 +844,9 @@ export class StageHub {
     if (action.type === "time") {
       await this.ensureLoaded();
       const timeResult = await this.timeHub.applyAction(action.action, now);
+      if (action.action.type === "create-calendar-shield" && !timeResult.shield) {
+        throw new WorkspaceError("CALENDAR_WRITE_FAILED", timeResult.warning ?? "日历未写入。");
+      }
       this.engine.touchVersion();
       const snapshot = await this.broadcast();
       return {
@@ -817,10 +859,10 @@ export class StageHub {
 
     if (action.type === "save-evening-note") {
       await this.ensureLoaded();
-      const requestId = typeof action.requestId === "string" ? action.requestId.trim().slice(0, 128) : "";
-      const rawText = typeof action.text === "string" ? action.text.slice(0, 32_000) : "";
-      if (!requestId || !rawText.trim()) {
-        throw new WorkspaceError("INVALID_INPUT", "晚间手记内容与请求标识不能为空。");
+      const requestId = typeof action.requestId === "string" ? action.requestId.trim() : "";
+      const rawText = typeof action.text === "string" ? action.text : "";
+      if (!requestId || requestId.length > 128 || !validDate(action.date) || !rawText.trim() || rawText.length > 32_000) {
+        throw new WorkspaceError("INVALID_INPUT", "请检查日期和手记内容，单篇最多 32000 字。");
       }
       const activeGraph = await this.readActiveGraph();
       const liveGraphId = activeGraph.graphId || this.journalSignals?.graphId;
@@ -832,21 +874,18 @@ export class StageHub {
         throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "未检测到当前活跃图谱，请先打开 Logseq 图谱。");
       }
       const captureId = `evening:${requestId}`;
-      const alreadyAcked = this.ackedEveningNoteIds.has(requestId) || this.captureToBlockMap.has(captureId);
-      const alreadyPending = this.pendingCaptures.some((c) => c.captureId === captureId);
-      if (!alreadyAcked && !alreadyPending) {
-        this.pendingCaptures.push({
-          captureId,
-          kind: "evening-note",
-          requestId,
-          graphId: targetGraphId,
-          text: rawText,
-          formattedLine: rawText,
-          sourceAgent: "user",
-          journalDate: action.date || dateKeyFromMs(now),
-          createdAt: now,
-        });
-        await this.persistPendingCaptures();
+      const appended = await this.enqueueCapture({
+        captureId,
+        kind: "evening-note",
+        requestId,
+        graphId: targetGraphId,
+        text: rawText,
+        formattedLine: rawText,
+        sourceAgent: "user",
+        journalDate: action.date,
+        createdAt: now,
+      });
+      if (appended) {
         this.wakePendingPollWaiters();
         this.engine.touchVersion();
       }
@@ -856,22 +895,28 @@ export class StageHub {
 
     if (action.type === "append-idea-note") {
       await this.ensureLoaded();
-      const entryId = typeof action.entryId === "string" ? action.entryId.trim().slice(0, 128) : "";
-      const cleanText = typeof action.text === "string" ? action.text.trim().slice(0, 600) : "";
-      if (!entryId || !cleanText) {
-        throw new WorkspaceError("INVALID_INPUT", "想法内容不能为空。");
+      const entryId = typeof action.entryId === "string" ? action.entryId.trim() : "";
+      const cleanText = typeof action.text === "string" ? action.text.trim() : "";
+      if (!entryId || entryId.length > 128 || !cleanText || cleanText.length > 600) {
+        throw new WorkspaceError("INVALID_INPUT", "请写下 1 至 600 字的想法。");
       }
-      const nextIdeas = growIdea(this.reflectionIdeas, {
-        ...(action.ideaId ? { ideaId: action.ideaId } : {}),
-        id: entryId,
-        date: dateKeyFromMs(now),
-        text: cleanText,
+      const pending = this.writeQueue.then(async () => {
+        const previous = this.reflectionIdeas.flatMap(idea => idea.entries).find(e => e.id === entryId);
+        if (previous && previous.text !== cleanText) throw new WorkspaceError("INVALID_INPUT", "想法内容已变化，请先核对。");
+        const nextIdeas = growIdea(this.reflectionIdeas, {
+          ...(action.ideaId ? { ideaId: action.ideaId } : {}),
+          id: entryId,
+          date: dateKeyFromMs(now),
+          text: cleanText,
+        });
+        if (nextIdeas !== this.reflectionIdeas) {
+          await atomicJson(this.reflectionStatePath, this.reflectionState(nextIdeas));
+          this.reflectionIdeas = nextIdeas;
+          this.engine.touchVersion();
+        }
       });
-      if (nextIdeas !== this.reflectionIdeas) {
-        this.reflectionIdeas = nextIdeas;
-        await this.persistReflectionState();
-        this.engine.touchVersion();
-      }
+      this.writeQueue = pending.catch(() => undefined);
+      await pending;
       const snapshot = await this.broadcast();
       return { snapshot, archivedInboxIds: [] };
     }
@@ -1249,6 +1294,12 @@ export class StageHub {
     await this.ensureLoaded();
     this.lastPluginHeartbeatAt = Date.now();
     const idx = this.pendingCaptures.findIndex((c) => c.captureId === input.captureId);
+    const queued = this.pendingCaptures[idx];
+    if (queued?.kind === "evening-note" &&
+        (queued.graphId !== input.graphId || queued.journalDate !== input.journalDate ||
+         queued.requestId !== input.blockUuid)) {
+      throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "图谱、日期或原块不一致，手记仍在等待写入。");
+    }
     const removed = idx >= 0 ? this.pendingCaptures.splice(idx, 1)[0] : undefined;
     const isEvening = removed?.kind === "evening-note" || input.captureId.startsWith("evening:");
     const oldInboxId = `capture:${input.captureId}`;
@@ -1263,7 +1314,7 @@ export class StageHub {
         const journalDate = input.journalDate || removed.journalDate;
         const existing = this.todayJournalByGraph.get(targetGraphId);
         const blocks = existing && existing.date === journalDate ? [...existing.blocks] : [];
-        if (!blocks.some((b) => b.blockUuid === input.blockUuid)) {
+        if ((!existing || existing.date <= journalDate) && !blocks.some((b) => b.blockUuid === input.blockUuid)) {
           blocks.push({ blockUuid: input.blockUuid, text: removed.text, at: removed.createdAt });
           this.todayJournalByGraph.set(targetGraphId, { date: journalDate, blocks });
         }
@@ -1357,8 +1408,7 @@ export class StageHub {
       createdAt: now,
     };
 
-    this.pendingCaptures.push(record);
-    await this.persistPendingCaptures();
+    await this.enqueueCapture(record);
 
     const cls = classifyInboxItem({
       id: `capture:${captureId}`,
@@ -1856,6 +1906,9 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
 </head>
 <body>
   <div id="stage-root" style="width:100vw;height:100vh;"></div>
+  <div id="stage-offline" hidden role="status" style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2000;max-width:90%;background:#332e28;color:#ede4d4;padding:8px 16px;border-radius:12px">
+    <span></span> <button type="button" style="color:#f3cd96;background:none;border:0;padding:10px;cursor:pointer">重新连接</button>
+  </div>
   <script>
     (function () {
       const TOKEN = ${safeToken};
@@ -1887,9 +1940,42 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         return data.value;
       }
 
+      const notice = document.getElementById("stage-offline");
+      let lastRead = "";
+      let writing = false;
+      function disconnected(text) {
+        notice.hidden = false;
+        notice.querySelector("span").textContent = text || (lastRead
+          ? "伴随服务未连接，最后同步于 " + lastRead
+          : "伴随服务未连接，暂时读不到安排。");
+        const status = rootEl.querySelector(".tcs-standalone-status");
+        if (status) status.textContent = "只读";
+      }
+      function received(next) {
+        if (!next || !next.viewport) throw new Error("未收到安排");
+        snap = next;
+        lastRead = new Date().toLocaleString("zh-CN", { hour12: false });
+        notice.hidden = true;
+        render();
+      }
+      async function refresh() {
+        try {
+          const latest = await api("/stage/state", {});
+          if (!snap || latest.version >= snap.version || !notice.hidden) received(latest);
+        } catch { disconnected(); }
+      }
+      notice.querySelector("button").addEventListener("click", refresh);
       async function dispatch(action) {
-        const out = await api("/stage/action", { action });
-        if (out && out.snapshot) { snap = out.snapshot; render(); }
+        if (!notice.hidden || writing) return false;
+        writing = true;
+        try {
+          const out = await api("/stage/action", { action });
+          received(out?.snapshot);
+          return true;
+        } catch {
+          disconnected("未能确认是否保存，请重连核对后再试。");
+          return false;
+        } finally { writing = false; }
       }
 
       function render() {
@@ -2086,7 +2172,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           '<div class="tcs-tabs"><button class="tcs-tab ' + (activeTab === "season" ? "is-active" : "") + '" data-sa-tab="season">季节星区</button><button class="tcs-tab ' + (activeTab === "week" ? "is-active" : "") + '" data-sa-tab="week">本周容器</button><button class="tcs-tab ' + (activeTab === "today" ? "is-active" : "") + '" data-sa-tab="today">今日容器</button><button class="tcs-tab ' + (activeTab === "reflect" ? "is-active" : "") + '" data-sa-tab="reflect">回望室</button></div>' +
           (activeTab === "season" ? '<button class="tcs-btn" data-zoom-out ' + (snap.viewport.zoomLevel === 0 && !cold ? "disabled" : "") + '>拉远</button><span style="font-size:12px;font-weight:600">' + (area ? esc(area.name) + (proj ? " / " + esc(proj.title) : "") : "") + '</span>' : '') +
           '</div>' +
-          '<div class="tcs-bar-right"><span class="tcs-standalone-status"><span class="tcs-dot" style="background:var(--tcs-success)"></span>SSE 实时共视</span>' +
+          '<div class="tcs-bar-right"><span class="tcs-standalone-status"><span class="tcs-dot" style="background:var(--tcs-success)"></span>最近同步于 ' + esc(lastRead) + '</span>' +
           (activeTab === "season" ? '<button class="tcs-btn" data-coldstart>生成初始星图</button>' : '') +
           (snap.canUndo ? '<button class="tcs-btn tcs-btn-ghost" data-undo>撤销</button>' : '') +
           '<button class="tcs-btn tcs-btn-ghost" data-toggle-theme>' + (theme === "dark" ? "浅色" : "深色") + '</button></div></div>' +
@@ -2134,16 +2220,16 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           const role = t.dataset.saRestartExit;
           dismissedRestarts.add(activeRestart.id);
           restartSlideIndex = 0;
-          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } }).then(() => {
-            if (activeRestart.exitAreaId) return dispatch({ type: "update-area-meta", areaId: activeRestart.exitAreaId, focusRole: role });
+          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } }).then((ok) => {
+            if (ok && activeRestart.exitAreaId) return dispatch({ type: "update-area-meta", areaId: activeRestart.exitAreaId, focusRole: role });
           });
           return;
         }
         if (t.hasAttribute("data-sa-restart-start") && activeRestart) {
           dismissedRestarts.add(activeRestart.id);
           restartSlideIndex = 0;
-          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } }).then(() =>
-            dispatch({ type: "time", action: { type: "start-focus", title: activeRestart.suggestedActionTitle, slotId: "morning", areaId: activeRestart.areaId || null, projectWorkKey: activeRestart.projectWorkKey || null } })
+          void dispatch({ type: "time", action: { type: "ack-workbench-restart" } }).then((ok) =>
+            ok && dispatch({ type: "time", action: { type: "start-focus", title: activeRestart.suggestedActionTitle, slotId: "morning", areaId: activeRestart.areaId || null, projectWorkKey: activeRestart.projectWorkKey || null } })
           );
           return;
         }
@@ -2257,11 +2343,12 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         }
       });
 
-      api("/stage/state", {}).then((s) => { snap = s; render(); }).catch(() => {});
+      void refresh();
       const es = new EventSource("/stage/events?token=" + encodeURIComponent(TOKEN) + "&instanceId=" + encodeURIComponent(INSTANCE));
       es.addEventListener("stage", (ev) => {
-        try { snap = JSON.parse(ev.data); render(); } catch {}
+        try { received(JSON.parse(ev.data)); } catch { disconnected(); }
       });
+      es.addEventListener("error", () => disconnected());
     })();
   </script>
 </body>
