@@ -829,7 +829,10 @@ export const PLANNING_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .tcs-root *, .tcs-root *::before, .tcs-root *::after {
-    animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
+    /* Even a sub-frame transition implicitly animates 'all' on otherwise
+       static elements. This briefly gives cqw padding the drawer's old width
+       and clamps restored scroll positions. Do not transition layout at all. */
+    animation-duration: 0.01ms !important; transition-duration: 0s !important;
   }
 }
 `;

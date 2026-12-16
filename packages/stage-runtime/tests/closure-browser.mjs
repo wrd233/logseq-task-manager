@@ -52,6 +52,14 @@ function install({ GlobalStageOverlay, StageEngine, TimeEngine, workKey, reflect
   for (let i = 0; i < 12; i++) time.placeDayItem({
     title: "核对交接 · " + (i + 1), date, slotId: ["morning", "afternoon", "evening"][i % 3], overflowMode: "stack",
   }, now);
+  if (document.body.hasAttribute("data-load-test")) {
+    // Mixed line lengths deliberately cross the line-break threshold when
+    // the pocket opens, including the container-relative padding at 1160px.
+    for (let i = 0; i < 60; i++) time.placeDayItem({
+      title: "第" + i + "号泊位 · " + "核对潮位记录与交班签字，查验水尺照片".slice(0, 8 + i % 10),
+      date, slotId: "morning", overflowMode: "stack",
+    }, now);
+  }
   const inbox = ["答应阿铭今天回电", "试试把值班卡放在门边"].map((text, i) => ({
     id: "test-" + i, status: "new", text, createdAt: now - 100, updatedAt: now,
     sourceType: i ? "ios-shortcut" : "journal", sourceLabel: i ? "随口记" : "日记", pocketHint: i ? "sweep" : "commit",
@@ -266,6 +274,43 @@ try {
     await page.keyboard.press("Escape");
     await page.click("[data-tcs-close]");
     assert.equal(await page.locator(".tcs-root").count(), 0);
+    // A same-item return is not enough: an offscreen selected row is a lost position.
+    await page.reload();
+    await page.evaluate(() => document.body.setAttribute("data-load-test", ""));
+    await page.addScriptTag({ content: script.outputFiles[0].text });
+    await page.click("body > button");
+    const inventory = page.locator("[data-closure-overview]");
+    await inventory.waitFor();
+    assert.ok(await inventory.locator("[data-closure-id]").count() >= 72, "full length inventory");
+    const position = () => inventory.evaluate(async pane => {
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      const row = pane.querySelector("[data-closure-id][aria-pressed=true]");
+      const rect = row.getBoundingClientRect(), box = pane.getBoundingClientRect();
+      return { id: row.dataset.closureId, offset: pane.scrollTop, visible: rect.top >= box.top && rect.bottom <= box.bottom };
+    });
+    await inventory.locator('[data-closure-id][tabindex="0"]').focus();
+    await page.keyboard.press("End");
+    const end = await position();
+    assert.ok(end.offset > 100 && end.visible, "End reaches a visible last row");
+    await mode("reflect");
+    await close();
+    assert.deepEqual(await position(), end, "journal return keeps the last visible row");
+    await page.click("[data-tcs-toggle-inbox]");
+    await page.locator("[data-tcs-inbox-pane]").waitFor();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    // At the instant keyboard control returns, the paper must already have
+    // its final width. A transient width can clamp a long list's scrollTop.
+    await inventory.evaluate(pane => {
+      document.querySelector("[data-tcs-toggle-inbox]").addEventListener("focus", () => {
+        pane.dataset.widthOnReturn = String(pane.clientWidth);
+      }, { once: true });
+    });
+    await page.keyboard.press("Escape");
+    const widthOnReturn = Number(await inventory.getAttribute("data-width-on-return"));
+    assert.deepEqual(await position(), end, "closing the drawer preserves the exact inventory offset");
+    console.log({ width, widthOnReturn, settled: await inventory.evaluate(p => p.clientWidth), offset: end.offset });
+    assert.equal(widthOnReturn, await inventory.evaluate(pane => pane.clientWidth), "no intermediate drawer width");
+    await page.click("[data-tcs-close]");
     assert.deepEqual(errors, []);
     await page.close();
   }

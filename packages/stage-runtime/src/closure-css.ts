@@ -30,6 +30,8 @@ export const CLOSURE_CSS = `
 .tcs-root .tcs-closure-overview :is(.tcs-week-mist,.tcs-week-constraint,.tcs-cal-issue,[data-week-pool] > .tcs-eyebrow) {
   padding-inline:11px;
 }
+.tcs-root .tcs-closure-overview .tcs-week-mist { gap:clamp(5px,1cqw,12px); }
+.tcs-root .tcs-closure-overview .tcs-week-mist > div { align-content:start; text-wrap:balance; }
 .tcs-root .tcs-closure-overview [data-week-pool] > .tcs-eyebrow,
 .tcs-root .tcs-closure-overview [data-week-review-list]:not(:empty) { margin-top:20px; }
 .tcs-root .tcs-closure-group + .tcs-closure-group { margin-top:15px; }
