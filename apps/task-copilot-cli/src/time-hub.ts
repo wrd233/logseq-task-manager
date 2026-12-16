@@ -154,7 +154,15 @@ export class TimeHub {
     return run;
   }
 
+  private async verifyCurrentRegistry(): Promise<void> {
+    const current = await readFlowFile(this.registryPath);
+    if ((current === null ? null : digest(current)) !== this.registryDigest) {
+      throw new WorkspaceError("TIME_ACTION_REJECTED", "安排已在别处改动，请重新打开并核对。");
+    }
+  }
+
   private async persist(receipt?: PlacementReceipt): Promise<void> {
+    await this.verifyCurrentRegistry();
     try {
       const receipts = [...this.placementDigests];
       if (receipt) receipts.push(receipt);
@@ -300,6 +308,7 @@ export class TimeHub {
       if (target.calendarShield) {
         return { snapshot: await this.readSnapshot(now), shield: target.calendarShield };
       }
+      await this.verifyCurrentRegistry();
       const created = await this.calendar.createShieldEvent({
         date: target.date,
         startTime: action.startTime ?? "09:30",

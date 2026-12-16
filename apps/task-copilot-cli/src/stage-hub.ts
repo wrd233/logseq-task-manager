@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, readFile, realpath } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ServerResponse } from "node:http";
@@ -50,7 +50,6 @@ import {
   prepareWeeklyReview,
   undoWeeklyReview,
   isoWeekKeyFromMs,
-  resolveStageReviewsDirectory,
   formatJournalCaptureLine,
   readJournalSignals,
   readPendingJournalCaptures,
@@ -225,7 +224,6 @@ export class StageHub {
   private readonly configuredWorkspaceDirectory: string | undefined;
   private readonly inboxDirectory: string;
   private readonly icloudInboxDirectory: string;
-  private readonly stageWorkspaceDirectory: string | undefined;
   private readonly icloudFsOps: Partial<IcloudInboxFsOps> | undefined;
   private readonly shouldWatchIcloud: boolean;
   private readonly fetchImpl: typeof fetch | undefined;
@@ -260,6 +258,8 @@ export class StageHub {
   private writeQueue: Promise<unknown> = Promise.resolve();
   private workspaceQueue: Promise<unknown> = Promise.resolve();
   private activeGraph: StageGraphLocation | undefined;
+  private readingActiveGraph: Promise<StageGraphLocation> | undefined;
+  private reportedGraph = false;
   private resolvedWorkspace: StageWorkspaceInfo | undefined;
   private appUrl: string | undefined;
   private inboxDiskGeneration = 0;
@@ -286,7 +286,6 @@ export class StageHub {
     this.configuredWorkspaceDirectory = options.stageWorkspaceDirectory;
     this.inboxDirectory = resolve(options.inboxDirectory ?? defaultInboxDirectory());
     this.icloudInboxDirectory = resolve(options.icloudInboxDirectory ?? defaultIcloudInboxDirectory());
-    this.stageWorkspaceDirectory = options.stageWorkspaceDirectory ? resolve(options.stageWorkspaceDirectory) : undefined;
     this.icloudFsOps = options.icloudFsOps;
     this.shouldWatchIcloud = options.watchIcloud ?? !options.icloudFsOps;
     this.fetchImpl = options.fetchImpl;
@@ -301,9 +300,10 @@ export class StageHub {
   }
 
   private restoreTransfers(): Promise<void> {
-    this.inboxRecovery ??= recoverInboxFlow(this.inboxStatePath, async () =>
-      this.reviewDirectory((await readJournalSignals(this.stateDirectory))?.graphPath)
-    ).catch((error: unknown) => {
+    this.inboxRecovery ??= recoverInboxFlow(this.inboxStatePath, async () => {
+      const graph = await this.inboxGraph(await readJournalSignals(this.stateDirectory));
+      return this.reviewDirectory(graph.graphPath);
+    }).catch((error: unknown) => {
       this.inboxRecovery = undefined;
       throw error;
     });
@@ -335,28 +335,48 @@ export class StageHub {
     return this.appUrl;
   }
 
-  private async readActiveGraph(): Promise<StageGraphLocation> {
-    if (!this.activeGraph) {
-      try {
-        const saved = JSON.parse(await readFile(this.workspacePath, "utf8")) as Record<string, unknown>;
-        this.activeGraph = stageGraphLocation(saved);
-        if (typeof saved.stageWorkspaceDir === "string" &&
-            (saved.source === "configured" || saved.source === "graph" || saved.source === "fallback")) {
-          this.resolvedWorkspace = { stageWorkspaceDir: saved.stageWorkspaceDir, source: saved.source };
-        }
-      } catch {
-        // This is derived local metadata. The next Logseq heartbeat can rebuild it.
-        this.activeGraph = {};
+  private readActiveGraph(): Promise<StageGraphLocation> {
+    return this.activeGraph ? Promise.resolve(this.activeGraph) : this.readingActiveGraph ??= this.loadActiveGraph();
+  }
+
+  private async loadActiveGraph(): Promise<StageGraphLocation> {
+    try {
+      const saved = JSON.parse(await readFile(this.workspacePath, "utf8")) as Record<string, unknown>;
+      this.activeGraph = stageGraphLocation(saved);
+      this.reportedGraph = true;
+      if (typeof saved.stageWorkspaceDir === "string" &&
+          (saved.source === "configured" || saved.source === "graph" || saved.source === "fallback")) {
+        this.resolvedWorkspace = { stageWorkspaceDir: saved.stageWorkspaceDir, source: saved.source };
       }
+    } catch {
+      this.activeGraph = {};
     }
     return this.activeGraph;
   }
 
+  private async inboxGraph(legacySignals = this.journalSignals): Promise<StageGraphLocation> {
+    const active = await this.readActiveGraph();
+    // Older plugins may only report Journal signals. A graph report, even
+    // "no active graph", supersedes the old spool.
+    return this.reportedGraph || !legacySignals ? active : stageGraphLocation({
+      graphId: legacySignals.graphId, graphName: legacySignals.graphName, graphPath: legacySignals.graphPath,
+    });
+  }
+
+  private journalFor(graph: StageGraphLocation): JournalSignalsFile | null {
+    const signals = this.journalSignals;
+    return graph.graphId && signals?.graphId === graph.graphId &&
+      (!graph.graphPath || !signals.graphPath || signals.graphPath === graph.graphPath) ? signals : null;
+  }
+
   private async saveActiveGraph(graph: StageGraphLocation): Promise<void> {
-    if (JSON.stringify(graph) === JSON.stringify(await this.readActiveGraph())) return;
+    const old = await this.readActiveGraph();
+    if (this.reportedGraph && JSON.stringify(graph) === JSON.stringify(old)) return;
     await atomicJson(this.workspacePath, graph);
     this.activeGraph = graph;
+    this.reportedGraph = true;
     this.resolvedWorkspace = undefined;
+    this.engine.touchVersion();
   }
 
   private withWorkspace<T>(operation: () => Promise<T>): Promise<T> {
@@ -631,10 +651,10 @@ export class StageHub {
     return changed;
   }
 
-  private buildJournalInboxItems(): StageInboxRawItem[] {
-    if (!this.journalSignals) return [];
+  private buildJournalInboxItems(signals: JournalSignalsFile | null): StageInboxRawItem[] {
+    if (!signals) return [];
     const out: StageInboxRawItem[] = [];
-    for (const sig of this.journalSignals.signals) {
+    for (const sig of signals.signals) {
       const id = `logseq-block:${sig.blockUuid}`;
       if (this.consumedInboxIds.has(id)) continue;
       const carryover = this.tomorrowCarryover.get(id);
@@ -659,9 +679,10 @@ export class StageHub {
     return out;
   }
 
-  private buildPendingCaptureItems(): StageInboxRawItem[] {
+  private buildPendingCaptureItems(graphId?: string): StageInboxRawItem[] {
     const out: StageInboxRawItem[] = [];
     for (const cap of this.pendingCaptures) {
+      if (cap.graphId && cap.graphId !== graphId) continue;
       if (cap.kind === "evening-note") continue;
       // Anti-echo: if already flushed to a known blockUuid, skip pending shadow
       if (this.captureToBlockMap.has(cap.captureId)) continue;
@@ -735,8 +756,10 @@ export class StageHub {
     for (const [id, sig] of icloud.signatureById) {
       this.latestSignatureById.set(id, sig);
     }
-    const journalItems = this.buildJournalInboxItems();
-    const pendingCaptureItems = this.buildPendingCaptureItems();
+    const graph = await this.inboxGraph();
+    const signals = this.journalFor(graph);
+    const journalItems = this.buildJournalInboxItems(signals);
+    const pendingCaptureItems = this.buildPendingCaptureItems(graph.graphId);
     const seen = new Set<string>();
     const inbox: StageInboxRawItem[] = [];
     for (const item of [...pendingCaptureItems, ...icloud.items, ...journalItems, ...personal.items]) {
@@ -756,13 +779,11 @@ export class StageHub {
       personalInbox: personal.diagnostic,
       logseqJournal: {
         source: "logseq-journal",
-        directory: this.journalSignals?.graphPath ?? this.journalSignals?.graphName ?? "Logseq",
-        status: this.journalSignals ? "ok" : "missing",
+        directory: graph.graphPath ?? graph.graphName ?? "Logseq",
+        status: signals ? "ok" : "missing",
         itemCount: journalItems.length,
-        checkedAt: this.journalSignals?.updatedAt ?? now,
-        ...(this.journalSignals
-          ? {}
-          : { message: "等待 Logseq 插件上报最近 30 天日记回捞信号。" }),
+        checkedAt: signals?.updatedAt ?? now,
+        ...(signals ? {} : { message: "正在等待当前图谱的日记。" }),
       },
       agentSpool: {
         source: "agent-spool",
@@ -775,7 +796,7 @@ export class StageHub {
           : {}),
       },
     };
-    return { catalog, inbox, inboxDiagnostics };
+    return { catalog, inbox, inboxDiagnostics, graph };
   }
 
   async inboxStatus(): Promise<StageInboxDiagnostics> {
@@ -786,11 +807,10 @@ export class StageHub {
   async snapshot(): Promise<StageSnapshot> {
     const now = Date.now();
     const today = dateKeyFromMs(now);
-    const [{ catalog, inbox, inboxDiagnostics }, timeSnapshot, todayFocus, activeGraph] = await Promise.all([
+    const [{ catalog, inbox, inboxDiagnostics, graph }, timeSnapshot, todayFocus] = await Promise.all([
       this.loadSources(now),
       this.timeHub.snapshot(now),
       this.timeHub.focusHistoryForDate(today),
-      this.readActiveGraph(),
     ]);
     const cutoff = now - FLOW_LEDGER_RETENTION_MS;
     const recentLedger = this.flowLedger.filter((entry) => entry.at >= cutoff).slice(0, 50).map(entry => {
@@ -798,7 +818,7 @@ export class StageHub {
       delete copy.proof;
       return copy;
     });
-    const activeGraphId = activeGraph.graphId || this.journalSignals?.graphId || catalog[0]?.graphId;
+    const activeGraphId = graph.graphId || (!this.reportedGraph ? catalog[0]?.graphId : undefined);
     const todayJournal = activeGraphId ? this.todayJournalByGraph.get(activeGraphId) : undefined;
     const pendingNoteIds = this.pendingCaptures
       .filter(
@@ -900,10 +920,12 @@ export class StageHub {
     });
   }
 
-  private reviewDirectory(graphPath = this.journalSignals?.graphPath): Promise<string> {
-    return resolveStageReviewsDirectory({
-      stateDirectory: this.stateDirectory, graphPath, configuredDir: this.stageWorkspaceDirectory,
-    }).then(path => realpath(path));
+  private async reviewDirectory(graphPath?: string): Promise<string> {
+    const workspace = await resolveStageWorkspace(this.stateDirectory, graphPath ? { graphPath } : {}, this.configuredWorkspaceDirectory);
+    if (graphPath && workspace.source === "fallback") {
+      throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "当前图谱的复盘目录无法确认，未写入。");
+    }
+    return workspace.stageWorkspaceDir;
   }
 
   private inboxAliases(id: string): string[] {
@@ -919,10 +941,11 @@ export class StageHub {
 
   // The received card is a view over the original source. Do not remove a
   // destination if returning the card would merely unhide a now missing source.
-  private async canRestoreCard(ids: readonly string[], now: number): Promise<boolean> {
+  private async canRestoreCard(ids: readonly string[], now: number, graph: StageGraphLocation): Promise<boolean> {
     if (ids.some(id => id.startsWith("logseq-block:") || id.startsWith("capture:"))) {
-      return Boolean(this.journalSignals?.signals.some(row => ids.includes("logseq-block:" + row.blockUuid)) ||
-        this.pendingCaptures.some(row => row.kind !== "evening-note" && ids.includes("capture:" + row.captureId)));
+      return Boolean(this.journalFor(graph)?.signals.some(row => ids.includes("logseq-block:" + row.blockUuid)) ||
+        this.pendingCaptures.some(row => row.kind !== "evening-note" && (!row.graphId || graph.graphId === row.graphId) &&
+          ids.includes("capture:" + row.captureId)));
     }
     if (ids.some(id => id.startsWith("icloud:"))) {
       const current = await scanIcloudInbox({
@@ -982,8 +1005,8 @@ export class StageHub {
     principal: "logseq" | "standalone",
   ) {
     const now = Date.now();
-    const { inbox } = await this.loadSources(now, true);
-    const graphId = (await this.readActiveGraph()).graphId || this.journalSignals?.graphId || "";
+    const { inbox, graph } = await this.loadSources(now, true);
+    const graphId = graph.graphId || "";
     const scope = { principal, graphId };
     if (action.type === "undo-ledger-entry") {
       const entry = this.flowLedger.find(row => row.id === action.entryId);
@@ -995,7 +1018,7 @@ export class StageHub {
       if (entry.proof?.graphId && entry.proof.graphId !== graphId) {
         throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "已切换图谱，请回到原图谱再撤回。");
       }
-      if (!await this.canRestoreCard(aliases, now)) rejectFlow("暂时找不到原卡，未改动收件和去向。");
+      if (!await this.canRestoreCard(aliases, now, graph)) rejectFlow("暂时找不到原卡，未改动收件和去向。");
       const keep = action.keepDestination === true;
       const save = (file?: FlowFileChange) => this.storeTransfer({
         ...entry, undone: true, ...(keep ? { keptDestination: true } : {}),
@@ -1003,7 +1026,7 @@ export class StageHub {
       let reason: string | undefined;
       if (keep) await save();
       else if (entry.destination === "weekly-review") {
-        const file = await undoWeeklyReview(await this.reviewDirectory(), entry);
+        const file = await undoWeeklyReview(await this.reviewDirectory(graph.graphPath), entry);
         if (typeof file === "string") reason = file;
         else await save(file);
       } else if (entry.destination === "area-advancement") {
@@ -1023,13 +1046,16 @@ export class StageHub {
     }
 
     const id = action.type === "archive-to-review" ? action.inboxId : action.sourceInboxId;
-    const target = inbox.find(row => row.id === id);
+    const aliases = typeof id === "string" ? this.inboxAliases(id) : [];
+    if (aliases.some(row => row.startsWith("logseq-block:")) && !this.journalFor(graph)) {
+      throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "还没收到当前图谱的日记，请稍后刷新。");
+    }
+    const target = inbox.find(row => row.id === id) ?? inbox.find(row => aliases.includes(row.id));
     if (!target) {
-      const previous = this.flowLedger.find(row => row.inboxId === id && !row.undone);
+      const previous = this.flowLedger.find(row => aliases.includes(row.inboxId) && !row.undone);
       if (previous) rejectFlow("这条收件已经处理过：" + previous.destinationLabel + "。");
       rejectFlow("未找到这条收件，请刷新后再试。");
     }
-    const aliases = this.inboxAliases(target.id);
     const source = {
       id: "flow-" + randomUUID(), inboxId: target.id,
       text: target.text.slice(0, 200), sourceType: target.sourceType ?? "manual",
@@ -1054,7 +1080,7 @@ export class StageHub {
       const area = snap?.areas.find(row => row.id === action.areaId);
       const project = snap?.areas.flatMap(row => row.projects).find(row => row.workKey === action.projectWorkKey);
       const written = await prepareWeeklyReview({
-        directory: await this.reviewDirectory(), inboxId: target.id, aliases,
+        directory: await this.reviewDirectory(graph.graphPath), inboxId: target.id, aliases,
         summary: action.summary?.trim() || target.text, sourceLabel: source.sourceLabel,
         areaName: area?.name, projectTitle: project?.title, now,
       });
@@ -1064,7 +1090,10 @@ export class StageHub {
         targetId: written.id, targetTitle: written.title, proof: written.proof, reviewFilePath,
       });
     } else {
-      await this.timeHub.transferInbox(action, aliases, now, scope, save);
+      if (action.workRef?.kind === "logseq" && action.workRef.graphId !== graphId) {
+        throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "这项工作不在当前图谱。");
+      }
+      await this.timeHub.transferInbox({ ...action, sourceInboxId: target.id }, aliases, now, scope, save);
     }
     this.engine.touchVersion();
     return { snapshot: await this.broadcast(), archivedInboxIds: [target.id], ...(reviewFilePath ? { reviewFilePath } : {}) };
@@ -1108,7 +1137,7 @@ export class StageHub {
       const command = action.action;
       const timeResult = (command.type === "add-week-move" || command.type === "place-day-item") && command.requestId !== undefined
         ? await this.withWorkspace(async () => this.timeHub.applyAction(command, now, {
-          principal, graphId: (await this.readActiveGraph()).graphId || this.journalSignals?.graphId || "",
+          principal, graphId: (await this.inboxGraph()).graphId || "",
         }))
         : await this.timeHub.applyAction(command, now);
       if (timeResult.replayed) return { snapshot: await this.snapshot(), archivedInboxIds: [] };
@@ -1132,8 +1161,7 @@ export class StageHub {
       if (!requestId || requestId.length > 128 || !validDate(action.date) || !rawText.trim() || rawText.length > 32_000) {
         throw new WorkspaceError("INVALID_INPUT", "请检查日期和手记内容，单篇最多 32000 字。");
       }
-      const activeGraph = await this.readActiveGraph();
-      const liveGraphId = activeGraph.graphId || this.journalSignals?.graphId;
+      const liveGraphId = (await this.inboxGraph()).graphId;
       if (action.graphId && liveGraphId && action.graphId !== liveGraphId) {
         throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "当前图谱已切换，请刷新后再保存手记。");
       }
@@ -1392,15 +1420,25 @@ export class StageHub {
     signals: JournalInboxSignalRecord[];
     todayJournal?: { date: string; blocks: JournalTraceSource[] };
   }): Promise<{ accepted: number; pendingCaptures: number }> {
+    return this.withInbox(() => this.withWorkspace(() => this.publishScopedJournal(input)));
+  }
+
+  private async publishScopedJournal(input: Parameters<StageHub["publishJournalSignals"]>[0]) {
     await this.ensureLoaded();
+    const report = await this.readActiveGraph();
+    const graphId = input.graphId;
+    const source = stageGraphLocation({ graphId, graphName: input.graphName, graphPath: input.graphPath });
+    if (this.reportedGraph && (graphId !== report.graphId ||
+        (report.graphPath && source.graphPath && report.graphPath !== source.graphPath))) {
+      return { accepted: 0, pendingCaptures: 0 };
+    }
     this.lastPluginHeartbeatAt = Date.now();
     const prevSig = this.journalSignals ? JSON.stringify(this.journalSignals.signals) : "";
-    const graphId = input.graphId.slice(0, 128);
     const normalized: JournalSignalsFile = {
       schemaVersion: 1,
       graphId,
       graphName: input.graphName.slice(0, 128),
-      ...(input.graphPath && input.graphPath.startsWith("/") ? { graphPath: input.graphPath } : {}),
+      ...(source.graphPath ? { graphPath: source.graphPath } : {}),
       updatedAt: Date.now(),
       signals: input.signals.slice(0, 200).map((s) => ({
         blockUuid: s.blockUuid.slice(0, 128),
@@ -1505,7 +1543,12 @@ export class StageHub {
     journalDate: string;
     graphId?: string;
   }): Promise<{ acknowledged: boolean; remaining: number }> {
+    return this.withInbox(() => this.withWorkspace(() => this.ackScopedCapture(input)));
+  }
+
+  private async ackScopedCapture(input: Parameters<StageHub["ackPendingJournalCapture"]>[0]) {
     await this.ensureLoaded();
+    const graph = await this.inboxGraph();
     this.lastPluginHeartbeatAt = Date.now();
     const idx = this.pendingCaptures.findIndex((c) => c.captureId === input.captureId);
     const queued = this.pendingCaptures[idx];
@@ -1520,6 +1563,13 @@ export class StageHub {
         (queued.graphId !== input.graphId || queued.journalDate !== input.journalDate ||
          queued.requestId !== input.blockUuid)) {
       throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "图谱、日期或原块不一致，手记仍在等待写入。");
+    }
+    if (queued?.graphId && queued.graphId !== input.graphId) {
+      throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "图谱不一致，收件仍在等待写入。");
+    }
+    const existingBlock = this.captureToBlockMap.get(input.captureId);
+    if (!queued && existingBlock !== input.blockUuid) {
+      return { acknowledged: false, remaining: this.pendingCaptures.length };
     }
     const removed = idx >= 0 ? this.pendingCaptures.splice(idx, 1)[0] : undefined;
     const isEvening = removed?.kind === "evening-note" || input.captureId.startsWith("evening:");
@@ -1568,8 +1618,9 @@ export class StageHub {
       }
 
       // Also proactively insert into local journalSignals cache so the stage reflects canonical block immediately
-      if (removed && this.journalSignals && !this.journalSignals.signals.some((s) => s.blockUuid === input.blockUuid)) {
-        this.journalSignals.signals.unshift({
+      const signals = !input.graphId || input.graphId === graph.graphId ? this.journalFor(graph) : null;
+      if (removed && signals && !signals.signals.some((s) => s.blockUuid === input.blockUuid)) {
+        signals.signals.unshift({
           blockUuid: input.blockUuid,
           journalDate: input.journalDate || removed.journalDate,
           pageName: input.pageName || removed.journalDate,
@@ -2219,7 +2270,10 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         try {
           const out = await api("/stage/action", { action });
           if (action.type === "undo-ledger-entry") ledgerConflict = out.snapshot?.ledgerConflict || null;
-          if (action.type === "time" && action.action.settleCarryoverToWeek) batchUndo = out.snapshot?.version;
+          if (action.type === "time" && action.action.settleCarryoverToWeek) {
+            const time = out.snapshot?.time;
+            batchUndo = action.action.undoOrigin && time?.undoOrigin === action.action.undoOrigin ? time.undoToken ?? null : null;
+          }
           received(out?.snapshot);
           if (ledgerConflict) {
             rootEl.querySelector("[data-sa-ledger-cancel]")?.focus();
@@ -2466,7 +2520,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           '</div>' +
           '<div class="tcs-bar-right"><span class="tcs-standalone-status"><span class="tcs-dot" style="background:var(--tcs-success)"></span>最近同步于 ' + esc(lastRead) + '</span>' +
           (activeTab === "season" && snap.areas.length ? '<button class="tcs-btn" data-coldstart>调整分组</button>' : '') +
-          (snap.time?.canUndo && batchUndo === snap.version ? '<button class="tcs-btn" data-sa-carry-undo>撤销放回本周</button>' : '') +
+          (snap.time?.canUndo && batchUndo && batchUndo === snap.time.undoToken ? '<button class="tcs-btn" data-sa-carry-undo>撤销放回本周</button>' : '') +
           (snap.canUndo ? '<button class="tcs-btn tcs-btn-ghost" data-undo>撤销</button>' : '') +
           '<button class="tcs-btn tcs-btn-ghost" data-toggle-theme>' + (theme === "dark" ? "浅色" : "深色") + '</button></div></div>' +
           '<div class="tcs-body"><div class="tcs-stage-wrap"><div class="tcs-stage">' + stageHtml + '</div>' + radarHtml + pillHtml + restartHtml + '</div>' +
@@ -2499,8 +2553,8 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           void dispatch({ type: "undo-ledger-entry", entryId: t.dataset.saLedgerKeep, keepDestination: true });
           return;
         }
-        if (t.hasAttribute("data-sa-carry-undo") && batchUndo === snap.version) {
-          void dispatch({ type: "time", action: { type: "undo-time" } });
+        if (t.hasAttribute("data-sa-carry-undo") && batchUndo && batchUndo === snap.time?.undoToken) {
+          void dispatch({ type: "time", action: { type: "undo-time", expectedUndoToken: batchUndo } });
           return;
         }
         const activeRestart = snap.restartDeck && !dismissedRestarts.has(snap.restartDeck.id) ? snap.restartDeck : null;
@@ -2514,6 +2568,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
           void dispatch({ type: "time", action: {
             type: "ack-workbench-restart", settleCarryoverToWeek: true,
             expectedToday, expectedWeekKey, expectedCarryoverIds, expectedWeekOpenCount,
+            undoOrigin: crypto.randomUUID(),
           } });
           return;
         }
@@ -2550,7 +2605,7 @@ export function renderStandaloneStageHtml(token: string, instanceId: string): st
         if (t.hasAttribute("data-sa-focus-finish")) { void dispatch({ type: "time", action: { type: "finish-focus" } }); return; }
         if (t.hasAttribute("data-toggle-theme")) { theme = theme === "dark" ? "light" : "dark"; render(); return; }
         if (t.hasAttribute("data-coldstart")) { void dispatch({ type: "trigger-cold-start", agent: "standalone" }); return; }
-        if (t.hasAttribute("data-undo")) { void dispatch({ type: "undo" }); return; }
+        if (t.hasAttribute("data-undo") && snap.undoToken) { void dispatch({ type: "undo", expectedUndoToken: snap.undoToken }); return; }
         if (t.hasAttribute("data-zoom-out")) {
           const z = snap.viewport.zoomLevel;
           if (z > 0) void dispatch({ type: "set-viewport", source: "standalone", viewport: { zoomLevel: z - 1, areaId: z === 1 ? null : snap.viewport.areaId, projectWorkKey: z <= 2 ? null : snap.viewport.projectWorkKey } });

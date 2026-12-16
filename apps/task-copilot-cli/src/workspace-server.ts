@@ -621,7 +621,7 @@ export async function startWorkspaceServer(options: {
             }
             if (request.url === "/plugin/stage/journal-signals") {
                 const raw = workRecord(input, ["graphId", "graphName", "graphPath", "signals", "todayJournal"]);
-                const graphId = workText(raw.graphId, 128);
+                const graphId = workText(raw.graphId, 2048);
                 const graphName = raw.graphName !== undefined ? workText(raw.graphName, 128) : graphId;
                 const graphPath = typeof raw.graphPath === "string" && raw.graphPath.startsWith("/") ? raw.graphPath : undefined;
                 if (!Array.isArray(raw.signals)) {
@@ -668,14 +668,14 @@ export async function startWorkspaceServer(options: {
             }
             if (request.url === "/plugin/stage/pending-captures") {
                 const raw = workRecord(input, ["graphId"]);
-                const graphId = typeof raw.graphId === "string" && raw.graphId.trim() ? raw.graphId.trim().slice(0, 128) : undefined;
+                const graphId = typeof raw.graphId === "string" && raw.graphId.trim() ? raw.graphId.trim().slice(0, 2048) : undefined;
                 const captures = await stageHub.getPendingJournalCaptures(graphId);
                 send(response, 200, { instanceId, value: { captures } });
                 return;
             }
             if (request.url === "/plugin/stage/pending-captures/wait") {
                 const raw = workRecord(input, ["timeoutMs", "graphId"]);
-                const graphId = typeof raw.graphId === "string" && raw.graphId.trim() ? raw.graphId.trim().slice(0, 128) : undefined;
+                const graphId = typeof raw.graphId === "string" && raw.graphId.trim() ? raw.graphId.trim().slice(0, 2048) : undefined;
                 const timeoutMs =
                     typeof raw.timeoutMs === "number" && Number.isFinite(raw.timeoutMs)
                         ? Math.min(25_000, Math.max(500, raw.timeoutMs))
@@ -688,7 +688,7 @@ export async function startWorkspaceServer(options: {
             }
             if (request.url === "/plugin/stage/pending-captures/ack") {
                 const raw = workRecord(input, ["captureId", "blockUuid", "pageName", "journalDate", "graphId"]);
-                const graphId = typeof raw.graphId === "string" && raw.graphId.trim() ? raw.graphId.trim().slice(0, 128) : undefined;
+                const graphId = typeof raw.graphId === "string" && raw.graphId.trim() ? raw.graphId.trim().slice(0, 2048) : undefined;
                 const value = await stageHub.ackPendingJournalCapture({
                     captureId: workText(raw.captureId, 128),
                     blockUuid: workText(raw.blockUuid, 128),

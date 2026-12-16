@@ -22,7 +22,7 @@ const toReview = (inboxId = first) => ({ type: "archive-to-review", inboxId } as
 const undo = (entryId: string, keepDestination = false) =>
   ({ type: "undo-ledger-entry", entryId, keepDestination } as const);
 
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, configured = true) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "tc-warm-flow-")));
   const stateDirectory = join(root, "state");
   const inboxDirectory = join(root, "incoming");
@@ -40,12 +40,12 @@ async function fixture(t: test.TestContext) {
     }));
   }
   const open = () => new StageHub({
-    stateDirectory, inboxDirectory, icloudInboxDirectory, stageWorkspaceDirectory,
+    stateDirectory, inboxDirectory, icloudInboxDirectory, ...(configured ? { stageWorkspaceDirectory } : {}),
     watchIcloud: false, appleCalendar: { disabled: true },
   });
   const time = async (): Promise<TimeRegistryFile> => JSON.parse(await readFile(timePath, "utf8"));
   const inbox = async (): Promise<StageInboxStateFile> => JSON.parse(await readFile(inboxPath, "utf8"));
-  return { open, time, inbox, timePath, inboxPath, inboxDirectory, icloudInboxDirectory, stageWorkspaceDirectory, stateDirectory };
+  return { root, open, time, inbox, timePath, inboxPath, inboxDirectory, icloudInboxDirectory, stageWorkspaceDirectory, stateDirectory };
 }
 
 test("收件到周安排：卡、真实周项和去向共进退；重启与重放均不叠写", async t => {
@@ -114,8 +114,13 @@ test("周安排被改过、完结或已遗失来历时，不能靠同名删除�
   assert.equal(conflict.snapshot.ledgerConflict?.entryId, entry.id);
   assert.deepEqual(await time(), changed);
   assert.deepEqual((await inbox()).archivedIds, [first]);
+  await hub.applyAction(undo(entry.id, true));
+  await assert.rejects(hub.applyAction({ type: "time", action: { type: "add-week-move", title: "另一个安排" } }),
+    { code: "TIME_ACTION_REJECTED" });
+  assert.deepEqual(await time(), changed);
   // 1c0f0fb8 recorded “released” even when a matching week source exists.
   const legacy = await inbox();
+  legacy.archivedIds = [first];
   legacy.flowLedger = [{ ...entry, destination: "released", destinationLabel: "已归档释怀" }];
   delete legacy.flowLedger[0]!.targetId;
   await writeFile(inboxPath, JSON.stringify(legacy));
@@ -473,4 +478,96 @@ test("中止期间外部编辑器接管复盘路径：保留新文件和未核�
   assert.equal(await readFile(path, "utf8"), foreign);
   assert.equal(await readFile(marker, "utf8"), payload);
   await assert.rejects(readFile(inboxPath), { code: "ENOENT" });
+});
+
+for (const configured of [false, true]) test("切图谱期间绝不采用旧的日记来源或旧路径：" + configured, async t => {
+  const d = await fixture(t, configured);
+  const graph = (name: string) => ({ graphId: "graph:" + name, graphName: name, graphPath: join(d.root, name) });
+  const a = graph("a");
+  const b = graph("b");
+  const signal = (blockUuid: string) => ({ blockUuid, text: blockUuid, journalDate: "2026-12-16", pageName: "今", updatedAt: Date.now() });
+  for (const scope of [a, b]) await mkdir(join(scope.graphPath, "pages"), { recursive: true });
+  const hub = d.open();
+  await hub.reportActiveGraph(a);
+  await hub.publishJournalSignals({ ...a, signals: [signal("old-entry"), signal("old-visible")] });
+  const aReview = await hub.applyAction(toReview("logseq-block:old-entry"));
+  const aPath = aReview.reviewFilePath!;
+  const aEntry = aReview.snapshot.flowLedger![0]!;
+  const bytes = await readFile(aPath, "utf8");
+  await hub.reportActiveGraph(b);
+  const before = await readFile(d.inboxPath, "utf8");
+  const switched = d.open();
+  await assert.rejects(switched.applyAction(toReview("logseq-block:old-visible")), { code: "GRAPH_SCOPE_CHANGED" });
+  await assert.rejects(switched.applyAction(undo(aEntry.id)), { code: "GRAPH_SCOPE_CHANGED" });
+  assert.equal(await readFile(d.inboxPath, "utf8"), before);
+  assert.equal(await readFile(aPath, "utf8"), bytes);
+  assert.equal((await switched.snapshot()).inbox.some(i => i.id === "logseq-block:old-visible"), false);
+  // A current global inbox card may be placed during B's Journal-loading gap.
+  const fresh = await switched.applyAction(toReview());
+  const bPath = fresh.reviewFilePath!;
+  assert.ok(bPath.startsWith((configured ? d.stageWorkspaceDirectory : join(b.graphPath, "pages", "stage-reviews")) + "/"));
+  await switched.applyAction(undo(fresh.snapshot.flowLedger![0]!.id));
+  await switched.publishJournalSignals({ ...b, signals: [signal("new-visible")] });
+  await switched.publishJournalSignals({ ...a, signals: [signal("late-old")] });
+  const current = await switched.applyAction(toReview("logseq-block:new-visible"));
+  assert.equal(current.reviewFilePath, bPath);
+  const reopened = d.open();
+  await reopened.applyAction(undo(current.snapshot.flowLedger![0]!.id));
+  assert.equal(await readFile(aPath, "utf8"), bytes);
+  await reopened.reportActiveGraph({});
+  await assert.rejects(reopened.applyAction(toReview("logseq-block:new-visible")), { code: "GRAPH_SCOPE_CHANGED" });
+  await reopened.reportActiveGraph(a);
+  await reopened.publishJournalSignals({ ...a, signals: [signal("old-entry")] });
+  await reopened.applyAction(undo(aEntry.id));
+  assert.equal((await readFile(aPath, "utf8")).includes("old-entry"), false);
+});
+
+for (const ackFirst of [false, true]) test("收件归档与 Logseq 回收确认交错：" + ackFirst, async t => {
+  const d = await fixture(t);
+  const hub = d.open();
+  const graphId = "graph:camera";
+  await hub.reportActiveGraph({ graphId });
+  await hub.publishJournalSignals({ graphId, graphName: "演练", signals: [] });
+  const card = await hub.mcpCaptureInbox({ text: source, sourceAgent: "复核", waitOnlineMs: 0 });
+  const blockUuid = "landed-1";
+  const canonical = "logseq-block:" + blockUuid;
+  const ack = () => hub.ackPendingJournalCapture({
+    captureId: card.captureId, blockUuid, graphId, journalDate: card.journalDate, pageName: "今天",
+  });
+  const move = () => hub.applyAction(toReview(card.inboxId));
+  const rename = fs.rename;
+  const link = fs.link;
+  let hit!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>(resolve => { hit = resolve; });
+  const gated = new Promise<void>(resolve => { release = resolve; });
+  const dest = ackFirst ? join(d.stateDirectory, "stage-journal-signals.json")
+    : join(d.stageWorkspaceDirectory, "复盘___" + isoWeekKeyFromMs(Date.now()) + ".md");
+  const waitAt = async (path: unknown) => { if (path === dest) { hit(); await gated; } };
+  fs.rename = async (from, to) => { if (ackFirst) await waitAt(to); await rename(from, to); };
+  fs.link = async (from, to) => { if (!ackFirst) await waitAt(to); await link(from, to); };
+  syncBuiltinESMExports();
+  let result: Awaited<ReturnType<typeof move>>;
+  try {
+    const started = ackFirst ? ack() : move();
+    await reached;
+    const racing = ackFirst ? move() : ack();
+    const both = Promise.allSettled([started, racing]);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    release();
+    const [one, two] = await both;
+    if (one.status === "rejected") throw one.reason;
+    if (two.status === "rejected") throw two.reason;
+    result = (ackFirst ? two.value : one.value) as Awaited<ReturnType<typeof move>>;
+  } finally {
+    release();
+    fs.rename = rename;
+    fs.link = link;
+    syncBuiltinESMExports();
+  }
+  assert.equal((await hub.snapshot()).inbox.some(item => item.id === card.inboxId || item.id === canonical), false);
+  await assert.rejects(hub.applyAction(toReview(canonical)), /已经/u);
+  assert.equal((await readFile(result.reviewFilePath!, "utf8")).split(source).length - 1, 1);
+  const restored = await d.open().applyAction(undo(result.snapshot.flowLedger![0]!.id));
+  assert.deepEqual(restored.snapshot.inbox.filter(item => item.id === card.inboxId || item.id === canonical).map(i => i.id), [canonical]);
 });
