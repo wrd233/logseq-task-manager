@@ -71,15 +71,22 @@ async function settle(condition, label, ms = 5600) {
 
 async function connect() {
   owned = json('evidence/owned.json');
+  // The owned child has a PID before Electron finishes booting. Check
+  // its isolation report before connecting to anything, even on a cold run.
+  await settle(() => exists(join(root, 'evidence/isolation-runtime.json')), 'isolated profile', 25000);
   const iso = json('evidence/isolation-runtime.json');
   assert.equal(owned.pid, iso.pid);
   assert.equal(iso.home, meta.home);
   assert.equal(iso.osHome, meta.home);
   assert.equal(iso.userData, meta.profile);
   const endpoint = 'http://127.0.0.1:' + Number(owned.port);
-  const deck = await (await fetch(endpoint + '/json/list', { redirect: 'error' })).json();
   const ownedURL = url => decodeURIComponent(url).includes(meta.app + '/Contents/');
-  assert.ok(deck.some(t => t.type === 'page' && ownedURL(t.url)));
+  await settle(async () => {
+    const response = await fetch(endpoint + '/json/list', { redirect: 'error' }).catch(() => null);
+    if (!response?.ok) return false;
+    const deck = await response.json();
+    return deck.some(t => t.type === 'page' && ownedURL(t.url));
+  }, 'owned desktop page', 25000);
   browser = await chromium.connectOverCDP(endpoint, { timeout: 7000 });
   p = browser.contexts().flatMap(c => c.pages()).find(tab => ownedURL(tab.url()));
   assert.ok(p);
@@ -160,9 +167,10 @@ const titles = ['潮位灯巡检', '南桥灯控', '栈桥切换方案', '数据
 const noteText = ['等雨停后再看一次。', '请对比新旧灯罩的宽度。', '夜班签收后把扫描件补到附件。', '校验后请陈师傅复查。', '临时要开门。', '先拿到相机。'];
 
 async function inputAt(i, offset, mode = 'write') {
-  if (mode === 'write') {
+  if (mode === 'write' || mode === 'retry') {
+    let lease;
     await search(titles[i]);
-    if (i === 0) {
+    if (i === 0 && mode === 'write') {
       const reader = await f.evaluate(() => {
         const target = [...document.querySelectorAll('.wb-row')].find(n => n.innerText.includes('潮位灯提前亮起'));
         const top = target?.getBoundingClientRect().top ?? 0;
@@ -182,6 +190,20 @@ async function inputAt(i, offset, mode = 'write') {
       }
       check('Reader keeps Journal and projects visible, without raw property preamble', reader.top > 0 && reader.controls.length < 12 && !/PARA::|Areas::|state::/.test(reader.text) && (await body(p)).includes('早班交接'), reader);
     }
+    if (i === 0) {
+      // During a cold graph switch Desktop can report a stale editor from
+      // its prior welcome screen. Observe only; never overwrite a live draft.
+      lease = await f.evaluate(async () => {
+        const sdk = globalThis.logseq.Editor;
+        const editor = await sdk.checkEditing();
+        if (typeof editor !== 'string') return { editor };
+        const saved = await sdk.getBlock(editor);
+        const draft = await sdk.getEditingBlockContent().catch(() => undefined);
+        return { editor, found: !!saved, kind: typeof draft, size: draft?.length,
+          equal: typeof draft === 'string' && draft === saved?.content };
+      });
+      log('journal-editor-start', lease);
+    }
     const writing = f.locator('.wb-write-entry');
     await click(writing, 0);
     const trace = [], start = Date.now();
@@ -191,12 +213,28 @@ async function inputAt(i, offset, mode = 'write') {
           const el = document.activeElement;
           return { tag: el.tagName, block: el.closest('.ls-block[blockid]')?.getAttribute('blockid'), route: decodeURIComponent(document.location.hash), editors: [...document.querySelectorAll('#main-content-container textarea')].filter(t => t.getClientRects().length).map(t => t.closest('.ls-block[blockid]')?.getAttribute('blockid')) };
         }), ...await f.evaluate(() => {
-          const status = document.querySelector('.wb-status');
+          const status = document.querySelector('.wb-status[data-writing-failure]') ?? [...document.querySelectorAll('.wb-status')].at(-1);
           return { status: status?.innerText?.slice(0, 160), reason: status?.dataset.writingFailure, writing: !!document.querySelector('.wb-writing-aside')?.getClientRects().length };
         }) });
     }
     log('writing', trace);
     const end = trace.at(-1);
+    // On a fresh Desktop profile the welcome editor sometimes outlives the
+    // graph change. Follow the actual on-screen instruction exactly once,
+    // and only on our untouched synthetic graph with an empty editor buffer.
+    if (!before && mode === 'write' && i === 0 && end.reason === 'editing-in-progress'
+        && lease?.found === false && lease.kind === 'string' && lease.size === 0
+        && !end.editors.length && end.route === '#/') {
+      const tip = '确认左侧没有未保存的文字后，点一下正文、按 Esc，再试写作。';
+      check('Orphaned welcome editor is not silently overridden', !end.writing && end.status.includes(tip), end);
+      assert.ok(end.status.includes(tip));
+      await ss('cold-welcome-editor');
+      await closePanel();
+      await click(p.locator('#main-content-container .ls-block[blockid] .block-content').first(), 450);
+      assert.ok((await caret()).native);
+      await release();
+      return inputAt(i, offset, 'retry');
+    }
     check('Writing stable: ' + titles[i], end.block === uuid(i) && end.tag === 'TEXTAREA' && end.writing && !end.reason, end);
   }
   else {
@@ -545,7 +583,7 @@ async function ledger() {
     check(nth + ' unedited undo needs no conflict decision', trace.at(-1).source === 1 && !await visible(f, '[data-ledger-keep]'), trace.at(-1));
     await put();
     await readback('again');
-    check(nth + ' destination 1→0→1, original 0→1→0', trace.every((s, i) => s.destination === (i === 1 ? 0 : 1) && s.source === (i === 1 ? 1 : 0)), trace);
+    check(nth + ' destination 1→0→1, original 0→1→0', trace.every((s, i) => s.destination === (i === 1 ? 0 : 1) && s.source === (i === 1 ? 1 : 0)), trace.slice());
     if (key === 'spark' && !before) {
       const names = reviews();
       assert.equal(names.length, 1);
@@ -808,6 +846,7 @@ try {
   await run();
 }
 catch (error) {
+  check('Complete native route', false, error.message.slice(0, 400));
   if (p)
     await ss('diagnostic').catch(() => { });
   if (f)

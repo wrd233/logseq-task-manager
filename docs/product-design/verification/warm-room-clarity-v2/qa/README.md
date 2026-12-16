@@ -35,3 +35,7 @@ node "$QA/native.mjs" --stop
 PW_MODULE="$QA_PW" CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
 node docs/product-design/verification/warm-room/companion.mjs
 ```
+
+在全新配置首次选图谱时，Desktop 偶尔还报告欢迎页的编辑状态。测试会记录 SDK 是否仍有编辑框、块与输入缓存。只有在当前图谱没有该块、缓存明确为空、界面也没有编辑框，且产品明确给出处理办法时，才模拟用户点击左侧已知的合成日记正文、Esc、重试一次；这算一次真实拦截，不是“首次点击直达”。重试仍须在 3 秒后保持编辑状态，并通过下一笔写入核验。
+
+晨间另有同名反例：项目与标题完全相同，但日期项并非当时计时的那一条，只能开项目，不能借另一次计时的停点。正例先创建日期项，再明确在该条目上计时、留停处；两例都检查实际跳转对象，而不只认按钮名字。

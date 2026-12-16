@@ -36,7 +36,7 @@ function calendar() {
 }
 
 function setupFixture(kind) {
-  const gap = ['unlinked', 'linked', 'quiet', 'page'].includes(kind), huge = kind === 'unlinked';
+  const gap = ['unlinked', 'linked', 'distinct', 'quiet', 'page'].includes(kind), huge = kind === 'unlinked';
   const graphId = 'graph:/synthetic-harbour';
   const names = [projectName, secondProject, '雨棚图纸', '试航手册', '跨年照片', '山房书架', '岛上读书会', '清点冬衣'];
   if (huge)
@@ -64,12 +64,17 @@ function setupFixture(kind) {
   let time = new TimeEngine(undefined, baseTime - 8 * day), now = baseTime;
   if (kind !== 'quiet') {
     const unbound = huge ? {} : project;
-    time.startFocus({ ...unbound, title: huge ? '手填：核对上周照片' : projectName, slotId: 'morning' }, baseTime - 7 * day - 25 * 60000);
+    // Identical project and title are not proof of a shared stopping point.
+    // Only "linked" actually records focus against today's dated row.
+    const rowId = kind === 'linked'
+      ? time.placeDayItem({ ...project, title: projectName, slotId: 'morning', date: day0 }, baseTime - 8 * day).item.id
+      : undefined;
+    time.startFocus({ ...unbound, ...(rowId ? { dayItemId: rowId } : {}), title: huge ? '手填：核对上周照片' : projectName, slotId: 'morning' }, baseTime - 7 * day - 25 * 60000);
     time.finishFocus({ stopNote: huge ? '只留下过一句，不曾关联项目。' : stop, ...(huge || kind === 'page' ? {} : { lastBlockUuid: lastBlock }) }, baseTime - 7 * day);
     if (gap)
       old.forEach((title, i) => time.placeDayItem({ title, slotId: ['morning', 'afternoon', 'evening'][i % 3], date: dateKeyFromMs(baseTime - (3 + i % 4) * day), overflowMode: 'stack' }, baseTime - 3 * day));
     const dayItem = kind === 'unlinked' ? {} : project;
-    if (kind !== 'dusk')
+    if (kind !== 'dusk' && !rowId)
       time.placeDayItem({ ...dayItem, title: projectName, slotId: 'morning', date: day0 }, baseTime - (gap ? 3 : 0) * day);
     if (kind === 'dusk') {
       now += 10 * 3600 * 1000;
@@ -153,7 +158,7 @@ const planning = async () => {
 };
 
 async function routes() {
-  for (const kind of ['unlinked', 'page', 'linked', 'quiet']) {
+  for (const kind of ['unlinked', 'page', 'linked', 'distinct', 'quiet']) {
     await setup(kind);
     const state = fixture.make();
     if (kind === 'quiet') {
@@ -163,7 +168,7 @@ async function routes() {
     await cadence('morning');
     await capture('morning-' + kind);
     const focus = await read('[data-morning-choice]');
-    const expected = { unlinked: '没留位置', page: '打开项目页', linked: '回原段' }[kind];
+    const expected = { unlinked: '没留位置', page: '打开项目页', distinct: '打开项目页', linked: '回原段' }[kind];
     check('Morning certainty ' + kind, focus.includes(expected), focus);
     if (kind !== 'unlinked') {
       if (await see('[data-continue-work]'))
@@ -171,6 +176,10 @@ async function routes() {
       check('Morning ' + kind + ' opens only verified source without starting a timer', fixture.opens.at(-1)?.target.workRef.rootUuid === fixture.project.workRef.rootUuid &&
         (fixture.opens.at(-1)?.target.lastBlockUuid ?? null) === (kind === 'linked' ? lastBlock : null) &&
         !fixture.make().time.activeFocus, fixture.opens);
+    }
+    if (kind === 'distinct') {
+      check('Separate entry cannot borrow old stop text from same project', !focus.includes(stop) && !focus.includes('回原段'), focus);
+      continue;
     }
     if (!await see('[data-open-changes]'))
       await planning();
