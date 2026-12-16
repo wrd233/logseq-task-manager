@@ -20,6 +20,7 @@ function fixture() {
   const posts: ReflectionAction[] = [];
   const targets: unknown[] = [];
   const state = {
+    open: (): void | Promise<void> => undefined,
     send: async (action: ReflectionAction): Promise<boolean | { pending: boolean }> => Boolean(action.type),
     read: async () => [{ blockUuid: "free", text: "<原话> 需要核对", title: "切换", at: Date.parse(day + "T13:00:00") }],
   };
@@ -28,7 +29,7 @@ function fixture() {
       drafts, onDateChange: (date: string) => { dates.push(date); },
       dispatch: async (action) => { posts.push(action); return state.send(action); },
       readProjectFreeNotes: () => state.read(),
-      onOpen: async (target) => { targets.push(target); },
+      onOpen: (target) => { targets.push(target); return state.open(); },
     });
     doc.body.replaceChildren(view.element);
     return view;
@@ -42,7 +43,7 @@ function fixture() {
     .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
   const click = (selector: string) => doc.querySelector<HTMLButtonElement>(selector)!.click();
   const receipt = () => doc.querySelector("[data-rf-receipt]")?.textContent ?? "";
-  return { doc, dates, posts, targets, state, mount, view, field, emit, type, submit, click, receipt, dispose: () => win.close() };
+  return { win, doc, dates, posts, targets, state, mount, view, field, emit, type, submit, click, receipt, dispose: () => win.close() };
 }
 
 test("23:59 open, 00:05 edit, failed retry and graph switching keep exactly the original Journal date and text", async () => {
@@ -238,6 +239,233 @@ test("a busy day shows five references first, keeps a project note in sight and 
     assert.deepEqual(f.targets, [{
       title: "切换步骤 31", workRef: { graphId: "G", rootUuid: "p31", kind: "logseq", sourceKind: "block" },
     }]);
+    assert.equal(f.posts.length, 0);
+  } finally { await f.dispose(); }
+});
+
+test("evening desk opens to a blank paper; keyboard browsing and a pinned original leave the exact selection and text alone", async () => {
+  const f = fixture();
+  try {
+    const margin = f.doc.querySelector<HTMLElement>("[data-closure-overview]")!;
+    const paper = f.doc.querySelector<HTMLElement>("[data-closure-focus]")!;
+    const editor = f.field();
+    assert.equal(paper.querySelector("textarea"), editor);
+    assert.equal(margin.querySelector("textarea"), null);
+    assert.equal(editor.placeholder, "");
+    assert.match(paper.textContent ?? "", /手记正文/);
+    assert.match(margin.textContent ?? "", /今日脚印与项目随记.*日记 1.*正在养的想法/s);
+    const original = "<img> 真实参考，不要抄进日记。\n".repeat(8);
+    let reads = 0;
+    f.state.read = async () => {
+      reads++;
+      return [{ blockUuid: "note", text: original, title: "灯下", at: Date.parse(day + "T14:01:00") }];
+    };
+    const text = "  自己写的。\n\n还没决定。  ";
+    f.type(text);
+    editor.focus();
+    editor.setSelectionRange(3, 6);
+    f.view.update(journal(), true);
+    assert.equal(f.field(), editor);
+    assert.equal(reads, 0);
+    const toggle = margin.querySelector<HTMLButtonElement>("[data-rf-reveal]")!;
+    toggle.focus();
+    toggle.click();
+    await delay(0);
+    assert.equal(reads, 1);
+    assert.match(margin.querySelector("[data-rf-count]")!.textContent!, /项目随记 1/);
+    const move = (key: string) => f.doc.activeElement?.dispatchEvent(
+      new f.win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    const selected = () => (f.doc.activeElement as HTMLElement).dataset.rfFollow;
+    move("ArrowDown");
+    assert.equal(selected(), "project:note");
+    move("ArrowDown");
+    assert.equal(selected(), "journal:row");
+    move("ArrowUp");
+    assert.equal(selected(), "project:note");
+    f.click('[data-rf-toggle-original="project:note"]');
+    assert.equal(f.view.back(), true);
+    assert.equal(margin.querySelector<HTMLElement>("aside")!.hidden, false);
+    assert.equal(margin.querySelector<HTMLElement>("[data-rf-original]")!.hidden, true);
+    f.click('[data-rf-follow="project:note"]');
+    assert.equal(f.doc.activeElement, editor);
+    assert.deepEqual([editor.selectionStart, editor.selectionEnd], [3, 6]);
+    assert.equal(margin.querySelector("blockquote")!.textContent, original);
+    assert.equal(margin.querySelector("img"), null);
+    assert.equal(paper.textContent?.includes("真实参考"), false);
+    f.click("[data-rf-ask]");
+    f.submit();
+    await delay(0);
+    assert.deepEqual(f.posts.map(row => row.text), [text]);
+    assert.equal(f.view.hasDraft(), false);
+    assert.match(margin.querySelector("[data-rf-count]")!.textContent!, /日记 1/);
+  } finally { await f.dispose(); }
+});
+
+test("back peels off one reading layer and soft return preserves the exact paper, selection, reference and scroll", async () => {
+  const f = fixture();
+  try {
+    f.type("半句话");
+    f.click("[data-rf-reveal]");
+    await delay(0);
+    f.click('[data-rf-follow="journal:row"]');
+    f.click("[data-rf-reveal]");
+    await delay(0);
+    const margin = f.doc.querySelector<HTMLElement>("[data-closure-overview]")!;
+    margin.scrollTop = 79;
+    f.field().setSelectionRange(1, 1);
+    f.view.element.remove();
+    f.doc.body.append(f.view.element);
+    f.view.update(journal(), true);
+    assert.equal(f.field().selectionStart, 1);
+    assert.equal(f.field().value, "半句话");
+    assert.equal(margin.scrollTop, 79);
+    assert.equal(margin.querySelector('[data-rf-follow="journal:row"]')!.getAttribute("aria-pressed"), "true");
+    assert.equal(f.view.back(), true);
+    assert.equal(margin.querySelector<HTMLElement>("aside")!.hidden, true);
+    assert.equal(margin.querySelector<HTMLElement>("[data-rf-companion]")!.hidden, false);
+    assert.equal(f.view.back(), false);
+    assert.equal(f.view.hasDraft(), true);
+    assert.equal(f.posts.length, 0);
+  } finally { await f.dispose(); }
+});
+
+test("idea drafts survive folding and reopening per graph, preserve retry identity and never leak into the Journal", async () => {
+  const f = fixture();
+  try {
+    const field = () => f.doc.querySelector<HTMLInputElement>('[data-rf-idea=""] input')!;
+    const idea = (s: string) => {
+      field().value = s;
+      field().dispatchEvent(new f.win.Event("input", { bubbles: true }) as unknown as Event);
+    };
+    f.click("[data-rf-show-ideas]");
+    idea('一条独立的想法 "过桥"');
+    assert.equal(f.view.hasDraft(), true, "even without a Journal draft");
+    assert.equal(f.view.back(), true);
+    assert.equal(f.view.back(), false);
+    f.type("只写入日记这一句。");
+    const blank = f.mount();
+    blank.update(journal(day, "G2"), true);
+    f.click("[data-rf-show-ideas]");
+    assert.equal(field().value, "");
+    assert.equal(f.field().value, "");
+    assert.equal(blank.hasDraft(), false);
+    const restored = f.mount();
+    restored.update(journal(), true);
+    f.click("[data-rf-show-ideas]");
+    assert.equal(field().value, '一条独立的想法 "过桥"');
+    assert.equal(f.field().value, "只写入日记这一句。");
+    assert.equal(f.posts.length, 0);
+    f.state.send = async () => false;
+    f.click('[data-rf-idea=""] button');
+    await delay(0);
+    assert.equal(field().value, '一条独立的想法 "过桥"');
+    let finish!: (ok: boolean) => void;
+    f.state.send = () => new Promise(resolve => { finish = resolve; });
+    f.click('[data-rf-idea=""] button');
+    f.click('[data-rf-idea=""] button');
+    await delay(0);
+    assert.equal(f.posts.length, 2);
+    assert.equal(f.posts[0]?.type, "append-idea-note");
+    assert.deepEqual(f.posts[1], f.posts[0]);
+    idea("后写的想法不能被清掉");
+    finish(true);
+    await delay(0);
+    assert.equal(field().value, "后写的想法不能被清掉");
+    f.state.send = async () => true;
+    f.submit();
+    await delay(0);
+    assert.equal(f.posts[2]?.type, "save-evening-note");
+    assert.equal(f.posts[2]?.text, "只写入日记这一句。");
+    assert.equal(restored.hasDraft(), true);
+    const again = f.mount();
+    again.update(journal(), true);
+    f.click("[data-rf-show-ideas]");
+    assert.equal(field().value, "后写的想法不能被清掉");
+    assert.equal(f.field().value, "");
+  } finally { await f.dispose(); }
+});
+
+test("reading a project is not an empty result, and an unavailable source cannot claim there were no traces", async () => {
+  const f = fixture();
+  try {
+    f.view.update(reflectToday({ date: day, graphId: "G", journal: { graphId: "G", blocks: [] } }));
+    const margin = f.doc.querySelector<HTMLElement>("[data-closure-overview]")!;
+    f.state.read = async () => { throw new Error("not connected"); };
+    f.click("[data-rf-reveal]");
+    assert.doesNotMatch(margin.textContent!, /没有留下脚印|项目随记 0/);
+    await delay(0);
+    assert.match(margin.textContent!, /暂时读不到/);
+    assert.doesNotMatch(margin.textContent!, /没有留下脚印|项目随记 0/);
+    f.state.read = async () => [];
+    f.click("[data-rf-project-retry]");
+    await delay(0);
+    assert.match(margin.textContent!, /没有留下脚印/);
+    assert.match(margin.textContent!, /项目随记 0/);
+    assert.equal(f.posts.length, 0);
+  } finally { await f.dispose(); }
+});
+
+test("IME inside an idea keeps the original draft during refresh; no unbound post and no ambiguous new-year Journal destination", async () => {
+  const f = fixture();
+  try {
+    const view = f.mount();
+    view.update(journal("2026-12-31"), true);
+    f.type("岁末");
+    f.click("[data-rf-show-ideas]");
+    const field = f.doc.querySelector<HTMLInputElement>('[data-rf-idea=""] input')!;
+    field.focus();
+    const compose = (type: string) => field.dispatchEvent(new f.win.Event(type, { bubbles: true }) as unknown as Event);
+    compose("compositionstart");
+    field.value = "草稿";
+    compose("input");
+    view.update(journal("2027-01-01"));
+    field.dispatchEvent(new f.win.KeyboardEvent("keydown", { bubbles: true, key: "Enter" }) as unknown as Event);
+    assert.equal(view.back(), true);
+    assert.equal(f.doc.activeElement, field);
+    field.value = "草稿已补全";
+    compose("compositionend");
+    assert.equal(f.posts.length, 0);
+    assert.match(f.doc.querySelector(".tcs-rf-save-btn")!.textContent!, /2026年12月31日/);
+    view.back();
+    f.click("[data-rf-show-ideas]");
+    assert.equal(f.doc.querySelector<HTMLInputElement>('[data-rf-idea=""] input')!.value, "草稿已补全");
+    const unbound = f.mount();
+    unbound.update(reflectToday({ date: day }), true);
+    f.click("[data-rf-show-ideas]");
+    const other = f.doc.querySelector<HTMLInputElement>('[data-rf-idea=""] input')!;
+    other.value = "没有图谱，不应自动落盘";
+    f.click('[data-rf-idea=""] button');
+    await delay(0);
+    assert.equal(f.posts.length, 0);
+    assert.equal(other.value, "没有图谱，不应自动落盘");
+  } finally { await f.dispose(); }
+});
+
+test("an unavailable original leaves both the draft and project retry available; a late lookup cannot blame a different reference", async () => {
+  const f = fixture();
+  try {
+    f.type("仍在写");
+    f.state.open = () => { throw new Error("missing"); };
+    f.state.read = async () => { throw new Error("not connected"); };
+    f.click("[data-rf-reveal]");
+    await delay(0);
+    f.click('[data-rf-trace] [data-rf-open="journal:row"]');
+    assert.match(f.doc.querySelector("[data-rf-link-status]")!.textContent!, /找不到原记录/);
+    assert.ok(f.doc.querySelector("[data-rf-project-retry]"));
+    f.state.read = async () => [{ blockUuid: "p", text: "浮桥", title: "图志", at: Date.parse(day + "T16:30:00") }];
+    f.click("[data-rf-project-retry]");
+    await delay(0);
+    f.click('[data-rf-follow="project:p"]');
+    let fail!: () => void;
+    f.state.open = () => new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("stale")); });
+    f.click("[data-rf-source]");
+    f.click("[data-rf-reveal]");
+    f.click('[data-rf-follow="journal:row"]');
+    fail();
+    await delay(0);
+    assert.equal(f.doc.querySelector("[data-rf-open-status]")!.textContent, "");
+    assert.equal(f.field().value, "仍在写");
     assert.equal(f.posts.length, 0);
   } finally { await f.dispose(); }
 });
