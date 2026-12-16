@@ -906,7 +906,7 @@ export class FreeNotesController {
       const generated = new Set<string>();
       const ownsEditor = () => {
         const active = doc.activeElement;
-        if (!active || active === doc.body || active === input) return true;
+        if (!active || active === doc.body || active === main || active === input) return true;
         if (active.tagName !== "TEXTAREA") return false;
         const uuid = active.closest(".ls-block[blockid]")?.getAttribute("blockid");
         return !!uuid && (uuid === anchor?.uuid || generated.has(uuid));

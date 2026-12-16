@@ -324,15 +324,25 @@ export class FocusAnchorController {
         && (!doc.documentElement.clientWidth || el.getClientRects().length));
       return visible.length === 1 ? visible[0] : null;
     };
-    const until = Date.now() + (routed ? 600 : 0);
-    while (!find() && Date.now() < until) await new Promise<void>(resolve => setTimeout(resolve, 25));
-    if (!await verify()) return ABORTED;
-    const add = find();
-    if (add) {
-      add.focus();
-      if (doc.activeElement === add && await verify() && doc.activeElement === add) {
-        return { status: "page-only", message: "按 Enter 在今日日记另起一行" };
+    // On a cross-page route the old + may still be mounted, then Desktop
+    // paints again ~200 ms later. Only a neutral focus permits a hand-off.
+    const until = Date.now() + (routed ? 560 : 0);
+    const main = doc.getElementById("main-content-container");
+    const tick = () => new Promise<void>(resolve => setTimeout(resolve, 35));
+    if (routed) await new Promise<void>(resolve => setTimeout(resolve, 240));
+    do {
+      const add = find();
+      if (add && doc.activeElement !== add && (!routed || doc.activeElement === main || doc.activeElement === doc.body)) {
+        if (!await verify()) return ABORTED;
+        if (add.isConnected) add.focus();
       }
+      if (Date.now() >= until) break;
+      await tick();
+    } while (Date.now() < until);
+    if (!await verify()) return ABORTED;
+    const current = find();
+    if (current && doc.activeElement === current) {
+      return { status: "page-only", message: "按 Enter 在今日日记另起一行" };
     }
     return { status: "page-only", message: "今日日记已打开，请点一下要写的位置" };
   }

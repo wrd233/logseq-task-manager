@@ -535,6 +535,30 @@ test("a pause draft belongs to the original page and paragraph; reuse is explici
   assert.deepEqual(f.actions, []);
 });
 
+test("leaving the page while a pause slip is open tucks its draft without moving focus or saving it", async t => {
+  const f = capsuleFixture({ ...session, status: "running" }); t.after(f.close);
+  const win = f.doc.defaultView!;
+  win.location.hash = "#/page/" + encodeURIComponent("栈桥切换方案");
+  await f.click("pause");
+  const source = f.doc.querySelector<HTMLTextAreaElement>("[data-fc-stop-input]")!;
+  source.value = "另比一轮靠泊记录";
+  source.dispatchEvent(new win.Event("input", { bubbles: true }));
+  win.location.hash = "#/page/" + encodeURIComponent("潮位灯巡检");
+  win.dispatchEvent(new win.Event("hashchange"));
+  assert.equal(source.isConnected, false);
+  assert.equal(f.state.called, 0);
+  assert.deepEqual(f.actions, []);
+  await f.click("pause");
+  assert.equal(f.doc.querySelector<HTMLTextAreaElement>("[data-fc-stop-input]")!.value, "");
+  assert.match(f.doc.querySelector("[data-fc-reuse]")?.textContent ?? "", /栈桥切换方案.*另比一轮靠泊记录/);
+});
+
+test("the first minute is not labelled zero minutes of work", async t => {
+  const f = capsuleFixture({ ...session, status: "running", resumedAt: Date.now() }); t.after(f.close);
+  await f.click("breathe");
+  assert.equal(f.doc.querySelector(".tcs-lsq-slip-meta")?.textContent, "刚开始计时");
+});
+
 test("a 503px comparison pane leaves both papers inside the writing column, including after resize", async t => {
   const f = capsuleFixture({ ...session, status: "running" }); t.after(f.close);
   const doc = f.doc;
@@ -596,6 +620,41 @@ test("an explicit block remains the destination when its first child is also wri
   const result = await f.focus.navigateTarget({ ...target, workRef: scope });
   assert.equal(result.status, "edited");
   assert.deepEqual(f.events, ["route:branch", "edit:branch"]);
+});
+
+test("a routed journal add-line control survives Desktop's second paint without taking over from the writer", async () => {
+  for (const userTookOver of [false, true]) {
+    const f = fixture();
+    try {
+      const now = new Date();
+      const day = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+      const journal = { ...page, "journal?": true, journalDay: day };
+      Object.assign(f.editor, {
+        getPage: async () => journal,
+        getCurrentPage: async () => f.state.page.uuid === journal.uuid ? journal : initial,
+      });
+      const add = () => {
+        const field = f.doc.createElement("div");
+        field.className = "add-button-link-wrap"; field.tabIndex = 0;
+        f.doc.querySelector("main")!.append(field);
+        return field;
+      };
+      const pending = f.focus.navigateJournal(workRef.graphId, day, journal.uuid);
+      await delay(35);
+      const past = add();
+      await delay(140);
+      past.remove();
+      const live = add();
+      if (userTookOver) {
+        f.doc.dispatchEvent(new f.host.KeyboardEvent("keydown", { key: "x" }) as unknown as Event);
+        f.doc.querySelector<HTMLTextAreaElement>('main [blockid="body"] textarea')!.focus();
+      }
+      const result = await pending;
+      assert.equal(f.doc.activeElement === live, !userTookOver);
+      assert.equal(result.status, userTookOver ? "aborted" : "page-only");
+      assert.deepEqual(f.events, ["route:" + page.name]);
+    } finally { await f.close(); }
+  }
 });
 
 test("a full journal offers the native new-line control instead of editing the last imported note", async t => {

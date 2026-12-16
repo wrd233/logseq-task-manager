@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   if (logseq.settings?.tasksEnabled !== false && await pluginRuntime.configured()) {
     try {await activateTasks();} catch(error){pluginRuntime.stop();report(error);}
   }
-  logseq.provideStyle("body.tc-sidebar-docked #main-content-container{margin-right:var(--tc-sidebar-width)}body.tc-sidebar-docked .ui__notifications{right:var(--tc-sidebar-width)!important;width:auto!important;max-width:calc(100vw - var(--tc-sidebar-width))!important}body.tc-sidebar-compact #main-content-container{opacity:0;pointer-events:none}");
+  logseq.provideStyle("body.tc-sidebar-docked #main-content-container{margin-right:var(--tc-sidebar-width)}body.tc-sidebar-docked .ui__notifications{left:0!important;right:var(--tc-sidebar-width)!important;width:calc(100vw - var(--tc-sidebar-width))!important}body.tc-sidebar-compact #main-content-container{opacity:0;pointer-events:none}");
   if (materials && work) materials.setWorkChrome((surface, scope) => work!.mountMaterialChrome(surface, scope), scope => work!.rememberMaterials(scope), uuid => work!.materialContext(uuid));
   let catalogRef: ReturnType<typeof installCatalogPublisher> | null = null;
   const openGlobalStage = () => {
@@ -485,18 +485,20 @@ async function main(): Promise<void> {
     const scope = await resolveStageTargetScope(target);
     await agentWorkspace!.local.openWork(scope, "continue", false, undefined, "dsh");
   };
-  const openStageTargetInLogseq = async (target: StageWorkTarget): Promise<boolean> => {
+  const openStageTargetInLogseq = async (target: StageWorkTarget): Promise<void> => {
     const isFresh = focusAnchor!.beginNavigationIntent();
     const graphId = await readStageGraphId();
-    if (!graphId || !await isStageGraph(graphId) || !isFresh()) return false;
-    if (target.workRef.kind !== "logseq" || target.workRef.graphId !== graphId) {
-      return reportStageNavigation({ status: "missing", message: "没有这个图谱里的原文，留在此页。" });
+    if (!isFresh()) return;
+    if (!graphId || !await isStageGraph(graphId) || target.workRef.kind !== "logseq" || target.workRef.graphId !== graphId
+      || (target.workKey && target.workKey !== workKey(target.workRef))) {
+      reportStageNavigation({ status: "missing", message: "没有这个图谱里的原文，留在此页。" });
+      return;
     }
     const ref = target.workRef;
     const snapshot = ref.sourceKind === "page" ? await catalog.read().catch(() => undefined) : undefined;
-    if (!await isStageGraph(graphId) || !isFresh()) return false;
+    if (!await isStageGraph(graphId) || !isFresh()) return;
     const page = snapshot?.graphId === graphId ? snapshot.works.find(entry => workKey(entry.workRef) === workKey(ref)) : null;
-    return reportStageNavigation(await focusAnchor!.navigateTarget(
+    reportStageNavigation(await focusAnchor!.navigateTarget(
       page?.pageSourceUuid ? { ...target, workRef: { ...ref, rootUuid: page.pageSourceUuid } } : target,
     ));
   };

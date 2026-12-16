@@ -179,7 +179,7 @@ export class GlobalStageOverlay {
         ...(this.port.openJournal ? { onOpenJournal: async () => {
           this.close(false);
           const opened = await Promise.resolve().then(() => this.port.openJournal!()).catch(() => false);
-          if (!opened) this.port.notify("未能打开今天的日记，仍在原页", "warning");
+          if (!opened) this.port.notify("没能确认今日日记已打开", "warning");
           return opened;
         } } : {}),
         openWorkLabel: "回到 Logseq 原文现场",
@@ -189,7 +189,8 @@ export class GlobalStageOverlay {
         dispatch: (action) => this.dispatchAction(action),
         onOpenWork: async (project) => {
           this.close(false);
-          await this.port.openProject(project);
+          try { await this.port.openProject(project); }
+          catch { this.port.notify("没能确认原文位置，请先核对项目页", "warning"); }
         },
         ...(this.port.openInDsh
           ? {
@@ -204,7 +205,11 @@ export class GlobalStageOverlay {
                 // Give up the fullscreen iframe before asking the native editor for focus.
                 // Hiding it after editBlock can blur the newly focused textarea on Desktop.
                 this.close(false);
-                await this.port.openTargetInLogseq!(target);
+                try {
+                  const reached = await this.port.openTargetInLogseq!(target);
+                  if (reached !== false) return;
+                } catch { /* Report in the native host, not in the dismissed overlay. */ }
+                if (!this.disposed) this.port.notify("没能确认原文位置，请先核对项目页", "warning");
               },
             }
           : {}),

@@ -347,6 +347,28 @@ test("a writer's pointer on blank paper during the append cancels even a pending
   } finally { await f.dispose(); }
 });
 
+test("a host tear-down that focuses the main element still offers recovery, without a user click", async t => {
+  const f = fixture(); t.after(f.dispose);
+  const field = await f.open();
+  f.type(field, "核对停航公告");
+  f.editor.remove();
+  f.setCanRestore(false);
+  const main = f.doc.querySelector("main")!;
+  main.tabIndex = -1;
+  const insert = globalThis.logseq.Editor.insertBlock;
+  Object.assign(globalThis.logseq.Editor, {
+    insertBlock: async (...args: Parameters<typeof insert>) => {
+      const block = await insert(...args);
+      main.focus();
+      return block;
+    },
+  });
+  f.key(field, "Enter");
+  await delay(110);
+  assert.equal(f.notes.length, 1);
+  assert.equal(f.doc.querySelector("[data-free-return]")?.textContent, "回原段");
+});
+
 test("an unverified blind return offers a one-click retry without a second append", async () => {
   const f = fixture();
   try {

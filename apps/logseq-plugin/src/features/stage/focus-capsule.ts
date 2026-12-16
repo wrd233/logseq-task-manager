@@ -157,7 +157,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
 }
 .tcs-lsq-focus-bar details button { text-align: start; min-height: 32px; }
 .tcs-lsq-focus-bar details button[aria-pressed="true"]::before { content: "已开 · "; }
-.tcs-lsq-focus-bar [data-fc-reuse][hidden] { display: none; }
+.tcs-lsq-focus-bar [data-fc-use-draft][hidden] { display: none; }
 .tcs-lsq-focus-state {
   font-size: 12px;
   color: var(--fc-subtle);
@@ -882,10 +882,18 @@ export class QuietFocusCapsule {
     position();
     const observer = main && win.ResizeObserver ? new win.ResizeObserver(position) : null;
     if (main) observer?.observe(main);
+    const route = pageOf(doc);
+    const tuckOnRouteChange = () => {
+      if (!this.disposed && this.slip && route !== pageOf(doc) && !this.port.isComposing?.()) this.closeSlip(false);
+    };
     win.addEventListener("resize", position);
+    win.addEventListener("hashchange", tuckOnRouteChange);
+    doc.addEventListener("compositionend", tuckOnRouteChange);
     this.unwatchPaper = () => {
       observer?.disconnect();
       win.removeEventListener("resize", position);
+      win.removeEventListener("hashchange", tuckOnRouteChange);
+      doc.removeEventListener("compositionend", tuckOnRouteChange);
       delete this.unwatchPaper;
     };
   }
@@ -912,7 +920,8 @@ export class QuietFocusCapsule {
     if (this.slip === "breathe") {
       slip.setAttribute("aria-label", "抬头换气");
       title.textContent = "抬头换气";
-      meta.textContent = `已专注 ${elapsedFocusMinutes(session)} 分钟`;
+      const minutes = elapsedFocusMinutes(session);
+      meta.textContent = minutes ? `已专注 ${minutes} 分钟` : "刚开始计时";
       slip.append(head);
 
       const item = this.peekId && this.snapshot?.inbox.find(row => row.id === this.peekId && row.pocket === "sweep" && !row.cooled);
@@ -958,7 +967,7 @@ export class QuietFocusCapsule {
     input.value = this.stopInput;
     input.addEventListener("input", () => {
       this.changeStop(input.value);
-      const reuse = slip.querySelector<HTMLButtonElement>("[data-fc-reuse]");
+      const reuse = slip.querySelector<HTMLButtonElement>("[data-fc-use-draft]");
       if (reuse) reuse.hidden = !!input.value;
       this.wrapStopLine();
     });
@@ -1192,7 +1201,7 @@ export class QuietFocusCapsule {
           && source === this.stopSource && pageOf(doc) === source.route;
       };
       if (!await valid()) {
-        this.port.notify("页面已切换，草稿留在原页", "warning");
+        this.port.notify("页面已切换，停点没有写入", "warning");
         return;
       }
       if (!await this.dispatchTime({

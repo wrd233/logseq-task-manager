@@ -247,6 +247,32 @@ test("a failed native Journal write or graph switch cannot synthesize a positive
   assert.equal(d.sends(), 0);
 });
 
+test("a rejected or false native return stays visible after the overlay yields focus", async t => {
+  const stage = new StageEngine();
+  const plan = new TimeEngine();
+  const workRef = { kind: "logseq", graphId: "fixture:A", rootUuid: "native-root", sourceKind: "block" } as const;
+  plan.placeDayItem({ title: "桥面复核", slotId: "morning", workRef });
+  const read = async () => stage.buildSnapshot([], [], Date.now(), undefined, undefined, plan.buildSnapshot());
+  let calls = 0;
+  const d = scene(t, {
+    openTargetInLogseq: async () => {
+      if (++calls === 2) throw Error("IPC unavailable");
+      return false;
+    },
+    remote: { stageState: read, stageAnchor: read, stageAction: async () => ({ snapshot: await read(), archivedInboxIds: [] }) },
+  });
+  for (let i = 0; i < 2; i++) {
+    await d.overlay.open();
+    document.querySelector<HTMLButtonElement>('[data-cadence="morning"]')!.click();
+    document.querySelector<HTMLButtonElement>("[data-continue-work]")!.click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(d.overlay.isOpen, false);
+    assert.equal(d.notices.length, i + 1);
+    assert.match(d.notices.at(-1)!, /没能确认原文位置/);
+  }
+  assert.equal(plan.getRegistry().activeFocus, null);
+});
+
 test("plain morning continuation yields the iframe before native navigation, without starting a timer", async t => {
   const stage = new StageEngine();
   const plan = new TimeEngine();
