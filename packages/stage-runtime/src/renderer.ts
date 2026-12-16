@@ -1,7 +1,10 @@
+import { bindDock, renderDock, type Cadence } from "./cadence-dock.ts";
+import { createAttentionPapers } from "./views/attention.ts";
 import { createFieldDrafts, type DraftRevision } from "./field-drafts.ts";
 import { escapeText as esc } from "./keyword-sculpt.ts";
 import { THEME_CSS } from "./theme-tokens.ts";
 import { PLANNING_CSS } from "./planning-css.ts";
+import { MOMENT_CSS } from "./moment-css.ts";
 import { ATTENTION_CSS } from "./attention-css.ts";
 import { renderDayPlan, type PendingFriction } from "./views/day-plan.ts";
 import { bindRowTools, collapseRowTools } from "./views/row-tools.ts";
@@ -81,7 +84,7 @@ export interface MountedStageView {
   dispose(): void;
 }
 
-export const STAGE_VIEW_CSS = [THEME_CSS, PLANNING_CSS, REFLECTION_CSS, ATTENTION_CSS].join("\n");
+export const STAGE_VIEW_CSS = [THEME_CSS, PLANNING_CSS, REFLECTION_CSS, ATTENTION_CSS, MOMENT_CSS].join("\n");
 
 export function stageRenderSignature(snapshot: StageSnapshot): string {
   return JSON.stringify(snapshot, (key, value) => (key === "generatedAt" || key === "checkedAt" ? undefined : value));
@@ -156,19 +159,21 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   root.innerHTML = `
     <div class="tcs-bar">
+      <time data-time-caption hidden></time>
       <time data-reflect-date hidden></time>
       <button type="button" class="tcs-btn tcs-btn-ghost" data-close-reflect hidden>合上</button>
       <div class="tcs-bar-left">
         <div class="tcs-tabs" role="tablist" aria-label="时间视野切换">
-          <button type="button" class="tcs-tab is-active" role="tab" data-tcs-tab="season">季节星区</button>
-          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="week">本周容器</button>
-          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="today">今日容器</button>
-          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="reflect">回望室</button>
+          <button type="button" class="tcs-tab is-active" role="tab" data-tcs-tab="season">领域</button>
+          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="week">本周</button>
+          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="today">今日</button>
+          <button type="button" class="tcs-tab" role="tab" data-tcs-tab="reflect" hidden>手记</button>
         </div>
         <button type="button" class="tcs-btn" data-tcs-zoom-out disabled>拉远</button>
         <div class="tcs-bc" data-tcs-bc></div>
       </div>
       <div class="tcs-bar-right">
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-open-planning hidden>安排</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-open-changes hidden>看变化</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-discuss title="${port.onDiscussInDsh ? "在 DSH 讨论当前画面" : "向 Agent 讨论当前画面"}">${port.onDiscussInDsh ? "在 DSH 讨论" : "向 Agent 讨论"}</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-coldstart title="生成初始领域星图">初始星图</button>
@@ -195,6 +200,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
           <span data-tcs-hint style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
         </div>
         <div class="tcs-stage" data-tcs-stage></div>
+        ${renderDock()}
         <div class="tcs-radar" data-tcs-radar style="display:none"></div>
         <div class="tcs-change-pill" data-tcs-pill style="display:none"></div>
         <div class="tcs-toast" role="status" aria-live="polite" data-tcs-toast style="display:none"></div>
@@ -251,6 +257,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   const connectionMessage = connectionEl.querySelector<HTMLElement>("[data-connection-message]")!;
   const sessionDrafts = new Map<string, string>();
   const drafts = createFieldDrafts(root, () => port.drafts ?? sessionDrafts);
+  const markCadence = bindDock(root);
+  const timeCaption = root.querySelector<HTMLTimeElement>("[data-time-caption]")!;
+  const planningBtn = root.querySelector<HTMLButtonElement>("[data-open-planning]")!;
+  let cadence: Cadence | null = null;
   let snapshot: StageSnapshot | null = null;
   let pendingSnapshot: StageSnapshot | null = null;
   let userDispatchDepth = 0;
@@ -305,6 +315,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     userDispatchDepth += 1;
     let confirmed = false;
     try {
+      if (draft && action.type === "time" &&
+        (action.action.type === "place-day-item" || action.action.type === "add-week-move")) {
+        action = { type: "time", action: drafts.attach(draft, action.action) };
+      }
       const res = await port.dispatch(withWorkRef(snapshot, action));
       if (!res || (res.connection?.status === "offline" && action.type !== "set-viewport")) {
         showToast("未收到保存确认，请先核对再重试");
@@ -499,6 +513,11 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       return;
     }
     if (!snapshot) return;
+    if (cadence) {
+      if (port.onRequestClose) port.onRequestClose();
+      else chooseCadence(cadence === "reflect" ? "morning" : null);
+      return;
+    }
     const { zoomLevel, areaId, projectWorkKey } = snapshot.viewport;
     if (zoomLevel === 3) setZoom(2, areaId, projectWorkKey, null);
     else if (zoomLevel === 2) setZoom(1, areaId, null, null);
@@ -1545,8 +1564,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
               pendingSnapshot = null;
               update(res);
             }
+            if (action.type === "save-evening-note" && res) {
+              return { pending: Boolean(res.reflection?.pendingNoteIds.includes(action.requestId)) };
+            }
             return Boolean(res);
           } catch (err) {
+            if (action.type === "save-evening-note") throw err;
             showToast(err instanceof Error ? err.message : "操作失败，请稍后重试");
             return false;
           } finally {
@@ -1563,6 +1586,34 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       });
     }
     return reflectionView;
+  };
+
+  const redraw = () => {
+    if (!snapshot || drafts.composing || disposed) return;
+    lastRenderSignature = "";
+    userDispatchDepth++;
+    try { update(pendingSnapshot ?? snapshot); }
+    finally { userDispatchDepth--; }
+  };
+  const papers = createAttentionPapers({
+    port, drafts, action: runAction, start: startTimer, redraw, explain: showToast,
+  });
+
+  const chooseCadence = (mode: Cadence | null) => {
+    cadence = mode;
+    inboxCollapsed = true;
+    pendingFriction = null;
+    redraw();
+  };
+
+  const openPlan = (activeTab: StageViewTab) => {
+    const previous = cadence;
+    cadence = null;
+    pendingFriction = null;
+    lastRenderSignature = "";
+    void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab } }).then((ok) => {
+      if (!ok && !cadence) chooseCadence(previous);
+    });
   };
 
   const update = (next: StageSnapshot) => {
@@ -1582,18 +1633,28 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         Array.from(root.querySelectorAll<HTMLInputElement>("[data-plan-draft]")).some((field) => field.value))) {
       next = { ...next, viewport: snapshot.viewport };
     }
-    const sig = stageRenderSignature(next);
+    if (!snapshot && port.source === "logseq" && next.viewport.zoomLevel === 0 &&
+      (next.viewport.activeTab ?? "season") === "season" && (next.time || off) &&
+      !next.ghostProposals.some((p) => p.kind === "propose-areas")) cadence = "morning";
+    // Explicit external navigation to a project wins over any local reading posture.
+    if (snapshot && next.viewport.zoomLevel > 0 && !isEditingInsideStage() &&
+      (next.viewport.areaId !== snapshot.viewport.areaId || next.viewport.projectWorkKey !== snapshot.viewport.projectWorkKey)) {
+      cadence = null;
+    }
+    const sig = `${cadence ?? "planning"}|${stageRenderSignature(next)}`;
     if (sig === lastRenderSignature) {
       snapshot = next;
       return;
     }
-    const nextTab: StageViewTab = next.viewport.activeTab ?? "season";
+    const nextTab: StageViewTab = cadence === "reflect" ? "reflect"
+      : cadence ? "today" : next.viewport.activeTab ?? "season";
     const stayingInReflect = nextTab === "reflect" && lastActiveTab === "reflect" && Boolean(reflectionView && stageEl.contains(reflectionView.element));
     if (drafts.composing || ((off || userDispatchDepth === 0) && isEditingInsideStage() && !stayingInReflect)) {
       pendingSnapshot = next;
       return;
     }
     pendingSnapshot = null;
+    if (!off && drafts.reconcile(next.time)) showToast("已从安排中核实，上次的输入已存好");
     lastRenderSignature = sig;
 
     if (snapshot?.time && next.time) {
@@ -1636,7 +1697,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
     }
 
-    const activeTab: StageViewTab = next.viewport.activeTab ?? "season";
+    const activeTab: StageViewTab = nextTab;
+    markCadence(cadence);
+    if (cadence && cadence !== "reflect") root.dataset.cadenceView = cadence;
+    else delete root.dataset.cadenceView;
+    timeCaption.hidden = planningBtn.hidden = !cadence || cadence === "reflect";
+    timeCaption.textContent = destinationLabel(next.time?.today ?? dateKey());
+    if (lastActiveTab !== activeTab) stageEl.scrollTop = 0;
     changesBtn.hidden = !next.restartDeck || activeTab === "reflect";
     const isSeason = activeTab === "season";
     const isReflect = activeTab === "reflect";
@@ -1651,7 +1718,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
     root.dataset.activeTab = activeTab;
     const coldProposal = next.ghostProposals.find((g) => g.kind === "propose-areas");
-    const nextViewKey = `${activeTab}|${next.viewport.zoomLevel}|${next.viewport.areaId ?? ""}|${next.viewport.projectWorkKey ?? ""}|${coldProposal?.id ?? ""}`;
+    const nextViewKey = `${cadence ?? "planning"}|${activeTab}|${next.viewport.zoomLevel}|${next.viewport.areaId ?? ""}|${next.viewport.projectWorkKey ?? ""}|${coldProposal?.id ?? ""}`;
     const viewChanged = nextViewKey !== prevViewKey;
     const prevScrollTop = stageEl.scrollTop;
     const animCls = viewChanged ? (next.viewport.zoomLevel >= prevZoomLevel ? "tcs-anim-in" : "tcs-anim-out") : "";
@@ -1723,7 +1790,10 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         });
       rf.update(rfSnap, !stayingInReflect);
     } else if (unknown && !next.time) {
-      stageEl.innerHTML = `<div class="tcs-empty">连上伴随服务后再看安排。</div>`;
+      stageEl.innerHTML = `<div class="tcs-empty">连上伴随服务后再看安排。
+        ${port.onOpenJournal ? '<button type="button" class="tcs-link" data-journal>只写日记</button>' : ""}</div>`;
+    } else if (cadence && cadence !== "reflect") {
+      stageEl.innerHTML = papers.render(cadence, next);
     } else if (activeTab === "week") {
       renderWeekPlan(stageEl, next, animCls);
       collapseRowTools(stageEl);
@@ -1749,7 +1819,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       inboxTabsEl.replaceChildren();
       inboxCountEl.textContent = "";
     }
-    renderOverlays(next);
+    if (!cadence) renderOverlays(next);
+    else { radarEl.style.display = "none"; pillEl.style.display = "none"; }
     if (isSeason) renderL3(next);
     else l3El.style.display = "none";
 
@@ -1895,7 +1966,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   });
   closeReflect.addEventListener("click", () => {
     if (port.onRequestClose) port.onRequestClose();
-    else void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: "today" } });
+    else if (cadence) chooseCadence("morning");
+    else openPlan("today");
   });
   closeBtn?.addEventListener("click", () => port.onRequestClose?.());
 
@@ -1903,6 +1975,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const form = event.target as HTMLFormElement | null;
     if (!form || !snapshot) return;
     if (drafts.composing) { event.preventDefault(); return; }
+    if (papers.submit(form, snapshot)) { event.preventDefault(); return; }
     if (form.hasAttribute("data-week-add-form")) {
       event.preventDefault();
       const input = form.querySelector<HTMLInputElement>('input[name="title"]');
@@ -1943,6 +2016,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   root.addEventListener("change", (event) => {
     const target = event.target as HTMLInputElement | null;
     if (!target || !snapshot) return;
+    if (!drafts.composing) papers.change(target);
     if (target.hasAttribute("data-toggle-footprint")) {
       void runAction(
         { type: "time", action: { type: "set-footprint-calendar", enabled: target.checked } },
@@ -1954,6 +2028,20 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   root.addEventListener("click", (event) => {
     const target = event.target as HTMLElement | null;
     if (!target || !snapshot || drafts.composing) return;
+
+    const mode = target.closest<HTMLElement>("[data-cadence]")?.dataset.cadence as Cadence | undefined;
+    if (mode) { chooseCadence(mode); return; }
+    if (target.closest("[data-open-planning],[data-choose-plan]")) {
+      dayViewMode = "today";
+      openPlan("today");
+      return;
+    }
+    if (target.closest("[data-close-paper]")) {
+      if (port.onRequestClose) port.onRequestClose();
+      else chooseCadence("morning");
+      return;
+    }
+    if (papers.click(target, snapshot)) return;
 
     // Restart flip-card controls
     if (target.closest("[data-restart-skip]")) {
@@ -2060,8 +2148,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const tabBtn = target.closest<HTMLElement>("[data-tcs-tab]");
     if (tabBtn?.dataset.tcsTab) {
       const nextTab = tabBtn.dataset.tcsTab as StageViewTab;
-      pendingFriction = null;
-      void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: nextTab } });
+      openPlan(nextTab);
       return;
     }
     const dayModeBtn = target.closest<HTMLElement>("[data-day-mode]");
@@ -2071,10 +2158,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       renderTodayView(snapshot, "");
       return;
     }
-    if (target.closest("[data-open-commit-pocket]")) {
+    if (target.closest("[data-open-commit-pocket],[data-open-sweep]")) {
       inboxCollapsed = false;
       inboxPaneEl.classList.remove("is-collapsed");
-      activeInboxTab = "commit";
+      const pocket = target.closest<HTMLElement>("[data-open-sweep]")?.dataset.openSweep;
+      activeInboxTab = pocket === undefined || pocket === "commit" ? "commit" : pocket === "spark" ? "spark" : "sweep";
+      inboxToggleBtn.setAttribute("aria-expanded", "true");
       userPickedInboxTab = true;
       renderInbox(snapshot);
       drawTethers();

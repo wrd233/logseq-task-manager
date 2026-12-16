@@ -165,3 +165,70 @@ test("50 captures and 7 old plans leave one promise visible; reading a block nev
   assert.equal(d.plan.getRegistry().activeFocus, null);
   assert.equal(d.sent.length, 0);
 });
+
+test("open the first real project in a single step; no timer, no inbox sorting or phantom start", async (t) => {
+  const opened: string[] = [];
+  const d = desk(t, "season", {
+    onOpenTargetInLogseq: (work) => { opened.push(work.title); },
+    onOpenJournal: () => false,
+  });
+  assert.equal(d.get('[data-cadence="morning"]').getAttribute("aria-current"), "page");
+  assert.match(d.get('[data-attention-view="morning"]').textContent ?? "", /退款条件/u);
+  await d.click("[data-continue-work]");
+  assert.deepEqual(opened, ["退款条件"]);
+  assert.equal(d.sent.length, 0);
+  await d.click("[data-journal]");
+  assert.match(d.get("[data-tcs-toast]").textContent ?? "", /未能打开/u);
+  await d.click("[data-open-planning]");
+  assert.ok(d.get('[data-slot-add-form="morning"]'));
+});
+
+test("shutdown leaves one real step on the correct date; hidden forms and failures keep drafts", async (t) => {
+  const d = desk(t, "today");
+  await d.click('[data-cadence="shutdown"]');
+  const fields = '[data-shutdown-form] textarea';
+  const raw = "先发《退款答复》草案给小张";
+  d.input(fields, raw);
+  await d.click('[data-cadence="weekend"]');
+  await d.click('[data-cadence="shutdown"]');
+  assert.equal(d.get<HTMLTextAreaElement>(fields).value, raw);
+  d.fail(true);
+  await d.submit("[data-shutdown-form]");
+  assert.equal(d.get<HTMLTextAreaElement>(fields).value, raw);
+  d.fail(false);
+  await d.submit("[data-shutdown-form]");
+  assert.equal(d.data().time?.tomorrowSlots[0]?.items[0]?.title, raw);
+  assert.equal(d.get<HTMLTextAreaElement>(fields).value, "");
+  assert.match(d.get("[data-tcs-toast]").textContent ?? "", /12 月 15 日/u);
+});
+
+test("a next-week choice stays next-week, never silently this week, and cannot be picked twice", async (t) => {
+  const d = desk(t, "week");
+  await d.click('[data-cadence="weekend"]');
+  const page = () => d.get('[data-attention-view="weekend"]').textContent ?? "";
+  assert.match(page(), /12 月 21 日/u);
+  assert.doesNotMatch(page(), /可用|留白|日程空/u);
+  await d.click("[data-week-pick]");
+  assert.equal(d.data().time?.weekMoves.length, 0);
+  assert.equal(d.data().time?.nextWeekMoves?.[0]?.title, "退款条件");
+  assert.equal(document.querySelector("[data-week-pick]"), null);
+  assert.match(page(), /退款条件/u);
+});
+
+test("quarter edits use real area metadata and do not rewrite the source or lose drafts", async (t) => {
+  const d = desk(t, "today");
+  await d.click('[data-cadence="quarter"]');
+  const fields = '[data-quarter-form] textarea[name="quarterGoal"]';
+  d.input(fields, "向 3 位使用者交付退款方案");
+  d.input('[data-quarter-form] textarea[name="antiGoal"]', "不改支付链路");
+  d.input('[data-quarter-form] input[name="weeklyMinimum"]', "周五回一封信");
+  d.fail(true);
+  await d.submit("[data-quarter-form]");
+  assert.equal(d.get<HTMLTextAreaElement>(fields).value, "向 3 位使用者交付退款方案");
+  d.fail(false);
+  await d.submit("[data-quarter-form]");
+  assert.equal(d.data().areas[0]?.quarterGoal, "向 3 位使用者交付退款方案");
+  assert.equal(d.data().areas[0]?.antiGoal, "不改支付链路");
+  assert.equal(d.data().areas[0]?.weeklyMinimum, "周五回一封信");
+  assert.equal(d.data().areas[0]?.projects[0]?.title, "退款条件");
+});

@@ -35,6 +35,10 @@ import type { StageFocusRole } from "./types.ts";
 
 const DEFAULT_FOOTPRINT_CALENDAR = "Task Copilot 足迹";
 
+export function validPlacementRequestId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+}
+
 function isSlotId(value: unknown): value is TimeSlotId {
   return value === "morning" || value === "afternoon" || value === "evening";
 }
@@ -361,8 +365,21 @@ export class TimeEngine {
 
   // ==================== DIRECT USER MUTATIONS (WITH 1-STEP UNDO) ====================
 
+  // Replays are resolved by the owning TimeHub before any undo or overflow side effects.
+  // A bare engine must not insert a duplicate, even if the other kind of row holds the ID.
+  private placementId(kind: "wmove" | "ditem", requestId: string | undefined, now: number): string {
+    if (requestId === undefined) return makeId(kind, this.seq++, now);
+    if (!validPlacementRequestId(requestId) ||
+        this.registry.weekMoves.some(move => move.id === "wmove-" + requestId) ||
+        this.registry.dayItems.some(item => item.id === "ditem-" + requestId)) {
+      throw new Error("INVALID_PLACEMENT_ID");
+    }
+    return kind + "-" + requestId;
+  }
+
   addWeekMove(
     input: {
+      requestId?: string;
       title: string;
       weekKey?: string;
       areaId?: string | null;
@@ -376,10 +393,11 @@ export class TimeEngine {
   ): WeekMoveItem {
     const title = cleanText(input.title, 200);
     if (!title) throw new Error("WEEK_MOVE_TITLE_REQUIRED");
+    const id = this.placementId("wmove", input.requestId, now);
     if (recordUndo) this.captureUndo();
     const wk = input.weekKey && validDate(input.weekKey) ? weekKeyFor(input.weekKey) : weekKeyFor(dateKeyFromMs(now));
     const item: WeekMoveItem = {
-      id: makeId("wmove", this.seq++, now),
+      id,
       weekKey: wk,
       title,
       areaId: input.areaId ?? null,
@@ -419,6 +437,7 @@ export class TimeEngine {
 
   placeDayItem(
     input: {
+      requestId?: string;
       title: string;
       date?: string;
       slotId: TimeSlotId;
@@ -434,6 +453,7 @@ export class TimeEngine {
   ): { item: DaySlotItem; friction: GentleFrictionInfo | null; displacedItemId?: string } {
     const title = cleanText(input.title, 200);
     if (!title) throw new Error("DAY_ITEM_TITLE_REQUIRED");
+    const id = this.placementId("ditem", input.requestId, now);
     if (recordUndo) this.captureUndo();
 
     const baseDate = input.date && validDate(input.date) ? input.date : dateKeyFromMs(now);
@@ -459,7 +479,7 @@ export class TimeEngine {
 
     const linkedMove = input.weekMoveId ? this.registry.weekMoves.find((m) => m.id === input.weekMoveId) : undefined;
     const item: DaySlotItem = {
-      id: makeId("ditem", this.seq++, now),
+      id,
       date: targetDate,
       slotId: input.slotId,
       title,

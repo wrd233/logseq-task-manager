@@ -100,6 +100,10 @@ export class StageConnection {
         await this.verifyGraph();
         return this.snapshot ?? this.offline();
       }
+      if (action.type === "time" && "requestId" in action.action && this.graphId &&
+          this.snapshot?.reflection?.graphId && this.snapshot.reflection.graphId !== this.graphId) {
+        throw changedGraph();
+      }
       if (this.port.remote && this.snapshot?.connection?.status !== "offline") {
         try {
           const result = await this.port.remote.stageAction(action);

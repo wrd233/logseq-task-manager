@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import {
   classifyInboxItem,
   compactGazeSummary,
   dateKeyFromMs,
+  offsetDate,
   formatRecencyLabel,
   growIdea,
   parseStageRegistry,
@@ -86,10 +87,18 @@ interface PendingCapturePollWaiter {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface NoteDestination {
+  requestId: string;
+  graphId: string;
+  date: string;
+  digest: string;
+}
+
 interface ReflectionStateFile {
   schemaVersion: 1;
   ideas: GrowingIdea[];
   ackedEveningNoteIds: string[];
+  noteDestinations?: NoteDestination[];
   updatedAt: number;
 }
 
@@ -230,6 +239,7 @@ export class StageHub {
   private todayJournalByGraph = new Map<string, { date: string; blocks: JournalTraceSource[] }>();
   private reflectionIdeas: GrowingIdea[] = [];
   private ackedEveningNoteIds = new Set<string>();
+  private readonly noteDestinations = new Map<string, NoteDestination>();
   private pendingCaptures: PendingJournalCapture[] = [];
   private readonly pendingPollWaiters = new Set<PendingCapturePollWaiter>();
   private readonly pendingCaptureAckWaiters = new Map<string, (ack: CaptureAckResult) => void>();
@@ -411,6 +421,15 @@ export class StageHub {
               ),
             }));
         }
+        // A legacy ID alone cannot prove that a write reached this graph and date.
+        if (Array.isArray(rfRaw.noteDestinations)) {
+          for (const target of rfRaw.noteDestinations.slice(-400)) {
+            if (target && typeof target.requestId === "string" && typeof target.graphId === "string" &&
+                validDate(target.date) && typeof target.digest === "string" && /^[0-9a-f]{64}$/u.test(target.digest)) {
+              this.noteDestinations.set(target.requestId, target);
+            }
+          }
+        }
         if (Array.isArray(rfRaw.ackedEveningNoteIds)) {
           for (const id of rfRaw.ackedEveningNoteIds) {
             if (typeof id === "string" && id) this.ackedEveningNoteIds.add(id);
@@ -444,6 +463,7 @@ export class StageHub {
       schemaVersion: 1,
       ideas: structuredClone(ideas),
       ackedEveningNoteIds: [...this.ackedEveningNoteIds].slice(-400),
+      ...(this.noteDestinations.size ? { noteDestinations: [...this.noteDestinations.values()].slice(-400) } : {}),
       updatedAt: Date.now(),
     };
   }
@@ -489,6 +509,11 @@ export class StageHub {
   /** Publish only after atomic rename. A failed disk write cannot leak to a polling plugin. */
   private enqueueCapture(capture: PendingJournalCapture): Promise<boolean> {
     const pending = this.writeQueue.then(async () => {
+      const target = capture.requestId && this.noteDestinations.get(capture.requestId);
+      if (target && (target.graphId !== capture.graphId || target.date !== capture.journalDate ||
+          target.digest !== createHash("sha256").update(capture.text).digest("hex"))) {
+        throw new WorkspaceError("INVALID_INPUT", "这一笔已写入别处，或原文不同。请先核对日记。");
+      }
       if (this.captureToBlockMap.has(capture.captureId) ||
           (capture.requestId && this.ackedEveningNoteIds.has(capture.requestId))) return false;
       const previous = this.pendingCaptures.find(row => row.captureId === capture.captureId);
@@ -747,6 +772,10 @@ export class StageHub {
           && !this.captureToBlockMap.has(c.captureId),
       )
       .map((c) => c.requestId!);
+    const yesterday = offsetDate(today, -1);
+    const acknowledgedNoteIds = [...this.noteDestinations.values()]
+      .filter(note => activeGraphId === note.graphId && (note.date === today || note.date === yesterday))
+      .slice(-16).map(note => note.requestId);
     const reflection = reflectToday({
       date: today,
       ...(activeGraphId ? { graphId: activeGraphId } : {}),
@@ -758,6 +787,7 @@ export class StageHub {
         : {}),
       ideas: this.reflectionIdeas,
       pendingNoteIds,
+      ...(acknowledgedNoteIds.length ? { acknowledgedNoteIds } : {}),
     });
     return this.engine.buildSnapshot(catalog, inbox, now, this.appUrl, inboxDiagnostics, timeSnapshot, {
       trackOverrides: Object.fromEntries(this.trackOverrides.entries()),
@@ -833,7 +863,7 @@ export class StageHub {
     });
   }
 
-  async applyAction(action: StageUserAction): Promise<{
+  async applyAction(action: StageUserAction, principal: "logseq" | "standalone" = "standalone"): Promise<{
     snapshot: StageSnapshot;
     archivedInboxIds: string[];
     warning?: string;
@@ -843,7 +873,13 @@ export class StageHub {
     const now = Date.now();
     if (action.type === "time") {
       await this.ensureLoaded();
-      const timeResult = await this.timeHub.applyAction(action.action, now);
+      const command = action.action;
+      const timeResult = (command.type === "add-week-move" || command.type === "place-day-item") && command.requestId !== undefined
+        ? await this.withWorkspace(async () => this.timeHub.applyAction(command, now, {
+          principal, graphId: (await this.readActiveGraph()).graphId || this.journalSignals?.graphId || "",
+        }))
+        : await this.timeHub.applyAction(command, now);
+      if (timeResult.replayed) return { snapshot: await this.snapshot(), archivedInboxIds: [] };
       if (action.action.type === "create-calendar-shield" && !timeResult.shield) {
         throw new WorkspaceError("CALENDAR_WRITE_FAILED", timeResult.warning ?? "日历未写入。");
       }
@@ -1295,6 +1331,13 @@ export class StageHub {
     this.lastPluginHeartbeatAt = Date.now();
     const idx = this.pendingCaptures.findIndex((c) => c.captureId === input.captureId);
     const queued = this.pendingCaptures[idx];
+    if (!queued && input.captureId.startsWith("evening:")) {
+      const known = this.noteDestinations.get(input.captureId.slice("evening:".length));
+      if (!known || known.graphId !== input.graphId || known.date !== input.journalDate ||
+          known.requestId !== input.blockUuid) return { acknowledged: false, remaining: this.pendingCaptures.length };
+      await this.persistReflectionState();
+      return { acknowledged: true, remaining: this.pendingCaptures.length };
+    }
     if (queued?.kind === "evening-note" &&
         (queued.graphId !== input.graphId || queued.journalDate !== input.journalDate ||
          queued.requestId !== input.blockUuid)) {
@@ -1309,6 +1352,13 @@ export class StageHub {
     if (isEvening) {
       const reqId = removed?.requestId ?? input.captureId.replace(/^evening:/u, "");
       if (reqId) this.ackedEveningNoteIds.add(reqId);
+      if (reqId && removed?.graphId) {
+        this.noteDestinations.set(reqId, {
+          requestId: reqId, graphId: removed.graphId, date: removed.journalDate,
+          digest: createHash("sha256").update(removed.text).digest("hex"),
+        });
+        if (this.noteDestinations.size > 400) this.noteDestinations.delete(this.noteDestinations.keys().next().value!);
+      }
       const targetGraphId = input.graphId || removed?.graphId || this.activeGraph?.graphId;
       if (targetGraphId && removed) {
         const journalDate = input.journalDate || removed.journalDate;

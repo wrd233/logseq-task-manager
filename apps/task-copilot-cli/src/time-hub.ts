@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { WorkspaceError } from "@task-copilot/contracts";
@@ -7,6 +8,8 @@ import {
   parseTimeRegistry,
   offsetDate,
   weekKeyFor,
+  validDate,
+  validPlacementRequestId,
   type ActiveFocusSession,
   type CalendarDiagnostics,
   type CalendarShieldInfo,
@@ -21,6 +24,32 @@ import {
 import { AppleCalendarBridge, type AppleCalendarBridgeOptions } from "./apple-calendar.ts";
 import { activateRunningLogseq } from "./macos-focus.ts";
 import { atomicJson } from "./workspace-files.ts";
+
+interface PlacementScope { principal: "logseq" | "standalone"; graphId: string }
+type PlacementReceipt = [requestId: string, digest: string];
+const MAX_PLACEMENT_RECEIPTS = 512;
+
+// Bind the complete command (including its destination and optional replacement) to
+// the authenticated caller. No text or graph name is copied into the receipt table.
+function placementReceipt(action: TimeUserAction, scope?: PlacementScope): PlacementReceipt | undefined {
+  if ((action.type !== "place-day-item" && action.type !== "add-week-move") || action.requestId === undefined) return;
+  const validDestination = action.type === "add-week-move"
+    ? validDate(action.weekKey) && weekKeyFor(action.weekKey) === action.weekKey
+    : validDate(action.date) && ["morning", "afternoon", "evening"].includes(action.slotId);
+  if (!validPlacementRequestId(action.requestId) || !validDestination ||
+      typeof action.title !== "string" || !action.title.trim() || action.title.trim().length > 200) {
+    throw new WorkspaceError("INVALID_INPUT", "请核对日期和安排，标题最多 200 字。");
+  }
+  if (!scope || (scope.principal === "logseq" && !scope.graphId) ||
+      (action.workRef?.kind === "logseq" && action.workRef.graphId !== scope.graphId)) {
+    throw new WorkspaceError("GRAPH_SCOPE_CHANGED", "请先确认当前图谱，再放入安排。");
+  }
+  const canonical = JSON.stringify([scope.principal, scope.graphId, action], (_, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value);
+  return [action.requestId, createHash("sha256").update(canonical).digest("hex")];
+}
 
 export interface TimeHubOptions {
   stateDirectory: string;
@@ -40,6 +69,7 @@ export class TimeHub {
   private loadPromise: Promise<void> | undefined;
   private stateQueue: Promise<void> = Promise.resolve();
   private checkpoint: TimeEngine | undefined;
+  private placementDigests = new Map<string, string>();
 
   constructor(options: TimeHubOptions) {
     this.stateDirectory = resolve(options.stateDirectory);
@@ -74,6 +104,14 @@ export class TimeHub {
       ) {
         throw new Error("invalid time-stage");
       }
+      if (file.placementDigests !== undefined) {
+        if (!Array.isArray(file.placementDigests) || file.placementDigests.some(pair =>
+          !Array.isArray(pair) || pair.length !== 2 || !validPlacementRequestId(pair[0]) ||
+          typeof pair[1] !== "string" || !/^[0-9a-f]{64}$/u.test(pair[1]))) {
+          throw new Error("invalid placement receipts");
+        }
+        this.placementDigests = new Map(file.placementDigests.slice(-MAX_PLACEMENT_RECEIPTS) as PlacementReceipt[]);
+      }
       this.engine.replaceRegistry(next);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -100,9 +138,16 @@ export class TimeHub {
     return run;
   }
 
-  private async persist(): Promise<void> {
+  private async persist(receipt?: PlacementReceipt): Promise<void> {
     try {
-      await atomicJson(this.registryPath, this.engine.getRegistry());
+      const receipts = [...this.placementDigests];
+      if (receipt) receipts.push(receipt);
+      const placementDigests = receipts.slice(-MAX_PLACEMENT_RECEIPTS);
+      await atomicJson(this.registryPath, {
+        ...this.engine.getRegistry(),
+        ...(placementDigests.length ? { placementDigests } : {}),
+      });
+      if (receipt) this.placementDigests = new Map(placementDigests);
       this.checkpoint = undefined;
     } catch {
       throw new WorkspaceError("TIME_WRITE_FAILED", "未能保存这次安排，请检查磁盘后重试。");
@@ -151,15 +196,17 @@ export class TimeHub {
       .focusHistory.filter((rec) => rec.date === date || dateKeyFromMs(rec.endedAt) === date));
   }
 
-  async applyAction(action: TimeUserAction, now = Date.now()) {
-    return this.withState(() => this.applyWithinState(action, now));
+  async applyAction(action: TimeUserAction, now = Date.now(), scope?: PlacementScope) {
+    return this.withState(() => this.applyWithinState(action, now, scope));
   }
 
   private async applyWithinState(
     action: TimeUserAction,
     now = Date.now(),
+    scope?: PlacementScope,
   ): Promise<{
     snapshot: TimeSnapshot;
+    replayed?: boolean;
     activatedLogseq?: { activated: boolean; appPath: string | null; pid: number | null };
     shield?: CalendarShieldInfo;
     footprintWritten?: boolean;
@@ -167,6 +214,26 @@ export class TimeHub {
     finishedFocus?: CompletedFocusRecord;
     startedFocus?: ActiveFocusSession;
   }> {
+    const receipt = placementReceipt(action, scope);
+    if (receipt && (action.type === "place-day-item" || action.type === "add-week-move")) {
+      const [id, digest] = receipt;
+      const prior = this.placementDigests.get(id);
+      const registry = this.engine.getRegistry();
+      const week = registry.weekMoves.find(row => row.id === "wmove-" + id);
+      const day = registry.dayItems.find(row => row.id === "ditem-" + id);
+      if (prior || week || day) {
+        // Undo, removal, editing, a switch of graph, or expired evidence must never
+        // resurrect a row, consume the current undo, or match on title alone.
+        const here = action.type === "add-week-move"
+          ? week && week.weekKey === action.weekKey && week.title === action.title.trim()
+          : day && day.slotId === action.slotId && day.title === action.title.trim() &&
+            day.date === (action.overflowMode === "defer-tomorrow" ? offsetDate(action.date!, 1) : action.date);
+        if (prior !== digest || !here) {
+          throw new WorkspaceError("TIME_ACTION_REJECTED", "这笔安排已有变化，请先核对原处。");
+        }
+        return { snapshot: await this.readSnapshot(now), replayed: true };
+      }
+    }
     this.checkpoint = this.engine.fork();
 
     if (action.type === "create-calendar-shield") {
@@ -205,7 +272,7 @@ export class TimeHub {
       throw new WorkspaceError("TIME_ACTION_REJECTED", "这项安排已变化，未能保存。请刷新后再试。");
     }
     // Only a durable transition may activate another app or write a calendar footprint.
-    if (res.mutatedRegistry) await this.persist();
+    if (res.mutatedRegistry) await this.persist(receipt);
     let activatedLogseq: { activated: boolean; appPath: string | null; pid: number | null } | undefined;
     let footprintWritten: boolean | undefined;
     let warning: string | undefined;

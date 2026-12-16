@@ -599,7 +599,7 @@ export async function startWorkspaceServer(options: {
                 if (!raw.action || typeof raw.action !== "object" || Array.isArray(raw.action)) {
                     throw new WorkspaceError("INVALID_INPUT", "缺少 time action 对象。");
                 }
-                const value = await stageHub.applyAction({ type: "time", action: raw.action as TimeUserAction });
+                const value = await stageHub.applyAction({ type: "time", action: raw.action as TimeUserAction }, pluginRoute ? "logseq" : "standalone");
                 send(response, 200, { instanceId, value });
                 return;
             }
@@ -608,7 +608,7 @@ export async function startWorkspaceServer(options: {
                 if (!raw.action || typeof raw.action !== "object" || Array.isArray(raw.action)) {
                     throw new WorkspaceError("INVALID_INPUT", "缺少 stage action 对象。");
                 }
-                const value = await stageHub.applyAction(raw.action as StageUserAction);
+                const value = await stageHub.applyAction(raw.action as StageUserAction, pluginRoute ? "logseq" : "standalone");
                 send(response, 200, { instanceId, value });
                 return;
             }

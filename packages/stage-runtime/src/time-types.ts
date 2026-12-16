@@ -243,6 +243,7 @@ export interface TimeResolveResult {
 export type TimeUserAction =
   | {
       type: "add-week-move";
+      requestId?: string; // Optional UUID for one UI draft revision, never derived from its title.
       title: string;
       weekKey?: string;
       areaId?: string | null;
@@ -255,6 +256,7 @@ export type TimeUserAction =
   | { type: "remove-week-move"; moveId: string }
   | {
       type: "place-day-item";
+      requestId?: string; // Optional UUID for one UI draft revision, never derived from its title.
       title: string;
       date?: string;
       slotId: TimeSlotId;
