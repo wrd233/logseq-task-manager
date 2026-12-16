@@ -736,7 +736,7 @@ export class WorkView {
     const remembered = this.lastWrittenByScope.get(key);
     const uuid = [stop, remembered, bodies.values().next().value].find(id => id && bodies.has(id));
     if (uuid) {
-      await this.locate(uuid);
+      await this.locate(uuid, undefined, true);
       this.lastWrittenByScope.delete(key);
       this.lastWrittenByScope.set(key, uuid);
       if (this.lastWrittenByScope.size > 24) this.lastWrittenByScope.delete(this.lastWrittenByScope.keys().next().value!);
@@ -747,7 +747,7 @@ export class WorkView {
       throw new Error("没有找到可直接写入的正文，请在原文下方另起一段。");
     }
   }
-  private async locate(uuid: string, control?: ReadingFocus["control"]): Promise<void> {
+  private async locate(uuid: string, control?: ReadingFocus["control"], holdAfterRoute = false): Promise<void> {
     if (!this.report.composing && !this.renderer.composing && typeof logseq.Editor.exitEditingMode === "function") {
       const editing = await logseq.Editor.checkEditing();
       if (typeof editing === "string" && editing !== uuid) {
@@ -758,7 +758,7 @@ export class WorkView {
         this.draft = null;
       }
     }
-    const result=await this.report.navigate(uuid, control);
+    const result=await this.report.navigate(uuid, control, holdAfterRoute);
     if (!result.ok) throw new Error(result.reason === "editing-in-progress" ? "请先完成当前写作，再打开另一原块。" : "原文暂不能打开，请重新读取当前记录后再试。");
   }
   dispose(): void {

@@ -359,7 +359,7 @@ export class WorkViewReport {
     return this.resolve({schemaVersion:1,scope:fragment.scope,sourceId:fragment.sourceId,contentVersion:fragment.contentVersion,
       structureVersion:source.structureVersion,position:{kind:position}});
   }
-  async navigate(uuid: string, control?: ReadingFocus["control"]): Promise<LensResult> {
+  async navigate(uuid: string, control?: ReadingFocus["control"], holdAfterRoute = false): Promise<LensResult> {
     const focus = control ? {uuid, control} : undefined;
     if (this.source && await this.editor.editing() === uuid) {
       const fragment=reportFragment(this.source,logseqSourceId(this.source.scope.graphId,uuid));
@@ -369,7 +369,7 @@ export class WorkViewReport {
     const target=await this.forBlock(uuid);
     if (!target.ok) return target;
     const {schemaVersion,scope,sourceId,contentVersion,structureVersion,position}=target.value;
-    return this.openNative({schemaVersion,scope,sourceId,contentVersion,structureVersion,position}, focus);
+    return this.openNative({schemaVersion,scope,sourceId,contentVersion,structureVersion,position}, focus, holdAfterRoute);
   }
   observeNativeDrops(consume: (event: DragEvent, resolve: (position: Exclude<BodyPosition,"block">) => Promise<LensResult<BodyTarget>>) => void): () => void {
     return this.editor.observeDrops((event,uuid)=>{
@@ -384,7 +384,7 @@ export class WorkViewReport {
       });
     });
   }
-  async openNative(input: unknown, focus?: ReadingFocus): Promise<LensResult> {
+  async openNative(input: unknown, focus?: ReadingFocus, holdAfterRoute = false): Promise<LensResult> {
     const ticket=++this.navigation, lifetime=this.lifetime, scope=this.host.scope();
     if (!scope || !this.host.visible() || this.disposed) return deny("view-not-visible");
     if (this.host.historical()) return deny("historical-view");
@@ -457,7 +457,7 @@ export class WorkViewReport {
         try { resolveBodyTarget(input,latest.value); } catch { return false; }
         const block=await logseq.Editor.getBlock(uuid);
         return !!block && typeof block.content === "string" && await sha256(block.content) === resolved.value.contentVersion && current();
-      });
+      }, holdAfterRoute);
       if (!valid()) return deny("scope-mismatch");
       return {ok:true,value:null};
     } catch (error) { return reportFailure(error); }

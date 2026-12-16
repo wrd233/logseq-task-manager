@@ -91,11 +91,60 @@ export class NativeEditorHost {
     const stop=()=>{main.removeEventListener("drop",handler,true);this.drops.delete(stop);};
     this.drops.add(stop);return stop;
   }
-  async open(uuid: string, page: string, valid: () => boolean, verify: () => Promise<boolean>): Promise<void> {
+  private async canRestoreRouted(uuid: string): Promise<boolean> {
+    if (this.disposed || this.composing) return false;
+    const editing = await this.editing();
+    if (!editing) return true;
+    // A stale acknowledgment for the same block is safe to retry only after
+    // its textarea was actually removed and focus returned to the native body.
+    return editing === uuid && !!this.document && this.document.activeElement === this.document.body &&
+      !this.input(uuid) && !!this.block(uuid);
+  }
+
+  /** Some Desktop routes recycle the native editor one frame group after mounting.
+   * Reacquire once, only after teardown to BODY and before any new human input. */
+  private async observeRoutedCaret(uuid: string, valid: () => boolean, verify: () => Promise<boolean>): Promise<boolean> {
+    const doc = this.document;
+    if (!doc) return false;
+    const route = doc.defaultView?.location.hash;
+    const current = () => !this.disposed && valid() && !this.composing && doc.defaultView?.location.hash === route;
+    let interacted = false;
+    let retried = false;
+    let end = Date.now() + 460;
+    const userInput = () => { interacted = true; };
+    const events = ["pointerdown", "keydown", "beforeinput", "compositionstart"] as const;
+    for (const type of events) doc.addEventListener(type, userInput, true);
+    try {
+      do {
+        if (!current()) return false;
+        const active = doc.activeElement;
+        const field = this.input(uuid);
+        const focused = !!field && active === field && await this.editing() === uuid;
+        if (interacted) return focused && current();
+        if (!focused && !retried && !field && active === doc.body && this.block(uuid)) {
+          if (!await this.canRestoreRouted(uuid) || !await verify() || !current() || interacted || doc.activeElement !== doc.body) return false;
+          retried = true;
+          await logseq.Editor.editBlock(uuid);
+          if (interacted || !await this.inputReady(uuid, current)) return false;
+          end = Math.max(end, Date.now() + 140);
+        } else if (!focused && active !== doc.body) {
+          // Focus belongs elsewhere now. A route retry is not permission to take it back.
+          return false;
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, 25));
+      } while (Date.now() < end);
+      return current() && doc.activeElement === this.input(uuid) && await this.editing() === uuid;
+    } finally {
+      for (const type of events) doc.removeEventListener(type, userInput, true);
+    }
+  }
+
+  async open(uuid: string, page: string, valid: () => boolean, verify: () => Promise<boolean>, holdAfterRoute = false): Promise<void> {
     if (!valid()) throw new Error("NATIVE_SCOPE_EXPIRED");
     if (!await this.available() || !valid()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     // Avoid resetting an already rendered page. SDK routing acknowledgements precede its native DOM.
-    if (!this.block(uuid)) {
+    const routed = !this.block(uuid);
+    if (routed) {
       // SDK routing acknowledgements precede its native DOM.
       await logseq.App.pushState("page",{name:page},{anchor:`block-content-${uuid}`});
       if (!await this.waitForBlock(uuid,valid)) {
@@ -108,14 +157,17 @@ export class NativeEditorHost {
     }
     await this.frames();
     this.block(uuid)?.scrollIntoView?.({block:"nearest",inline:"nearest"});
-    if (!valid() || !await this.available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
+    const available = () => routed && holdAfterRoute ? this.canRestoreRouted(uuid) : this.available();
+    if (!valid() || !await available()) throw new Error("NATIVE_EDITING_OR_SCOPE_CHANGED");
     if (!valid() || !await verify() || !valid()) throw new Error("NATIVE_SOURCE_EXPIRED");
     await logseq.Editor.editBlock(uuid);
-    if (await this.inputReady(uuid,valid)) return;
-    // A delayed route can cancel the first edit. Retry once only if no native input is active.
-    if (!valid() || !await this.available() || !await verify() || !valid()) throw new Error("NATIVE_INPUT_UNAVAILABLE");
-    await logseq.Editor.editBlock(uuid);
-    if (!await this.inputReady(uuid,valid)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
+    if (!await this.inputReady(uuid,valid)) {
+      // A delayed route can cancel the first edit. Retry once only if no native input is active.
+      if (!valid() || !await available() || !await verify() || !valid()) throw new Error("NATIVE_INPUT_UNAVAILABLE");
+      await logseq.Editor.editBlock(uuid);
+      if (!await this.inputReady(uuid,valid)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
+    }
+    if (routed && holdAfterRoute && !await this.observeRoutedCaret(uuid,valid,verify)) throw new Error("NATIVE_INPUT_UNAVAILABLE");
   }
   private async waitForBlock(uuid: string, valid: () => boolean): Promise<boolean> {
     for (let attempt=0; !this.block(uuid) && attempt<60; attempt++) {

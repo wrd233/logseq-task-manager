@@ -514,3 +514,56 @@ test('the stop marker remains intact on disk but hidden in both reading styles',
     assert.equal(f.blocks.get('b0').content,marker);
   } finally {await f.close();}
 });
+
+test('the right-panel writing entry survives a native editor torn down after a routed focus',async()=>{
+  const f=await reportFixture(1400);
+  try {
+    f.content('root','PARA:: [[PARA/Project]]');
+    await f.tick();
+    const native=f.browser.document.querySelector('#main-content-container .ls-block');
+    const editBox=native.querySelector('.block-editor');
+    const originalEdit=globalThis.logseq.Editor.editBlock;
+    let calls=0;
+    globalThis.logseq.Editor.editBlock=async uuid=>{
+      calls++;
+      if (!editBox.isConnected) native.append(editBox);
+      await originalEdit(uuid);
+      if(calls===1)schedule(()=>{
+        editBox.querySelector('textarea').blur();
+        editBox.remove();
+        // Desktop can retain the same SDK editing UUID after removing its actual DOM.
+        f.editing(uuid);
+      },155);
+    };
+    f.work.panel.root.querySelector('.wb-write-entry').click();
+    await nativeReady(f,'b0');
+    await delay(740);
+    assert.equal(calls,2,'only one verified retry after host re-render');
+    assert.equal(f.browser.document.activeElement,native.querySelector('textarea'));
+    assert.equal(native.getAttribute('blockid'),'b0');
+  }finally{await f.close();}
+});
+
+test('a user taking a different input during routed writing gets no focus retry',async()=>{
+  const f=await reportFixture(1400);
+  try {
+    const native=f.browser.document.querySelector('#main-content-container .ls-block');
+    const editBox=native.querySelector('.block-editor');
+    const other=f.browser.document.createElement('input');
+    f.browser.document.body.append(other);
+    const originalEdit=globalThis.logseq.Editor.editBlock;
+    let calls=0;
+    globalThis.logseq.Editor.editBlock=async uuid=>{
+      calls++;await originalEdit(uuid);
+      if(calls===1)schedule(()=>{
+        editBox.remove();f.editing(false);
+        other.dispatchEvent(new f.browser.PointerEvent('pointerdown',{bubbles:true}));
+        other.focus();
+      },155);
+    };
+    f.work.panel.root.querySelector('.wb-write-entry').click();
+    await delay(740);
+    assert.equal(calls,1,'a different live input cannot trigger another native edit');
+    assert.equal(f.browser.document.activeElement,other);
+  }finally{await f.close();}
+});
