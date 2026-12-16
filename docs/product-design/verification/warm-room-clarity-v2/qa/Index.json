@@ -1,0 +1,426 @@
+{
+  "candidate": "b44317a4163720316cd4d25ce3b923f76eed87fb",
+  "sourceCommit": "21b7de1e27542b219988dc9e58539a807677f080",
+  "base": "1c0f0fb8f8c46ad5d9717b6d9adfafdedfe19545",
+  "sourceListSHA256": "0321eb6b81c50b99e4136b8865c3a02fac06a95207ceee5144d894bd0f3929dc",
+  "checkLogSHA256": "fc1aeea6910c309cb3b104eb9f52486f86f53894a9a4c87ce3411c79c591d68b",
+  "bundleFromWorkspace": "7a7f31afc03fb4cd9b4075c3963e0854d568bf22f8f60805ae9a84ca0e44b2cb",
+  "bundleFromRoot": "9567102ffcb01f678c728da54a92c5291542127b0a4cedbe9bd3dc47de895206",
+  "checks": {
+    "tests": 1201,
+    "pass": 1201,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "companion": {
+    "browser": "159.0.8154.108",
+    "tests": [
+      [
+        "phase3",
+        [
+          [
+            "tidy-card-t1-anchors-protection",
+            true
+          ],
+          [
+            "tidy-card-t2-mcp-writeback-plan",
+            true
+          ],
+          [
+            "tidy-card-t3-apply-undo-guard",
+            true
+          ],
+          [
+            "tidy-card-t4-local-privacy-guard",
+            true
+          ]
+        ]
+      ],
+      [
+        "phase2",
+        [
+          [
+            "mcp-card-m1-catalog",
+            true
+          ],
+          [
+            "mcp-card-m2-handoff-scope",
+            true
+          ],
+          [
+            "mcp-card-m3-sensitive-privacy",
+            true
+          ],
+          [
+            "mcp-card-m4-candidate-stale",
+            true
+          ],
+          [
+            "mcp-card-m5-writeback-audit",
+            true
+          ]
+        ]
+      ]
+    ],
+    "http": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200
+    ],
+    "shutdown": 0,
+    "tempRemoved": true
+  },
+  "runs": {
+    "Before/Host": {
+      "start": "2026-12-16T13:34:06.301Z",
+      "end": "2026-12-16T13:35:16.499Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "71d4aee111dd35da019fcc2c5b02af26e81b3986e3427955035c99e8f7d7ac2f",
+      "checks": 17,
+      "pass": 5,
+      "screens": 16,
+      "actions": 163
+    },
+    "Before/Pause": {
+      "start": "2026-12-16T13:37:21.223Z",
+      "end": "2026-12-16T13:38:15.349Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "71d4aee111dd35da019fcc2c5b02af26e81b3986e3427955035c99e8f7d7ac2f",
+      "checks": 11,
+      "pass": 1,
+      "screens": 13,
+      "actions": 189
+    },
+    "Before/Journal": {
+      "start": "2026-12-16T13:38:26.125Z",
+      "end": "2026-12-16T13:38:39.466Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "71d4aee111dd35da019fcc2c5b02af26e81b3986e3427955035c99e8f7d7ac2f",
+      "checks": 3,
+      "pass": 1,
+      "screens": 3,
+      "actions": 29
+    },
+    "Before/Offline": {
+      "start": "2026-12-16T13:38:56.672Z",
+      "end": "2026-12-16T13:39:02.117Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "71d4aee111dd35da019fcc2c5b02af26e81b3986e3427955035c99e8f7d7ac2f",
+      "checks": 3,
+      "pass": 2,
+      "screens": 4,
+      "actions": 21
+    },
+    "Before/Rhythms": {
+      "start": "2026-12-16T13:52:25.295Z",
+      "end": "2026-12-16T13:52:45.625Z",
+      "node": "v20.20.2",
+      "checks": 22,
+      "pass": 5,
+      "screens": 26,
+      "actions": 127
+    },
+    "Polish/First": {
+      "start": "2026-12-16T13:40:30.744Z",
+      "end": "2026-12-16T13:42:30.478Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "e0fde5b27ff148d3fc71c80fcd57d66979a84846689f9ba383cc20d407302b9b",
+      "checks": 39,
+      "pass": 29,
+      "screens": 5,
+      "actions": 44
+    },
+    "Polish/Count": {
+      "start": "2026-12-16T13:52:10.354Z",
+      "end": "2026-12-16T13:52:23.323Z",
+      "node": "v20.20.2",
+      "checks": 12,
+      "pass": 11,
+      "screens": 1,
+      "actions": 12
+    },
+    "Polish/Journal": {
+      "start": "2026-12-16T13:49:59.908Z",
+      "end": "2026-12-16T13:50:11.416Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "c524a414e562e6da87d05bb1b020254b01d435c4b0f46b5d83d89ed5403c617f",
+      "checks": 4,
+      "pass": 3,
+      "screens": 1,
+      "actions": 5
+    },
+    "Polish/Followup": {
+      "start": "2026-12-16T13:53:35.396Z",
+      "end": "2026-12-16T13:55:37.950Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "9046d479e150180df6dfb1a37aabfa60b754f17ca54f44a9be0911c4c9a89aff",
+      "checks": 47,
+      "pass": 46,
+      "screens": 2,
+      "actions": 54
+    },
+    "Polish/Cold": {
+      "start": "2026-12-16T14:09:40.831Z",
+      "end": "2026-12-16T14:12:16.987Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "19746c9bfeb87ebd1f34faf8e2d9c36f0c23743fd71a99f93b59accfebec9123",
+      "checks": 58,
+      "pass": 58,
+      "screens": 1,
+      "actions": 66
+    },
+    "After/Host": {
+      "start": "2026-12-16T14:14:17.748Z",
+      "end": "2026-12-16T14:16:55.688Z",
+      "node": "v20.20.2",
+      "host": "0.10.15",
+      "plugin": "7a7f31afc03fb4cd9b4075c3963e0854d568bf22f8f60805ae9a84ca0e44b2cb",
+      "checks": 58,
+      "pass": 58,
+      "screens": 48,
+      "actions": 469
+    },
+    "After/Rhythms": {
+      "start": "2026-12-16T14:16:57.353Z",
+      "end": "2026-12-16T14:17:28.107Z",
+      "node": "v20.20.2",
+      "checks": 38,
+      "pass": 38,
+      "screens": 33,
+      "actions": 191
+    }
+  },
+  "rawDigests": [
+    {
+      "section": "Before/Host",
+      "rawActionsSHA256": "ebf4858ce49adc35c27c64ccdc15cc7995a5e019d6319cc8cbd23176bd1a17a2",
+      "rawResultSHA256": "d27c58b9464363742c1ca810a77cfd150026c421a3964309c57509f53363892d"
+    },
+    {
+      "section": "Before/Pause",
+      "rawActionsSHA256": "074c569b1121291334914589f15be67dbd0e48ef3c68b40abfb85456b895a130",
+      "rawResultSHA256": "a7047db1ba6116330384dc5fd1af95bbc5bfc0a939f930b3bd0c94dc7fba1165"
+    },
+    {
+      "section": "Before/Journal",
+      "rawActionsSHA256": "3052239173f0e6f8705b5b834ecb1cd58a75d285a670e82b0cf47066633f4e63",
+      "rawResultSHA256": "7fbdf95c6f83e92d47ca2d89e25ada44e5f383781302a2c2b9764ecb9a5fce66"
+    },
+    {
+      "section": "Before/Offline",
+      "rawActionsSHA256": "065bf58fde984e40c5f1728323a53d6a04ea869ddf249e2fdaa72d0c39a85d64",
+      "rawResultSHA256": "de1dad31b4a0ffd7a23c95536873c989839f23953485ce5bdf1da96491ec1f11"
+    },
+    {
+      "section": "Before/Rhythms",
+      "rawActionsSHA256": "ebf75f01cc8318e5558ad2700cf0a2cdf4f1adc41c5e0485c13b9b192b569b43",
+      "rawResultSHA256": "9be4ddae95be65bf43058e55948fd8e28bc7849fb268018f7bda1c033b485345"
+    },
+    {
+      "section": "Polish/First",
+      "rawActionsSHA256": "8d9d47d274e9243f3d63564c47540bdc9e7bbf44bddb5c1b8389e42df3798dab",
+      "rawResultSHA256": "38588c711523b57dcdf67e93b9dfbf277a25f3016e1fcc9359ff16d856d7477b"
+    },
+    {
+      "section": "Polish/Count",
+      "rawActionsSHA256": "240d9c04b8cd0d3c8a5ae8f0925d691d65ea4c4e8bc42c18dfe9e07a48598089",
+      "rawResultSHA256": "34d098e49121a270e734dcadf1a669198440f0151611fa079e0c6e1785060ed6"
+    },
+    {
+      "section": "Polish/Journal",
+      "rawActionsSHA256": "2ada5fa9c43bec9f41f82cb20047e2fd9aa234e29162544256fabf339423ff37",
+      "rawResultSHA256": "f7c0baee7865db8f96dc07fdb2f3f58f302b8d9ae1aa711be6fddfb766a8c2eb"
+    },
+    {
+      "section": "Polish/Followup",
+      "rawActionsSHA256": "4a7c29742643566451baa38b58e3ce06aa6d2cf55c2c93c326f818ef698f9beb",
+      "rawResultSHA256": "4cfdb96455bbbb67de3ba955fae4fab27dd58259d7fc6f294bab05907bee8088"
+    },
+    {
+      "section": "Polish/Cold",
+      "rawActionsSHA256": "a2a8795eeceb1e6638c96997e97e8bc57caa693c0981d67a8bc5f6217f66bf9e",
+      "rawResultSHA256": "3ca5e3194bd8c2c66302eee9c9b389a7dca29192d6b6815031b4362295e4c8b9"
+    },
+    {
+      "section": "After/Host",
+      "rawActionsSHA256": "3037cff023cbe89b258a5024b6cf0199c5e6b8b1e2485e0b1bf8948130e1507e",
+      "rawResultSHA256": "5c84e39bd3698b832603f9341d3aa15d5e11f00a5224e142dd1c253f99d20233"
+    },
+    {
+      "section": "After/Rhythms",
+      "rawActionsSHA256": "51d5949c9c5c4e126710602d6b4def5424fa1f8a4444c89fdac6a9955b0f66ed",
+      "rawResultSHA256": "7f44834242bfeaac47fac785fa00ac129b6d411d0e8930eae7a5cfcc788e451e"
+    }
+  ],
+  "screens": {
+    "Before/Host/reader.webp": "d2c4031d359f5dd1cd2cb35e5757731f02f89fbf98ff8e91f4c5d11f14d1c77b",
+    "Before/Host/first-19-start.webp": "af8038cdcfa71005ac0e92a673906986765abbc51529fa5e45abe5dab63e6d65",
+    "Before/Host/first-19-note.webp": "02b10e9640e64d5b474a7ebfa7d667776674211917d34c63a2281f19a5872196",
+    "Before/Host/first-19-next.webp": "60fdd59cbeeb021cd1af2ffe8ee26b780a0a732c25c119a73633aebcca36fef6",
+    "Before/Host/first-4-start.webp": "6fa15b4cf7a10a473fc8ba0b71118d5f8f738035a88c16189d161f58d52a960c",
+    "Before/Host/first-4-note.webp": "06ddb1f5975deddffc66c8b171747ca8d81ff7e59d0d8a4243daccd99f5ebafb",
+    "Before/Host/first-4-next.webp": "a964c43eca4ffbc5df4ce9edc59ce7e519242bb0892040e9283e98bb711151d3",
+    "Before/Host/existing-start.webp": "8116be9853cccfe0ffd1c35e94b737caaf1f03b24eb68329499bf9e877cde536",
+    "Before/Host/existing-note.webp": "b8f9be3fe436c08354c3ae7b7f6c8feb4a10b793d9d371779ccb4e7a6d20411d",
+    "Before/Host/existing-next.webp": "c49a3958ee99a1c74569706ed3f505438b4104cc85f0d9e6232a98d2d8df0f3c",
+    "Before/Host/floating-open.webp": "83357ae6dde91eba030feba0a9462165acb4c621f9ee689d990478563885f01c",
+    "Before/Host/floating-docked.webp": "aaa268113dfe75492a4ae46a1fd70c7677650c1d7cd251d0eb5e72e500a34c9c",
+    "Before/Host/switch-start.webp": "f2054a8af26f9f968e2c36439a3c17718ca1352236537c4e70e7a3fb6ad8e766",
+    "Before/Host/switch-note.webp": "146c292db7bbe6ba5d0b210bbaadb6dde0fa204680af7b8e150e9f5a211001e3",
+    "Before/Host/switch-next.webp": "96cdd4fa91444272c266ef35819b5583115bfc90bad2bfedac13940760c053b1",
+    "Before/Host/unbound.webp": "17cef585ddf056f0d7e52a81dacb6e1bf5b234c5ea07a7663a8f33e080d5e0a6",
+    "Before/Pause/draft-start.webp": "b636f464547d71637b3233102a99a7fa8b1bb75488ce0e576f74dfc632ed8df5",
+    "Before/Pause/draft-note.webp": "c12677bc65383e71d7e2a5d5c0e07173cdb0f69bf993f97daacf08016344656b",
+    "Before/Pause/draft-next.webp": "1167a94934458798ab9590eb4edeeb0c3127ba6f0dc7e05eb0b843e195fd8127",
+    "Before/Pause/breath-384.webp": "f90b11bc50bc0e84aa54bd84807fd2cafaa989af4440e512e1f286e26e7fb7af",
+    "Before/Pause/breath-503.webp": "59c29cae059dffcf926a36aecf1d07909b4fc23fe18ccb30ebaee09b19f01cf8",
+    "Before/Pause/earlier-draft.webp": "b6cec8e2c240bca92a0f15dd0ecaf602a5d0f668905d2d2f0de497e18c96bff0",
+    "Before/Pause/pause-resume.webp": "560243bec96fa2dc979ce68f42dd4b62ca252dc79eded17ded28c69d8eec3be3",
+    "Before/Pause/commit-placed.webp": "d617b7188a0954d12aa1692cfd62d5290879325a98a0ea82bfad1f37090b1f0d",
+    "Before/Pause/commit-undo.webp": "57e1a4749a286d86bbea8ee76ce35c005146cf913a3ac7160f7540b60db92d66",
+    "Before/Pause/commit-again.webp": "d617b7188a0954d12aa1692cfd62d5290879325a98a0ea82bfad1f37090b1f0d",
+    "Before/Pause/spark-placed.webp": "ffe4b849129120dc0ecba00c8c550c843e846701c96424f00e4f95f720fc3110",
+    "Before/Pause/spark-undo.webp": "7530bd7cb4b3fdca035524e582f164f66c9667dbda6e6754b40ee98339abd588",
+    "Before/Pause/spark-again.webp": "ffe4b849129120dc0ecba00c8c550c843e846701c96424f00e4f95f720fc3110",
+    "Before/Journal/journal-focus.webp": "44c131e4fb7454bca22ef9ba8334a9edc2f2d7e2595cd86e9a7a246d0f504bfe",
+    "Before/Journal/journal-question.webp": "727ecc6afc6b0e3f90a15b2b10bbccd87138f2fa118ce35dce3461f81fb051aa",
+    "Before/Journal/journal-saved.webp": "3abc6a72b2b48ccd243674ece1996abc99c308a10cec13bf57034c512ff77e39",
+    "Before/Offline/offline-type.webp": "1e7d5e42a4ba39b50c1a333dc292ff556b923ce257386d29d607cef0c736e0e2",
+    "Before/Offline/offline-failed.webp": "396d120359a2c6c6b24e2ece8302d4d14608be52b5d7c9a7a2b53fe0a609ec4f",
+    "Before/Offline/offline-restored.webp": "0d0a14c661bbc1a8110af2dbe5744b16694341b830afca8cfb11a71ab0c25df4",
+    "Before/Offline/offline-saved.webp": "e5f37fab541b9c46d7d7b1573094e9f0354c064ad32882c69078ba23a2958137",
+    "Before/Rhythms/morning-unlinked.webp": "29d04ef414b0da18f74256c65cb12619e1f5bfa9b80ce897a27e519f05b07bb7",
+    "Before/Rhythms/return-unlinked.webp": "f3c24da4c7f5d7c52f121a23faf72fc4aee682513c9a2b7a83552f912dab72d4",
+    "Before/Rhythms/return-unlinked-2.webp": "a5203501989607c74d70d0215e0ff2b12b4fd868278ef27fca389f50a6db6ba8",
+    "Before/Rhythms/return-unlinked-3.webp": "ff335dcb7155fe166ff7bb9cc4a7b726017efb1d4c56c29470b8494c892fc654",
+    "Before/Rhythms/morning-page.webp": "d5724c4185dc16bb1587700f4f99b887e49fc7313b67e1646a553b6bf2a98495",
+    "Before/Rhythms/return-page.webp": "41bebbbd9c52dd8092b184a66a2d801f51dfb35d3c94dfd47fe81b261dab3018",
+    "Before/Rhythms/morning-linked.webp": "355838bb2aa8e9d3b8389a636850c078a40d25cfa4c01beda255b8b32932dc4a",
+    "Before/Rhythms/return-linked.webp": "633f5a91e8d688a3a0905b1bc2232d518d94786de40364228cc0866eec106dc8",
+    "Before/Rhythms/areas.webp": "967fad3fc04aa00e676e395359354f69ab7fa3dc864b72bf0ef36ada34535f26",
+    "Before/Rhythms/area-detail.webp": "6b09024d88c11cf9a265dbf2e604f7b8760be223a9da24de21f868df09f7652a",
+    "Before/Rhythms/children.webp": "0fde0e16f6e267c276c566ab0df46d7a812df98a772b1c11de4d0ab12cfe5fb1",
+    "Before/Rhythms/single.webp": "c6fd8a42169a8edd442684d07675fd7b3d816ff729d82b2d02ea44a020c7a126",
+    "Before/Rhythms/dusk.webp": "6ccf3977583253e0c2e17cabcdf57be6c3271401737fba9aa5dbb9305f20d5ab",
+    "Before/Rhythms/dusk-choice.webp": "10164fd63b31764e7b23692c4146335e45933d83af53c87f3d1540af56e53ee9",
+    "Before/Rhythms/dusk-applied.webp": "c405f7e59f75d84ebf0a964d65948d53ae6c3384764c6613ec60d1170573070a",
+    "Before/Rhythms/next-morning.webp": "d18da49c7c484f4b9c19afbd13a33ea38d38d8110c1f289badc98300b3ff20f4",
+    "Before/Rhythms/voice.webp": "fec8f4be40555293e0fdeae93f1409defb9c724fa7f495f1c16ff1c33c23933e",
+    "Before/Rhythms/one-capture.webp": "763c78ab65b5a1983ad334f415f9f576b9321beb87cb12fbe1c8695dddae0944",
+    "Before/Rhythms/placed-tomorrow.webp": "2145d8cc24bc521b9b77b91b3805c90f2af4e6c4014feecf407b9ced56bd65a7",
+    "Before/Rhythms/first-choice.webp": "ce7bd04c2d7fec3c12ea84244de07d1f8075a7f003fe4c78b158568adc8582ff",
+    "Before/Rhythms/alternative-0.webp": "1cd2ebb52e0242d61e804c9372da11a3fc00ca59bf55dc2b8c3d90140e03d840",
+    "Before/Rhythms/alternative-1.webp": "24b9845eb9556870e63de0ed11e38e6b879dc4935ee95652789655ad60ac750f",
+    "Before/Rhythms/alternative-2.webp": "8493833d81e37ddc96c8830eea469492140b97d942d67da3eec7f5fb1170d816",
+    "Before/Rhythms/weekend.webp": "c040abcd3731e5724116e0a15f152777429a76715825485e068510bb61065a49",
+    "Before/Rhythms/quarter.webp": "5240ef2da8f31327881f2c2c362d1bb20bc20c1286447747a87de1fbf75e6d47",
+    "Before/Rhythms/quarter-edit.webp": "93dd14abd8cd2600b7bb376a7452998fea11d53ce1d4accef3b68f47d7a515c9",
+    "Polish/First/reader.webp": "a0d0fdd677c82f5fc97d658024fe6efb7087c8c7b4115db4e62ba5917d19271b",
+    "Polish/First/writing-aside.webp": "e25dbd6e454c257ce26e9003daa1a4b70f08ccb7be3f1f808866d32d6b76ce45",
+    "Polish/First/draft-note.webp": "b54634322e50b87e517766061a8ca255270ea55cd0030c152a55103a523e2736",
+    "Polish/First/pause-resume.webp": "d402537293f829e28ce991d67f60c008495f0ffd8f8250e4485fe874c54d5383",
+    "Polish/First/journal-focus.webp": "7b99bd580579cf0f205a8585a9ec577b2bae0a0336942351d62fab4c8399bbd6",
+    "Polish/Count/children.webp": "1114f301bd343c47a957afd488c66538c7a329371b81bb72aa9caffd6d160f9a",
+    "Polish/Journal/journal-focus.webp": "a8e92498c485eaddfd7bf0cae49ed6ce62c7154d4c5a8f0f0ca7959257d9636e",
+    "Polish/Followup/spark-changed.webp": "c5b5d91a033119ea4c17395c6e68bbb516c34321373aecb9d6c680bfaa0281ed",
+    "Polish/Followup/journal-offer.webp": "da5dae627eb6d865e3510b59eb6e6cfe19612fa4c2cb1757ad6ca10fe1014eb8",
+    "Polish/Cold/cold-welcome-editor.webp": "97c12f84115e7777ada45b90752cf158c136b44725d1e75a227c8947a3460b8c",
+    "After/Host/reader.webp": "a0d0fdd677c82f5fc97d658024fe6efb7087c8c7b4115db4e62ba5917d19271b",
+    "After/Host/cold-welcome-editor.webp": "97c12f84115e7777ada45b90752cf158c136b44725d1e75a227c8947a3460b8c",
+    "After/Host/writing-aside.webp": "5f25db572b9529dea229c205541cbc52bf4b4b2e47fc0c922440c437826251a1",
+    "After/Host/first-19-start.webp": "ff367f614d7021f5d184c7a7e321d45437d32ba16815b91498628de52bd555fc",
+    "After/Host/first-19-note.webp": "e41fbc185691b7e3404857cd29727849a4e3a1bfeba01db36944a70d73392c31",
+    "After/Host/first-19-next.webp": "b0134a666678999d33ee6ad8634d821b9110b83ed9a47a52ae7c6fa53bd1f34a",
+    "After/Host/first-4-start.webp": "9bbb59117509877971a8903f5417cae1b85b7ae5fe4fcf6246e63cbde51e2fed",
+    "After/Host/first-4-note.webp": "d0b1f825153f699cc9a7089e621804b26bf68052a329e56a777acebb273e5c9e",
+    "After/Host/first-4-next.webp": "43defbd0412d10baf7a1ed966d529b7d4b90b7e288ab750a46a57cb243313b85",
+    "After/Host/existing-start.webp": "c631d93db612232bb1f6d07d5e82d38ea6bc3ea7de6311b987183bf6998d6403",
+    "After/Host/existing-note.webp": "337d9d7912cef49973eca83b3b00c944b9b808c6229890821cad6e06b3e0e24b",
+    "After/Host/existing-next.webp": "9dcc00827e0dfef5b76e3162d5908899622aa7d9d2b892b375fc8a283684ed8c",
+    "After/Host/floating-open.webp": "3d5b94314f960a8cdeee4e1984468f7196ee6296f63720967ccfb0a04ccb0db7",
+    "After/Host/floating-docked.webp": "8d3ebd81d354b38ae982cdfcd6f46a3e4a6520d6bdc66d2adf341aca529613b4",
+    "After/Host/draft-start.webp": "9b9dd95b98393ab72c10bc93ddc6ac7cfbff404fd59a659c96907964c3a3407f",
+    "After/Host/draft-note.webp": "d75a46fbe0b698c2b9b89f284c4f771813746e24d6f05d7081cbdd603b982271",
+    "After/Host/draft-next.webp": "ae2300c1b4fa42971cd551e6768577a1b22846bb58da1592ca1aaad53094597b",
+    "After/Host/switch-start.webp": "f2f72ac61f2d28f36fd0196ed07852008daeb146b8f731f355bfe097a929be02",
+    "After/Host/switch-note.webp": "f91af52665b3fb472acd23a55132a7fc1b8e83a79558a8403be559108d12ab69",
+    "After/Host/switch-next.webp": "5e70d077d1fe27e8eb0ed535a1bc052017fd2c2f6e78adc50e45e4cfcff4ca2c",
+    "After/Host/unbound.webp": "d7e40cf74fe42bb06acec1bd36a5b3f796cbbcfeab70460db2eba2d85339eeea",
+    "After/Host/breath-384.webp": "89d6a14de5b03e93bbe756955a0e8f4a935661264b6cc57c53f2ae918f4e0ec7",
+    "After/Host/breath-503.webp": "cb9c58834b8a977466e00be7084ddf7f2cf68a11dc263b70607cdd1dcc427aa3",
+    "After/Host/earlier-draft.webp": "17341e44043c7a94dcbdcaade75544fc9fb32abd67b55057430b7a7c695b2554",
+    "After/Host/pause-resume.webp": "dfeace66064d02faa62b29c4c34d52e18fb5df782dd864d3bf5b25d92ce72c8d",
+    "After/Host/commit-placed.webp": "f4f424c6d1b16391ac1c863153bdb07b4bb9f489616574f632d242ffb33bbb11",
+    "After/Host/commit-undo.webp": "4a597b2520905bb920bddc4d9578064009deeb533832702dee50159bc7f2fac8",
+    "After/Host/commit-again.webp": "f4f424c6d1b16391ac1c863153bdb07b4bb9f489616574f632d242ffb33bbb11",
+    "After/Host/spark-placed.webp": "09f662869ccef01f4a0c7b1b01fa365eee283e77a308ffd88c6a7cd9e82a8294",
+    "After/Host/spark-undo.webp": "4da12187657d6178b7b36aee30e84e1bf7f521f479303e4323a77d31d96265d0",
+    "After/Host/spark-again.webp": "09f662869ccef01f4a0c7b1b01fa365eee283e77a308ffd88c6a7cd9e82a8294",
+    "After/Host/spark-changed.webp": "dc12d5da92db0e10b49810526d548b30c1d22d8edabc6923d1a250866a8d254d",
+    "After/Host/spark-kept.webp": "33a0e56bde06f7d7f6f8034c634d0add2f616401719c929a68bc90e0b9275d73",
+    "After/Host/spark-prevent-duplicate.webp": "baa6fe32053f998da073e431dd6bfc96ff2870ae445d17277d1025669b6f308e",
+    "After/Host/journal-offer.webp": "27e06d8f05ac2de9693184638987ea269152b1caac79c01f2a4119eedab6ce81",
+    "After/Host/journal-focus.webp": "2e2ff2d4a338332f68bf20cd9bd7008c2179b553cf78ce995fb89dad7930e09c",
+    "After/Host/journal-start.webp": "59ece57013407268f70ac2012449b43e5184355f03bc2388c898347411e6a982",
+    "After/Host/journal-question.webp": "574d387cc4b178ed8818dfc638df2fcac10478b0c8f77c9f701a4afbb5153b72",
+    "After/Host/journal-saved.webp": "6d83d9912b0f52a211ca7f49f6579589fc4184533a97fcc077d2bce1f895f035",
+    "After/Host/offline-type.webp": "c7d2e29ef83e576525e71b792aa2250b0514941635520a6b3af3c2c8659c07b1",
+    "After/Host/offline-failed.webp": "d832d08ef9c7dd83ce0abbfd4f829615c547333db8d97caabf024431b5b099f5",
+    "After/Host/offline-restored.webp": "0a39122bc15d254de3a3cbd5412d332c44af80560da11162f592dff73b48b612",
+    "After/Host/offline-saved.webp": "2cfa67755ae88870fc191f59f0039b0de9630d081becec2b571d9610378f13ea",
+    "After/Host/link-page.webp": "d445fde12228ba49de617ae2e437460aa15fb14daabb3912606dd99e26e2d7ef",
+    "After/Host/link-page-opened.webp": "e985b152b9a29f3760402263321ac93c2816aeeba2928e4abc9f4eab88185769",
+    "After/Host/link-stopped.webp": "c2e2056253809a7769d4a6241e813c5bb2891ba502d2d94e5a716ecbb4fec5c4",
+    "After/Host/link-block.webp": "6ea1025435b50f0006e7b0aef272c8eb5bd6bde03e117c5d6af52d091eaddb1f",
+    "After/Host/link-block-opened.webp": "362bc33174f398f550c71bddb1da9bd80d5818a3e0cb74ead0e0bb56f4286585",
+    "After/Rhythms/morning-unlinked.webp": "061bf8e5d7d267ed244397273d59503aa35f0860d4a4c978e776c51230e34240",
+    "After/Rhythms/return-unlinked.webp": "447f90d9dbf12651078bb8bd14ef765baacd2e4899a6b782701835bcc42798b7",
+    "After/Rhythms/return-later.webp": "8c8b50ee32ca0e7285935664e1cc4a07690ade984da82c10deb24fcc459829c6",
+    "After/Rhythms/updates.webp": "fa1b6aae912dc802593ad7c93bf7dbce2acc2c912477398a78b50ae273587ad9",
+    "After/Rhythms/return-notes.webp": "03746628cf4cfa0d3d1b5e2bdb14a6eb1e5307f0db1a4b617ac284a9bb682045",
+    "After/Rhythms/carry-preview.webp": "0dfa9983140cbb4364268d8c128fa3c6ecac2310160add5283b130c9db727419",
+    "After/Rhythms/carry-applied.webp": "97dd69426cf235950816d1f8089d7ca289b5eb7ce16450fd2d4ab52f8582c04a",
+    "After/Rhythms/morning-page.webp": "3198edfcb4b5b26fdba25134b20137df348b6ca8e4e1c38bab653bd25a2411b3",
+    "After/Rhythms/return-page.webp": "060ef4f3fd1ba2fa4b7847ee69227fe0431dca2bfed7f497868cc379baeca657",
+    "After/Rhythms/morning-linked.webp": "74913e75600a2dff1a6fa8f145b252aa0b538d256a32adaa3c8f4d98187e808a",
+    "After/Rhythms/return-linked.webp": "f30278679ad3db1bb8707da4ba3baba01586b9774ffbf4a1e8736ed1c2843d85",
+    "After/Rhythms/morning-distinct.webp": "3198edfcb4b5b26fdba25134b20137df348b6ca8e4e1c38bab653bd25a2411b3",
+    "After/Rhythms/areas.webp": "6947033677eefb97e6bc3b248648cfc3a1989422f9816517318a67d81095998e",
+    "After/Rhythms/area-detail.webp": "8dd9d38ff343970d722af14224b1bca653c4a514d0483efcb71576bf5d648fb2",
+    "After/Rhythms/children.webp": "b12d39e594eb7c57903b656c4a685b755d6c843e941baba3249b0730d1be97f6",
+    "After/Rhythms/children-more.webp": "3cfc823bd5a69dee171b5324ba54d244a227f961ff8cc4a6bd6a14b6ecea7457",
+    "After/Rhythms/single.webp": "8f3b8d1f28edbf088242107fe46ebe3069f173bcff149d2980691cb3d7139444",
+    "After/Rhythms/scope-preview.webp": "a67fc3778e7c2110c40e83663eb5af3cfb7d92f54a2300622a5741395c2f5978",
+    "After/Rhythms/scope-restore.webp": "56f6b3c2b81210241399a337fa99787b1f8e0bb35770310b8a4d74f117faecc3",
+    "After/Rhythms/dusk.webp": "35186cb96380b387a613100655462be37351977bf7495e0ccf5a2aefc1b81d2c",
+    "After/Rhythms/dusk-choice.webp": "c6611d4c721aa33447b19954b1b915f44a5eb7ec1b7179efc84c75735a267daf",
+    "After/Rhythms/dusk-applied.webp": "4d46f9204ffaf7067cac5864cf648be064597fb5089fef8a57f6bebb5e3efb06",
+    "After/Rhythms/next-morning.webp": "5093703a705cad2f0d06900037b3644f72ba78ba9a16973fe5461e1c40674b41",
+    "After/Rhythms/voice.webp": "17ea4fb81338f505ba9d96888808487b6c37b70d244e5b66451fb15b87036b5c",
+    "After/Rhythms/one-capture.webp": "925e2e9869f6819d4497a2b964fe549c9860614a048756ca4e3d69902ca47976",
+    "After/Rhythms/placed-tomorrow.webp": "dd3803cc55fcb51e7d33fbf9c4f217739c26b0c49589abae3a6353fcdfbea199",
+    "After/Rhythms/first-choice.webp": "23a328a9c8cf75383949c729786eded21a40b8f5bf92fb1f7e2b53f6d1b23483",
+    "After/Rhythms/alternative-0.webp": "c10ea2c78884e7bdac97b6f8f8eb978dda36f98b7dfdcf8a424586fef3eaff10",
+    "After/Rhythms/alternative-1.webp": "fdbee704ae4826a27effbc467d83c52ad526de4be76924e570ed13758408aad0",
+    "After/Rhythms/alternative-2.webp": "9514000e3f848518b015697771e50eaf2b7adb6b0b652e367c0f348af0a8c9b3",
+    "After/Rhythms/weekend.webp": "6cfada8a856c570313358108354a081aad67e88170eeffe85c2611fca571798a",
+    "After/Rhythms/quarter.webp": "beeccb70ab1c3bf14eaad75543751f4b6a6ff525e14fb32e9bc483ea355fc571",
+    "After/Rhythms/quarter-edit.webp": "6cc4a43021bff6ba711e99acbd575a3e03a127b6848e7213a8367c0133713b9b"
+  }
+}
