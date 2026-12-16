@@ -1,4 +1,9 @@
 import { bindDock, openingCadence, renderDock, type Cadence } from "./cadence-dock.ts";
+import { bindClosureKeys, inventoryPosition, replaceDecision, rovingSelection, showPane, singleColumn } from "./closure-pane.ts";
+import { bindLocalLayers, bookmark, createDeskHistory, deskLabel, planRoot, restoreBookmark, sameAddress,
+  type DeskAddress, type DeskFrame } from "./stage-navigation.ts";
+import { CLOSURE_CSS } from "./closure-css.ts";
+import { DAILY_CSS } from "./views/daily-css.ts";
 import { createAttentionPapers } from "./views/attention.ts";
 import { syncShutdownForm } from "./views/shutdown-view.ts";
 import { createFieldDrafts, type DraftRevision } from "./field-drafts.ts";
@@ -88,7 +93,7 @@ export interface MountedStageView {
   dispose(): void;
 }
 
-export const STAGE_VIEW_CSS = [THEME_CSS, PLANNING_CSS, REFLECTION_CSS, ATTENTION_CSS, MOMENT_CSS, RETURN_SHEET_CSS].join("\n");
+export const STAGE_VIEW_CSS = [THEME_CSS, PLANNING_CSS, REFLECTION_CSS, ATTENTION_CSS, MOMENT_CSS, RETURN_SHEET_CSS, CLOSURE_CSS, DAILY_CSS].join("\n");
 
 export function stageRenderSignature(snapshot: StageSnapshot): string {
   return JSON.stringify(snapshot, (key, value) => (key === "generatedAt" || key === "checkedAt" ? undefined : value));
@@ -178,6 +183,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
 
   root.innerHTML = `
     <div class="tcs-bar">
+      <button type="button" class="tcs-btn tcs-btn-ghost" data-stage-back hidden>返回</button>
       <time data-time-caption hidden></time>
       <time data-reflect-date hidden></time>
       <button type="button" class="tcs-btn tcs-btn-ghost" data-close-reflect hidden>合上</button>
@@ -192,7 +198,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <div class="tcs-bc" data-tcs-bc></div>
       </div>
       <div class="tcs-bar-right">
-        <button type="button" class="tcs-btn tcs-btn-ghost" data-open-planning hidden>安排</button>
+        <button type="button" class="tcs-btn tcs-btn-ghost" data-open-planning hidden>完整安排</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-open-changes hidden>看变化</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-discuss title="${port.onDiscussInDsh ? "在 DSH 讨论当前画面" : "向 Agent 讨论当前画面"}">${port.onDiscussInDsh ? "在 DSH 讨论" : "向 Agent 讨论"}</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-coldstart title="按现有工作重新分组，确认之前不改变原分类">重新分组</button>
@@ -200,7 +206,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-toggle-inbox title="收件">收件</button>
         <button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-surface-toggle>${root.dataset.theme === "dark" ? "暖炭" : "浅纸"}</button>
         ${port.showStandaloneButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-popout title="在独立浏览器窗口打开">独立窗</button>` : ""}
-        ${port.showCloseButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-close title="关闭 / Esc">✕</button>` : ""}
+        ${port.showCloseButton ? `<button type="button" class="tcs-btn tcs-btn-ghost" data-tcs-close title="退出工作台" aria-label="退出工作台">退出</button>` : ""}
       </div>
     </div>
     <div class="tcs-connection" data-tcs-connection hidden role="status">
@@ -228,6 +234,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       <aside class="tcs-inbox-pane" data-tcs-inbox-pane>
         <div class="tcs-inbox-head">
           <span style="font-weight:600">收件 <span data-tcs-inbox-count class="tcs-badge tcs-badge-mist" style="margin-left:4px"></span></span>
+          <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-close-inbox>收起</button>
           <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-refine-inbox-ai title="使用已配置的轻量模型梳理拆分与归类建议（仅提示不改原笔记）">AI 轻梳理</button>
         </div>
         <div class="tcs-pocket-tabs" data-tcs-inbox-tabs></div>
@@ -238,6 +245,15 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       <svg class="tcs-tether-svg" data-tcs-tether></svg>
     </div>
     <div class="tcs-restart-overlay" data-tcs-restart style="display:none"></div>
+    <div class="tcs-restart-overlay" data-exit-warning hidden>
+      <div role="alertdialog" aria-modal="true" aria-label="还有未保存的文字" class="tcs-exit-sheet">
+        <p>还有未保存的文字，退出后不能恢复。</p>
+        <div class="tcs-restart-foot">
+          <button type="button" class="tcs-btn tcs-btn-primary" data-keep-writing>继续编辑</button>
+          <button type="button" class="tcs-btn tcs-btn-ghost" data-discard-exit>放弃草稿并退出</button>
+        </div>
+      </div>
+    </div>
   `;
 
   container.replaceChildren(root);
@@ -292,7 +308,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   let hoveredInboxId: string | null = null;
   let draggingInboxId: string | null = null;
   let inboxCollapsed = true;
-  let inboxCollapsedBeforeReflect: boolean | null = null;
   let lastActiveTab: StageViewTab = "season";
   let reflectionView: MountedReflectionView | null = null;
   let activeInboxTab: "sweep" | "commit" | "spark" | "ledger" = "sweep";
@@ -339,8 +354,16 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     return (active as HTMLElement).isContentEditable === true;
   };
 
+  // A toggle is not idempotent. Two clicks before the first acknowledgement
+  // may otherwise mark the row done and immediately undo the same decision.
+  const toggling = new Set<string>();
   const runAction = async (action: StageUserAction, toast?: string, draft?: DraftRevision) => {
     if (disposed || drafts.composing || !drafts.begin(draft)) return false;
+    const toggle = action.type !== "time" ? undefined
+      : action.action.type === "toggle-day-item-done" ? "day:" + action.action.itemId
+        : action.action.type === "toggle-week-move-state" ? "week:" + action.action.moveId : undefined;
+    if (toggle && toggling.has(toggle)) return false;
+    if (toggle) toggling.add(toggle);
     const owner = cadence;
     userDispatchDepth += 1;
     let confirmed = false;
@@ -377,6 +400,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       if (!disposed) showToast(err instanceof Error ? err.message : "未能保存，请稍后重试");
       return false;
     } finally {
+      if (toggle) toggling.delete(toggle);
       if (!confirmed) drafts.finish(draft, false);
       userDispatchDepth = Math.max(0, userDispatchDepth - 1);
     }
@@ -434,24 +458,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     return undefined;
   };
 
-  const setZoom = (zoomLevel: StageZoomLevel, areaId: string | null = null, projectWorkKey: string | null = null, taskId: string | null = null) => {
-    void runAction({
-      type: "set-viewport",
-      source: port.source,
-      viewport: { zoomLevel, areaId, projectWorkKey, taskId },
-    });
-  };
-
   const returnSheet = createReturnSheet({
     element: restartEl,
     current: () => disposed ? null : snapshot,
     composing: () => drafts.composing,
     save: (action) => runAction(action),
     ...(port.onOpenTargetInLogseq ? { open: (target: StageWorkTarget) => port.onOpenTargetInLogseq!(target) } : {}),
-    find: () => {
-      cadence = null;
-      void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: "season", zoomLevel: 0 } });
-    },
+    find: () => openPlan("season"),
     notice: showToast,
   });
 
@@ -460,24 +473,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (preview) returnSheet.show(preview);
     else showToast("安排或范围已变，请逐项核对。");
   }
-
-  const zoomOut = () => {
-    if (returnSheet.active) {
-      returnSheet.close();
-      return;
-    }
-    if (!snapshot) return;
-    if (cadence) {
-      if (port.onRequestClose) port.onRequestClose();
-      else chooseCadence(cadence === "reflect" ? "morning" : null);
-      return;
-    }
-    const { zoomLevel, areaId, projectWorkKey } = snapshot.viewport;
-    if (zoomLevel === 3) setZoom(2, areaId, projectWorkKey, null);
-    else if (zoomLevel === 2) setZoom(1, areaId, null, null);
-    else if (zoomLevel === 1) setZoom(0, null, null, null);
-    else port.onRequestClose?.();
-  };
 
   const drawL2Lines = () => {
     const svg = stageEl.querySelector<SVGSVGElement>("[data-tcs-l2-svg]");
@@ -1489,6 +1484,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
             if (action.type === "save-evening-note" && res) {
               return { pending: Boolean(res.reflection?.pendingNoteIds.includes(action.requestId)) };
             }
+            if (action.type === "append-idea-note") {
+              return Boolean(res?.reflection?.ideas.some(idea => idea.entries.some(entry => entry.id === action.entryId)));
+            }
             return Boolean(res);
           } catch (err) {
             if (action.type === "save-evening-note") throw err;
@@ -1521,25 +1519,260 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     port, drafts, action: runAction, start: startTimer, redraw, explain: showToast,
   });
 
-  const chooseCadence = (mode: Cadence | null) => {
-    clearFeedback();
-    cadence = mode;
-    inboxCollapsed = true;
-    pendingFriction = null;
-    redraw();
+  const trail = createDeskHistory();
+  const trackInventory = inventoryPosition(stageEl);
+  const closeLocalLayer = bindLocalLayers(stageEl);
+  const backBtn = root.querySelector<HTMLButtonElement>("[data-stage-back]")!;
+  const keepDrafts = root.querySelector<HTMLElement>("[data-exit-warning]")!;
+  let pendingNavigation = false;
+  let queuedBack = false;
+  let drawerOrigin: HTMLElement | null = null;
+  let beforeDrawer: DeskFrame | undefined;
+
+  const address = (): DeskAddress => {
+    const { activeTab = "season", zoomLevel, areaId, projectWorkKey, taskId } = snapshot!.viewport;
+    return { mode: cadence, plan: { activeTab, zoomLevel, areaId, projectWorkKey, taskId }, day: dayViewMode };
+  };
+  const captureFrame = (): DeskFrame => ({
+    address: address(),
+    date: snapshot?.time?.today,
+    item: stageEl.querySelector<HTMLElement>('[data-closure-id][aria-pressed="true"]')?.dataset.closureId,
+    inbox: inboxCollapsed ? null : activeInboxTab,
+    bookmark: bookmark(root),
+  });
+  const labelBack = () => {
+    const previous = trail.previous;
+    const label = previous ? deskLabel(previous.address) : "";
+    const reflecting = lastActiveTab === "reflect";
+    backBtn.hidden = !previous || reflecting || (lastActiveTab === "season" && Boolean(snapshot?.viewport.zoomLevel));
+    backBtn.textContent = label ? "回到" + label : "返回";
+    closeReflect.title = label ? "合上手记，回到" + label : port.onRequestClose ? "合上手记，退出工作台" : "合上手记";
+    closeReflect.setAttribute("aria-label", closeReflect.title);
+    zoomOutBtn.title = label ? "回到" + label : "回到上一层";
   };
 
-  const openPlan = (activeTab: StageViewTab) => {
-    clearFeedback();
-    const previous = cadence;
-    cadence = null;
-    pendingFriction = null;
-    lastRenderSignature = "";
-    void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab } }).then((ok) => {
-      if (!ok && !cadence) chooseCadence(previous);
-    });
-  };
+  function showInbox(open: boolean, origin?: HTMLElement) {
+    if (!snapshot || drafts.composing) return;
+    if (open && inboxCollapsed) {
+      drawerOrigin = origin ?? inboxToggleBtn;
+      beforeDrawer = captureFrame();
+    }
+    inboxCollapsed = !open;
+    inboxPaneEl.classList.toggle("is-collapsed", !open);
+    bodyEl.classList.toggle("has-pocket", open);
+    inboxToggleBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      renderInbox(snapshot);
+      inboxPaneEl.querySelector<HTMLElement>("[data-close-inbox]")?.focus({ preventScroll: true });
+    } else {
+      // Restoring the desk width alone is not enough: a reflow can clamp the
+      // inventory's scrollTop by several rows while the drawer is open.
+      const here = captureFrame();
+      if (beforeDrawer && sameAddress(here.address, beforeDrawer.address) &&
+        here.date === beforeDrawer.date && here.item === beforeDrawer.item) {
+        restoreBookmark(root, beforeDrawer.bookmark, false);
+      }
+      beforeDrawer = undefined;
+      (drawerOrigin?.isConnected ? drawerOrigin : inboxToggleBtn).focus({ preventScroll: true });
+      drawerOrigin = null;
+    }
+    drawTethers();
+  }
 
+  /** Local papers never change the shared viewport. A full-plan navigation is
+   * committed to the trail only after the host acknowledges it. */
+  async function visit(next: DeskAddress, restoring?: DeskFrame, parentOnly = false) {
+    if (!snapshot || drafts.composing || disposed || pendingNavigation) return;
+    const from = captureFrame();
+    if (sameAddress(next, from.address) && !restoring) return;
+    clearFeedback();
+    cadence = next.mode;
+    dayViewMode = next.day;
+    // The quiet writing surface temporarily hides an open pocket; switching
+    // directly to another plan must restore that pocket, not silently close it.
+    const pocket = restoring ? restoring.inbox
+      : next.mode === "reflect" || (!next.mode && next.plan.activeTab === "reflect") ? null
+        : lastActiveTab === "reflect" ? trail.previous?.inbox : from.inbox;
+    inboxCollapsed = !pocket;
+    if (pocket) activeInboxTab = pocket;
+    pendingFriction = null;
+    finishingFocusInline = false;
+    if (restoring && cadence && cadence !== "reflect" && restoring.date === snapshot.time?.today) {
+      papers.select(cadence, snapshot, restoring.item);
+    }
+    const here = from.address;
+    const sameViewport = sameAddress({ ...here, mode: null, day: next.day }, next);
+    if (next.mode || sameViewport) {
+      redraw();
+    } else {
+      pendingNavigation = true;
+      lastRenderSignature = "";
+      const ok = await runAction({ type: "set-viewport", source: port.source, viewport: next.plan });
+      pendingNavigation = false;
+      if (disposed) return;
+      if (!ok) {
+        if (restoring) trail.rollback(restoring);
+        cadence = here.mode;
+        dayViewMode = here.day;
+        inboxCollapsed = !from.inbox;
+        if (from.inbox) activeInboxTab = from.inbox;
+        queuedBack = false;
+        redraw();
+        restoreBookmark(root, from.bookmark, true);
+        return;
+      }
+    }
+    if (!restoring && !parentOnly) trail.enter(from, next);
+    labelBack();
+    if (restoring) restoreBookmark(root, restoring.bookmark, true);
+    else if (next.mode !== "reflect") stageEl.scrollTop = 0;
+    if (queuedBack) { queuedBack = false; zoomOut(); }
+  }
+  const chooseCadence = (mode: Cadence) => {
+    if (mode === "quarter" && cadence === "quarter") {
+      const draft = stageEl.querySelector<HTMLDetailsElement>("[data-quarter-draft]");
+      const area = draft?.querySelector<HTMLElement>("[data-quarter-form]")?.dataset.quarterForm;
+      if (draft && area && ["goal", "no", "minimum", "role"].some(k => drafts.get("quarter:" + area + ":" + k) !== undefined)) {
+        draft.open = true;
+        if (singleColumn(stageEl)) showPane(stageEl, "focus", true);
+      }
+      return;
+    }
+    if (snapshot) void visit({ ...address(), mode });
+  };
+  const openPlan = (activeTab: StageViewTab, day: DeskAddress["day"] = "today") => {
+    void visit({ mode: null, plan: planRoot(activeTab), day });
+  };
+  function setZoom(zoomLevel: StageZoomLevel, areaId: string | null = null,
+    projectWorkKey: string | null = null, taskId: string | null = null, parentOnly = false) {
+    void visit({ mode: null, day: dayViewMode, plan: { activeTab: "season", zoomLevel, areaId, projectWorkKey, taskId } },
+      undefined, parentOnly);
+  }
+
+  let draftOrigin: HTMLElement | null = null;
+  function keepWriting() {
+    keepDrafts.hidden = true;
+    if (draftOrigin?.isConnected) draftOrigin.focus({ preventScroll: true });
+    draftOrigin = null;
+  }
+
+  function exitDesk() {
+    if (drafts.composing || pendingNavigation || returnSheet.active) return;
+    if (!port.onRequestClose) {
+      if (lastActiveTab === "reflect") openPlan("today");
+      else if (cadence) chooseCadence("morning");
+      return;
+    }
+    // Logseq owns a graph-scoped, re-openable draft map. Hosts without one
+    // have no recovery after disposal, so they must explicitly allow discarding.
+    if (!port.drafts && (sessionDrafts.size || reflectionView?.hasDraft())) {
+      draftOrigin = ownerDoc.activeElement as HTMLElement | null;
+      keepDrafts.hidden = false;
+      keepDrafts.querySelector<HTMLElement>("[data-keep-writing]")?.focus();
+      return;
+    }
+    port.onRequestClose();
+  }
+
+  function upOnePaper() {
+    if (drafts.composing || disposed || !snapshot) return;
+    if (pendingNavigation) { queuedBack = true; return; }
+    const previous = trail.leave();
+    if (previous) {
+      void visit(previous.address, previous);
+      return;
+    }
+    const { zoomLevel, areaId, projectWorkKey } = snapshot.viewport;
+    if (!cadence && lastActiveTab === "season" && zoomLevel > 0) {
+      if (zoomLevel === 3) setZoom(2, areaId, projectWorkKey, null, true);
+      else if (zoomLevel === 2) setZoom(1, areaId, null, null, true);
+      else setZoom(0, null, null, null, true);
+      return;
+    }
+    exitDesk();
+  }
+
+  function zoomOut() {
+    if (drafts.composing || disposed) return;
+    if (!keepDrafts.hidden) { keepWriting(); return; }
+    if (returnSheet.active) { returnSheet.close(); return; }
+    if (lastActiveTab === "reflect") {
+      if (!reflectionView?.back()) upOnePaper();
+      return;
+    }
+    if (!inboxCollapsed) {
+      const menu = inboxPaneEl.querySelector<HTMLElement>(".tcs-row-tools.is-revealed [data-more-tools]");
+      if (menu) {
+        menu.click();
+        menu.focus({ preventScroll: true });
+      } else if (ledgerConflict && activeInboxTab === "ledger") {
+        ledgerConflict = undefined;
+        if (snapshot) renderInbox(snapshot);
+      } else showInbox(false);
+      return;
+    }
+    if (pendingFriction && snapshot) {
+      pendingFriction = null;
+      redraw();
+      return;
+    }
+    if (finishingFocusInline) {
+      finishingFocusInline = false;
+      redraw();
+      return;
+    }
+    if (closeLocalLayer()) return;
+    if (!trail.previous && (cadence || lastActiveTab !== "season" || !snapshot?.viewport.zoomLevel)) {
+      // The workbench itself is not an extra disclosure. At the root, Escape
+      // points to the explicit exit rather than silently closing the desk.
+      closeBtn?.focus({ preventScroll: true });
+      return;
+    }
+    upOnePaper();
+  }
+
+  function selectItem(id: string) {
+    if (!snapshot || !cadence || cadence === "reflect" || drafts.composing || disposed || pendingNavigation) return;
+    const current = stageEl.querySelector<HTMLElement>('[data-closure-id][aria-pressed="true"]');
+    if (current?.dataset.closureId === id) return current;
+    clearFeedback();
+    papers.select(cadence, snapshot, id);
+    const row = replaceDecision(stageEl, papers.render(cadence, snapshot), id);
+    drafts.restore();
+    if (cadence === "shutdown") syncShutdownForm(stageEl, drafts.composing);
+    return row;
+  }
+
+  bindClosureKeys(stageEl, selectItem, () => drafts.composing);
+  // In Logseq the capture-phase host calls focusZoomOut and stops propagation.
+  // Standalone mounts need the same semantics without bubbling to the DSH listener.
+  root.addEventListener("keydown", event => {
+    if (!keepDrafts.hidden && event.key === "Tab") {
+      event.preventDefault();
+      const selector = ownerDoc.activeElement?.hasAttribute("data-keep-writing") ? "[data-discard-exit]" : "[data-keep-writing]";
+      keepDrafts.querySelector<HTMLElement>(selector)?.focus();
+      return;
+    }
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || drafts.composing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (!event.repeat) zoomOut();
+  });
+
+  const backdrop = port.source === "logseq" ? container.parentElement?.closest<HTMLElement>(".tcs-lsq-backdrop") : null;
+  // GlobalStageOverlay forwards Escape from window capture without passing
+  // the event. Register before its handler, and leave a normal keydown to it.
+  const guardHostEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !(event.repeat || event.keyCode === 229 || event.isComposing || drafts.composing)) return;
+    event.stopImmediatePropagation();
+  };
+  if (backdrop) ownerDoc.defaultView?.addEventListener("keydown", guardHostEscape, true);
+  const outside = (event: MouseEvent) => {
+    if (event.target !== backdrop) return;
+    event.stopImmediatePropagation();
+    zoomOut();
+  };
+  backdrop?.addEventListener("click", outside, true);
   const update = (next: StageSnapshot) => {
     if (disposed) return;
     const off = next.connection?.status === "offline";
@@ -1567,9 +1800,21 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       cadence = openingCadence(next.generatedAt, Boolean(next.time?.activeFocus));
     }
     // Explicit external navigation to a project wins over any local reading posture.
-    if (snapshot && next.viewport.zoomLevel > 0 && !isEditingInsideStage() &&
+    if (!pendingNavigation && snapshot && next.viewport.zoomLevel > 0 && !isEditingInsideStage() &&
       (next.viewport.areaId !== snapshot.viewport.areaId || next.viewport.projectWorkKey !== snapshot.viewport.projectWorkKey)) {
+      if (cadence) {
+        const from = captureFrame();
+        trail.enter(from, { ...from.address, mode: null });
+      }
       cadence = null;
+    }
+    if (snapshot?.reflection?.graphId && next.reflection?.graphId &&
+      snapshot.reflection.graphId !== next.reflection.graphId) {
+      trail.clear();
+      beforeDrawer = undefined;
+      drawerOrigin = null;
+      papers.clear();
+      sessionDrafts.clear();
     }
     const sig = `${cadence ?? "planning"}|${stageRenderSignature(next)}`;
     if (sig === lastRenderSignature) {
@@ -1638,12 +1883,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const isSeason = activeTab === "season";
     const isReflect = activeTab === "reflect";
     reflectDate.hidden = closeReflect.hidden = !isReflect;
-    if (isReflect && lastActiveTab !== "reflect") {
-      inboxCollapsedBeforeReflect = inboxCollapsed;
-    } else if (!isReflect && lastActiveTab === "reflect" && inboxCollapsedBeforeReflect !== null) {
-      inboxCollapsed = inboxCollapsedBeforeReflect;
-      inboxCollapsedBeforeReflect = null;
-    }
     lastActiveTab = activeTab;
 
     root.dataset.activeTab = activeTab;
@@ -1651,10 +1890,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     const nextViewKey = `${cadence ?? "planning"}|${activeTab}|${next.viewport.zoomLevel}|${next.viewport.areaId ?? ""}|${next.viewport.projectWorkKey ?? ""}|${coldProposal?.id ?? ""}`;
     const viewChanged = nextViewKey !== prevViewKey;
     const prevScrollTop = stageEl.scrollTop;
+    const position = !viewChanged && !isReflect ? bookmark(root) : undefined;
     const animCls = viewChanged ? (next.viewport.zoomLevel >= prevZoomLevel ? "tcs-anim-in" : "tcs-anim-out") : "";
     prevViewKey = nextViewKey;
     prevZoomLevel = next.viewport.zoomLevel;
     snapshot = next;
+    labelBack();
 
     root.querySelectorAll<HTMLButtonElement>("[data-tcs-tab]").forEach((btn) => {
       const isCurrent = btn.dataset.tcsTab === activeTab;
@@ -1674,6 +1915,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     );
     inboxToggleBtn.setAttribute("aria-expanded", String(!isReflect && !inboxCollapsed));
     inboxPaneEl.classList.toggle("is-collapsed", isReflect || inboxCollapsed);
+    bodyEl.classList.toggle("has-pocket", !isReflect && !inboxCollapsed);
 
     // Header contextual controls
     const hasAreas = next.areas.length + next.dormantAreas.length > 0;
@@ -1728,6 +1970,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
         ${port.onOpenJournal ? '<button type="button" class="tcs-link" data-journal>只写日记</button>' : ""}</div>`;
     } else if (cadence && cadence !== "reflect") {
       stageEl.innerHTML = papers.render(cadence, next);
+      rovingSelection(stageEl);
     } else if (activeTab === "week") {
       renderWeekPlan(stageEl, next, animCls);
       collapseRowTools(stageEl);
@@ -1756,7 +1999,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     else { radarEl.style.display = "none"; pillEl.style.display = "none"; pillEl.replaceChildren(); }
     if (isSeason) renderL3(next);
     else l3El.style.display = "none";
-
+    if (position) restoreBookmark(root, position, false);
+    trackInventory();
 
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
@@ -1830,7 +2074,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       if ((snapshot.viewport.activeTab ?? "season") !== "today") {
         void runAction({ type: "set-viewport", source: port.source, viewport: { activeTab: "today" } });
       } else {
-        renderTodayView(snapshot, "");
+        redraw();
       }
       return;
     }
@@ -1891,13 +2135,8 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     if (verified) returnSheet.show(verified);
     else showToast("没有新的变化");
   });
-  inboxToggleBtn.addEventListener("click", () => {
-    inboxCollapsed = !inboxCollapsed;
-    if (!inboxCollapsed && snapshot) renderInbox(snapshot);
-    inboxToggleBtn.setAttribute("aria-expanded", String(!inboxCollapsed));
-    inboxPaneEl.classList.toggle("is-collapsed", inboxCollapsed);
-    drawTethers();
-  });
+  inboxToggleBtn.addEventListener("click", () => showInbox(inboxCollapsed));
+  inboxPaneEl.querySelector("[data-close-inbox]")?.addEventListener("click", () => showInbox(false));
   root.querySelector<HTMLButtonElement>("[data-tcs-surface-toggle]")?.addEventListener("click", () => {
     const currentTheme = root.dataset.theme === "dark" ? "dark" : "light";
     const next = currentTheme === "dark" ? "light" : "dark";
@@ -1907,12 +2146,13 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   popoutBtn?.addEventListener("click", () => {
     if (snapshot?.appUrl) port.onOpenStandalone?.(snapshot.appUrl);
   });
-  closeReflect.addEventListener("click", () => {
-    if (port.onRequestClose) port.onRequestClose();
-    else if (cadence) chooseCadence("morning");
-    else openPlan("today");
+  backBtn.addEventListener("click", upOnePaper);
+  closeReflect.addEventListener("click", upOnePaper);
+  closeBtn?.addEventListener("click", exitDesk);
+  keepDrafts.querySelector("[data-keep-writing]")?.addEventListener("click", keepWriting);
+  keepDrafts.querySelector("[data-discard-exit]")?.addEventListener("click", () => {
+    if (!drafts.composing && !keepDrafts.hidden) port.onRequestClose?.();
   });
-  closeBtn?.addEventListener("click", () => port.onRequestClose?.());
 
   root.addEventListener("submit", (event) => {
     const form = event.target as HTMLFormElement | null;
@@ -1959,7 +2199,6 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
   root.addEventListener("change", (event) => {
     const target = event.target as HTMLInputElement | null;
     if (!target || !snapshot) return;
-    if (!drafts.composing) papers.change(target);
     if (target.hasAttribute("data-toggle-footprint")) {
       void runAction(
         { type: "time", action: { type: "set-footprint-calendar", enabled: target.checked } },
@@ -1986,17 +2225,37 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       }
       return;
     }
+    const side = target.closest<HTMLElement>("[data-show-pane]")?.dataset.showPane;
+    if (side === "focus" || side === "overview") {
+      showPane(stageEl, side, true);
+      return;
+    }
+    const nextId = target.closest<HTMLElement>("[data-choice-next]")?.dataset.choiceNext;
+    const id = nextId ?? target.closest<HTMLElement>("[data-closure-id]")?.dataset.closureId;
+    if (id) {
+      const row = selectItem(id);
+      if (nextId) {
+        row?.scrollIntoView?.({ block: "nearest" });
+        stageEl.querySelector<HTMLElement>("[data-choice-next]")?.focus({ preventScroll: true });
+      } else if (singleColumn(stageEl)) showPane(stageEl, "focus", true);
+      return;
+    }
     if (target.closest("[data-open-planning],[data-choose-plan]")) {
-      dayViewMode = "today";
       openPlan("today");
       return;
     }
     if (target.closest("[data-close-paper]")) {
-      if (port.onRequestClose) port.onRequestClose();
-      else chooseCadence("morning");
+      const draft = target.closest<HTMLDetailsElement>("[data-quarter-draft]");
+      if (draft) {
+        draft.open = false;
+        draft.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+      } else upOnePaper();
       return;
     }
-    if (papers.click(target, snapshot)) return;
+    // A poll can be held back while the custom week field has the caret. A
+    // click in this frame must not offer a work item the newer poll retired.
+    const weekChoice = target.closest("[data-week-pick],[data-week-remove-next]");
+    if (papers.click(target, weekChoice && pendingSnapshot ? pendingSnapshot : snapshot)) return;
 
     const l2RestartKey = target.closest<HTMLElement>("[data-l2-restart]")?.dataset.l2Restart;
     if (l2RestartKey) {
@@ -2017,20 +2276,14 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     const dayModeBtn = target.closest<HTMLElement>("[data-day-mode]");
     if (dayModeBtn?.dataset.dayMode === "today" || dayModeBtn?.dataset.dayMode === "tomorrow") {
-      dayViewMode = dayModeBtn.dataset.dayMode;
-      pendingFriction = null;
-      renderTodayView(snapshot, "");
+      openPlan("today", dayModeBtn.dataset.dayMode);
       return;
     }
     if (target.closest("[data-open-commit-pocket],[data-open-sweep]")) {
-      inboxCollapsed = false;
-      inboxPaneEl.classList.remove("is-collapsed");
       const pocket = target.closest<HTMLElement>("[data-open-sweep]")?.dataset.openSweep;
       activeInboxTab = pocket === undefined || pocket === "commit" ? "commit" : pocket === "spark" ? "spark" : "sweep";
-      inboxToggleBtn.setAttribute("aria-expanded", "true");
       userPickedInboxTab = true;
-      renderInbox(snapshot);
-      drawTethers();
+      showInbox(true, target.closest<HTMLElement>("button") ?? target);
       return;
     }
     if (target.closest("[data-bc-l0]")) {
@@ -2042,7 +2295,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       const req = pendingFriction;
       pendingFriction = null;
       if (frictionChoice === "cancel") {
-        renderTodayView(snapshot, "");
+        redraw();
         return;
       }
       const mode = frictionChoice as "replace" | "defer-tomorrow" | "stack";
@@ -2070,7 +2323,7 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
       ).then((saved) => {
         if (!saved && snapshot && !disposed) {
           pendingFriction = req;
-          renderTodayView(snapshot, "");
+          redraw();
         }
       });
       return;
@@ -2215,12 +2468,12 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     }
     if (target.closest("[data-focus-finish-open]")) {
       finishingFocusInline = true;
-      renderTodayView(snapshot, "");
+      redraw();
       return;
     }
     if (target.closest("[data-focus-finish-cancel]")) {
       finishingFocusInline = false;
-      renderTodayView(snapshot, "");
+      redraw();
       return;
     }
     const timeAccept = target.closest<HTMLElement>("[data-time-accept]")?.dataset.timeAccept;
@@ -2847,6 +3100,9 @@ export function mountSharedStageView(container: HTMLElement, port: StageViewPort
     focusZoomOut: zoomOut,
     dispose() {
       disposed = true;
+      backdrop?.removeEventListener("click", outside, true);
+      if (backdrop) ownerDoc.defaultView?.removeEventListener("keydown", guardHostEscape, true);
+      trackInventory(true);
       themeObserver?.disconnect();
       themeObserver = null;
       if (toastTimer) clearTimeout(toastTimer);

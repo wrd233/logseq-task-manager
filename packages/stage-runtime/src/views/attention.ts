@@ -1,11 +1,11 @@
-import { buildMorningChoices, datedDestination, type Choice } from "../attention-facts.ts";
+import { datedDestination, type Choice } from "../attention-facts.ts";
 import type { PaperCadence } from "../cadence-dock.ts";
 import type { createFieldDrafts, DraftRevision } from "../field-drafts.ts";
 import type { StageViewPort } from "../renderer.ts";
 import { offsetDate } from "../time-model.ts";
 import type { TimeUserAction } from "../time-types.ts";
 import type { StageFocusRole, StageSnapshot, StageUserAction } from "../types.ts";
-import { morningView } from "./morning-view.ts";
+import { morningSelection, morningView } from "./morning-view.ts";
 import { quarterArea, quarterView, type QuarterEdits } from "./quarter-view.ts";
 import { displacedTo, morningPreview, morningRows, shutdownView } from "./shutdown-view.ts";
 import { canTakeBack, weekendCandidates, weekendView } from "./weekend-view.ts";
@@ -32,8 +32,13 @@ function links(choice: Choice) {
  * viewport. Only an explicit action can touch the host or schedule a plan. */
 export function createAttentionPapers(host: PaperHost) {
   const { port, drafts } = host;
-  let pick: { id: string; day: string | undefined } | undefined;
-  let areaId: string | undefined;
+  const picks = new Map<PaperCadence, { id: string; scope: string }>();
+  const scope = (mode: PaperCadence, snap: StageSnapshot) => JSON.stringify([snap.reflection?.graphId,
+    mode === "quarter" ? "quarter" : mode === "weekend" ? snap.time?.weekKey : snap.time?.today]);
+  const selectedId = (mode: PaperCadence, snap: StageSnapshot) => {
+    const pick = picks.get(mode);
+    return pick?.scope === scope(mode, snap) ? pick.id : undefined;
+  };
   const quarterKey = (id: string) => "quarter:" + id + ":role";
   const quarterEdits = (id: string): QuarterEdits | undefined => {
     const saved = drafts.get(quarterKey(id));
@@ -51,12 +56,7 @@ export function createAttentionPapers(host: PaperHost) {
   const adding = new Set<string>();
   let savingQuarter = false;
   let opening = false;
-  const selected = (snap: StageSnapshot) => {
-    const choices = buildMorningChoices(snap);
-    const choice = choices.find(c => pick && pick.day === snap.time?.today && c.id === pick.id) ?? choices[0];
-    return { choices, choice };
-  };
-  const open = async (snap: StageSnapshot, journal: boolean) => {
+  const open = async (snap: StageSnapshot, journal: boolean, id?: string) => {
     if (opening) return;
     opening = true;
     try {
@@ -64,7 +64,7 @@ export function createAttentionPapers(host: PaperHost) {
         if (!await port.onOpenJournal?.()) host.explain("未能打开今天的日记。");
         return;
       }
-      const target = selected(snap).choice?.target;
+      const target = id ? morningSelection(snap, id)?.target : undefined;
       if (!target || !port.onOpenTargetInLogseq) { host.explain("没找到这件事的原文。"); return; }
       await port.onOpenTargetInLogseq(target);
     } catch (err) {
@@ -75,19 +75,25 @@ export function createAttentionPapers(host: PaperHost) {
   };
   const addNext = async (snap: StageSnapshot, id: string) => {
     const candidate = weekendCandidates(snap).find((choice) => choice.id === id);
-    if (!candidate || !snap.time || adding.has(id)) return;
+    if (adding.has(id)) return;
+    if (!candidate || !snap.time || snap.connection?.status === "offline") {
+      host.redraw();
+      host.explain(snap.connection?.status === "offline" ? "未连接，暂时不能放入下周。" : "这件事已不在候选中，未放入下周。");
+      return;
+    }
     adding.add(id);
     try {
       const weekKey = offsetDate(snap.time.weekKey, 7);
       await host.action({ type: "time", action: {
         type: "add-week-move", title: candidate.title, weekKey, ...links(candidate),
+        ...(candidate.sourceAdvancementId ? { sourceAdvancementId: candidate.sourceAdvancementId } : {}),
       } }, `已放入 ${datedDestination(weekKey, snap.time.today)} 这一周`);
     } finally {
       adding.delete(id);
     }
   };
   const saveQuarter = async (snap: StageSnapshot, form: HTMLFormElement) => {
-    const area = quarterArea(snap, areaId);
+    const area = quarterArea(snap, selectedId("quarter", snap));
     if (!area || area.id !== form.dataset.quarterForm || savingQuarter) return;
     const roleState = drafts.get(quarterKey(area.id));
     const patch = quarterEdits(area.id) ?? { domain: area.domain, focusRole: area.focusRole };
@@ -117,32 +123,32 @@ export function createAttentionPapers(host: PaperHost) {
   };
 
   return {
+    select(mode: PaperCadence, snap: StageSnapshot, id: string | undefined) {
+      if (id === undefined) picks.delete(mode);
+      else picks.set(mode, { id, scope: scope(mode, snap) });
+    },
+    clear() { picks.clear(); },
     render(mode: PaperCadence, snap: StageSnapshot) {
+      const id = selectedId(mode, snap);
       const body = () => {
         switch (mode) {
           case "morning": {
-            const { choices, choice } = selected(snap);
-            return morningView(snap, choice, {
-              alternatives: choices.length > 1,
+            return morningView(snap, undefined, {
+              alternatives: true,
               journal: Boolean(port.onOpenJournal), opensOriginal: Boolean(port.onOpenTargetInLogseq),
               timerOpensSource: Boolean(port.onFocusStarted),
-            });
+            }, id);
           }
-          case "shutdown": return shutdownView(snap);
-          case "weekend": return weekendView(snap);
+          case "shutdown": return shutdownView(snap, id);
+          case "weekend": return weekendView(snap, id);
           case "quarter": {
-            const area = quarterArea(snap, areaId);
+            const area = quarterArea(snap, selectedId("quarter", snap));
             const changed = area && ["goal", "no", "minimum"].some(k => drafts.get("quarter:" + area.id + ":" + k) !== undefined);
-            return quarterView(snap, areaId, area && quarterEdits(area.id), changed);
+            return quarterView(snap, id, area && quarterEdits(area.id), changed);
           }
         }
       };
       return `<section class="tcs-moment" data-attention-view="${mode}">${body()}</section>`;
-    },
-    change(target: HTMLElement) {
-      if (!target.matches("[data-quarter-select]")) return;
-      areaId = (target as HTMLSelectElement).value;
-      redrawAt(target, "[data-quarter-select]");
     },
     submit(form: HTMLFormElement, snap: StageSnapshot): boolean {
       if (form.hasAttribute("data-quarter-form")) {
@@ -179,6 +185,10 @@ export function createAttentionPapers(host: PaperHost) {
           expectedMorning, ...(first ? { overflowMode: "replace", replaceItemId: first.id } : {}) } },
           `${when}，先做「${title}」`, drafts.remember(field));
       } else if (weekKey) {
+        if (weekKey !== offsetDate(time.weekKey, 7)) {
+          host.explain("周次已变，请核对日期。");
+          return true;
+        }
         if (time.nextWeekMoves?.some(m => m.state !== "dropped" && m.title === title)) {
           host.explain("下周已有同名安排，未重复添加。");
           return true;
@@ -191,15 +201,11 @@ export function createAttentionPapers(host: PaperHost) {
     click(target: HTMLElement, snap: StageSnapshot): boolean {
       const button = target.closest<HTMLButtonElement>("button");
       if (!button) return false;
+      const current = button.closest<HTMLElement>("[data-morning-choice]")?.dataset.morningChoice;
       if (button.matches("[data-journal],[data-continue-work]")) {
-        void open(snap, button.hasAttribute("data-journal"));
-      } else if (button.matches("[data-choice-next]")) {
-        const { choices, choice } = selected(snap);
-        const next = choice && choices[(choices.indexOf(choice) + 1) % choices.length];
-        if (next) pick = { id: next.id, day: snap.time?.today };
-        redrawAt(button, "[data-choice-next]");
+        void open(snap, button.hasAttribute("data-journal"), current);
       } else if (button.matches("[data-start-attention]")) {
-        const { choice } = selected(snap);
+        const choice = current && morningSelection(snap, current);
         if (choice) void host.start({ type: "start-focus", title: choice.title, ...links(choice),
           ...(choice.dayItemId ? { dayItemId: choice.dayItemId } : {}),
           ...(choice.weekMoveId ? { weekMoveId: choice.weekMoveId } : {}),
@@ -230,7 +236,9 @@ export function createAttentionPapers(host: PaperHost) {
             `「${move.title}」已移出下周`);
         }
       } else if (button.dataset.weekPick) {
-        void addNext(snap, button.dataset.weekPick);
+        if (!snap.time?.nextWeekMoves || button.dataset.weekStart !== offsetDate(snap.time.weekKey, 7)) {
+          host.explain("下周安排有变化，请重新核对。");
+        } else void addNext(snap, button.dataset.weekPick);
       } else if (button.matches("[data-quarter-discard]")) {
         const id = button.closest<HTMLElement>("[data-quarter-form]")?.dataset.quarterForm;
         if (id && !savingQuarter) {
@@ -238,7 +246,7 @@ export function createAttentionPapers(host: PaperHost) {
           redrawAt(button, "[data-quarter-draft] > summary");
         }
       } else if (button.matches("[data-quarter-domain],[data-quarter-role]")) {
-        const area = quarterArea(snap, areaId);
+        const area = quarterArea(snap, selectedId("quarter", snap));
         if (!area) return true;
         const prior = quarterEdits(area.id) ?? area;
         const focusRole = button.dataset.quarterRole as StageFocusRole | undefined;

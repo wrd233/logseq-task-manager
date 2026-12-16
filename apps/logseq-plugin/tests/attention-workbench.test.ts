@@ -346,3 +346,234 @@ test("weekend uses exactly five verified weekdays, with real busy time and no sy
   assert.match(bars.firstElementChild?.textContent ?? "", /30 分钟/u);
   assert.equal(bars.querySelectorAll("b").length, 5);
 });
+
+// The Logseq host consumes Escape in capture and calls focusZoomOut; standalone
+// hosts deliver it to the stage. Exercise both paths, not a renderer-only mock.
+function escapeDesk(target: HTMLElement, extra: KeyboardEventInit = {}) {
+  target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...extra }));
+}
+
+for (const origin of ["morning", "shutdown", "weekend", "quarter"] as const) {
+  test(`internal Journal from ${origin} closes to the same paper, not the host`, async t => {
+    let exits = 0;
+    const d = desk(t, "season", { onRequestClose: () => { exits++; }, showCloseButton: true });
+    d.plan.placeDayItem({ date: "2026-12-14", slotId: "morning", title: "核对接驳表" }, NOW);
+    d.plan.placeDayItem({ date: "2026-12-14", slotId: "afternoon", title: "核对现场名单" }, NOW);
+    d.view.update(d.data());
+    await d.click('[data-cadence="' + origin + '"]');
+    const pick = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-closure-id]")).at(-1)!;
+    assert.ok(pick, origin);
+    pick.click();
+    const list = d.get("[data-closure-overview]");
+    list.scrollTop = 96;
+    const at = list.scrollTop;
+    const active = () => d.get('[data-closure-id][aria-pressed=true]').dataset.closureId;
+    const selected = pick.dataset.closureId;
+    assert.equal(active(), selected);
+    for (const how of ["button", "capture", "standalone"]) {
+      await d.click("[data-cadence=reflect]");
+      assert.equal(d.get(".tcs-root").dataset.activeTab, "reflect");
+      assert.match(d.get("[data-close-reflect]").title, /回到/u);
+      if (how === "button") await d.click("[data-close-reflect]");
+      else if (how === "capture") d.view.focusZoomOut();
+      else escapeDesk(d.get("[data-close-reflect]"));
+      await d.settle();
+      assert.equal(d.get("[data-attention-view]").dataset.attentionView, origin);
+      assert.equal(active(), selected);
+      assert.equal(d.get("[data-closure-overview]").scrollTop, at);
+      assert.equal(exits, 0);
+      assert.equal(d.sent.length, 0);
+    }
+    await d.click("[data-tcs-close]");
+    assert.equal(exits, 1);
+  });
+}
+
+test("direct Journal has no fabricated morning parent", async t => {
+  let exits = 0;
+  const d = desk(t, "reflect", { onRequestClose: () => { exits++; } });
+  assert.equal(d.get("[data-stage-back]").hidden, true);
+  await d.click("[data-close-reflect]");
+  assert.equal(exits, 1);
+});
+
+test("Escape and the inbox close button do not skip a day, a plan or a workbench root", async t => {
+  let exits = 0;
+  const d = desk(t, "season", { showCloseButton: true, onRequestClose: () => { exits++; } });
+  const input = '[data-slot-add-form="morning"] input';
+  const value = () => d.get<HTMLInputElement>(input).value;
+  await d.click("[data-open-planning]");
+  d.input(input, "今天，送回票根");
+  await d.click("[data-day-mode=tomorrow]");
+  assert.equal(value(), "");
+  d.input(input, "明早，交接车钥匙");
+  await d.click("[data-tcs-tab=week]");
+  await d.click("[data-tcs-toggle-inbox]");
+  assert.equal(d.get("[data-tcs-toggle-inbox]").getAttribute("aria-expanded"), "true");
+  d.view.focusZoomOut();
+  assert.equal(d.get("[data-tcs-toggle-inbox]").getAttribute("aria-expanded"), "false");
+  assert.equal(d.get(".tcs-root").dataset.activeTab, "week");
+  await d.click("[data-tcs-toggle-inbox]");
+  await d.click("[data-close-inbox]");
+  assert.equal(d.get(".tcs-root").dataset.activeTab, "week");
+  d.view.focusZoomOut();
+  await d.settle();
+  assert.equal(value(), "明早，交接车钥匙");
+  escapeDesk(d.get(input), { repeat: true });
+  assert.equal(value(), "明早，交接车钥匙");
+  escapeDesk(d.get(input));
+  assert.equal(value(), "今天，送回票根");
+  await d.click("[data-stage-back]");
+  assert.equal(d.get(".tcs-root").dataset.cadenceView, "morning");
+  d.view.focusZoomOut();
+  assert.equal(exits, 0);
+  assert.equal(document.activeElement?.hasAttribute("data-tcs-close"), true);
+  assert.ok(d.sent.every(action => action.type === "set-viewport"));
+});
+
+test("keyboard selection keeps the same overview and dispatches only the chosen real item", async t => {
+  const d = desk(t, "season");
+  for (const title of ["第一次核对", "第二次核对", "第三次核对"]) {
+    d.plan.placeDayItem({ date: "2026-12-14", slotId: "morning", title }, NOW);
+  }
+  d.view.update(d.data());
+  const list = d.get("[data-closure-overview]");
+  const focus = d.get("[data-closure-focus]");
+  const rows = Array.from(list.querySelectorAll<HTMLButtonElement>("[data-closure-id]"));
+  assert.ok(rows.length >= 3);
+  const first = rows[0]!;
+  first.focus();
+  const key = (key: string) => document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+  key("ArrowDown");
+  assert.equal(document.activeElement === rows[1], true);
+  assert.equal(rows[1]?.getAttribute("aria-pressed"), "true");
+  assert.match(focus.textContent ?? "", /第二次核对/u);
+  assert.equal(list.isConnected, true);
+  assert.equal(d.get("[data-closure-overview]") === list, true);
+  assert.equal(d.get("[data-closure-focus]") === focus, true);
+  key("Home");
+  assert.equal(document.activeElement === first, true);
+  key("End");
+  assert.equal(document.activeElement === rows.at(-1), true);
+  key("Home");
+  key("ArrowDown");
+  assert.equal(list.querySelectorAll('[tabindex="0"][data-closure-id]').length, 1);
+  assert.equal(d.sent.length, 0);
+  await d.click("[data-start-attention]");
+  assert.equal(d.plan.getRegistry().activeFocus?.title, "第二次核对");
+});
+
+test("standalone text has an explicit discard boundary; composition, Escape and later re-entry do not lose it", async t => {
+  let exits = 0;
+  const d = desk(t, "today", { source: "standalone", showCloseButton: true, onRequestClose: () => { exits++; } });
+  const selector = '[data-slot-add-form="morning"] input';
+  const field = d.input(selector, "  留到明早  ");
+  field.focus();
+  field.dispatchEvent(new window.Event("compositionstart", { bubbles: true }));
+  await d.click("[data-cadence=reflect]");
+  d.view.focusZoomOut();
+  await d.click("[data-tcs-close]");
+  assert.equal(exits, 0);
+  assert.equal(d.get(".tcs-root").dataset.activeTab, "today");
+  assert.equal(d.get("[data-exit-warning]").hidden, true);
+  field.dispatchEvent(new window.Event("compositionend", { bubbles: true }));
+  await d.click("[data-cadence=reflect]");
+  await d.click("[data-close-reflect]");
+  assert.equal(d.get<HTMLInputElement>(selector).value, "  留到明早  ");
+  await d.click("[data-tcs-close]");
+  assert.equal(d.get("[data-exit-warning]").hidden, false);
+  escapeDesk(d.get("[data-keep-writing]"));
+  assert.equal(d.get("[data-exit-warning]").hidden, true);
+  assert.equal(exits, 0);
+  await d.click("[data-tcs-close]");
+  await d.click("[data-discard-exit]");
+  assert.equal(exits, 1);
+});
+
+test("stale weekend choice cannot be used after completion, even with an old UI reference", async t => {
+  const d = desk(t, "today");
+  await d.click("[data-cadence=weekend]");
+  const button = d.get("[data-week-pick]");
+  const next = d.data();
+  next.areas[0]!.projects[0]!.lifecycleState = "done";
+  d.view.update(next);
+  assert.equal(button.isConnected, false);
+  button.click();
+  assert.equal(document.querySelectorAll("[data-week-pick]").length, 0);
+  assert.equal(d.sent.length, 0);
+});
+
+test("a role redraw and a return from Journal must rebind the open local editor to Escape", async t => {
+  const d = desk(t, "season");
+  await d.click("[data-cadence=quarter]");
+  await d.click("[data-quarter-draft] summary");
+  const text = "不另开新线";
+  const anti = '[data-quarter-form] [name=antiGoal]';
+  d.input(anti, text);
+  await d.click("[data-quarter-role=side]");
+  assert.equal(d.get<HTMLDetailsElement>("[data-quarter-draft]").open, true);
+  d.view.focusZoomOut();
+  assert.equal(d.get<HTMLDetailsElement>("[data-quarter-draft]").open, false);
+  assert.equal(d.get<HTMLTextAreaElement>(anti).value, text);
+  d.plan.placeDayItem({ date: "2026-12-15", slotId: "morning", title: "原定联调" }, NOW);
+  d.view.update(d.data());
+  await d.click("[data-cadence=shutdown]");
+  await d.click("[data-change-first] summary");
+  const step = '[data-shutdown-form] textarea';
+  d.input(step, "先送钥匙");
+  await d.click("[data-cadence=reflect]");
+  await d.click("[data-close-reflect]");
+  assert.equal(d.get<HTMLDetailsElement>("[data-change-first]").open, true);
+  d.view.focusZoomOut();
+  assert.equal(d.get<HTMLDetailsElement>("[data-change-first]").open, false);
+  assert.equal(d.get<HTMLTextAreaElement>(step).value, "先送钥匙");
+  assert.equal(d.sent.length, 0);
+});
+
+test("a slow completion receives one toggle while the same tomorrow form survives selection and retry", async t => {
+  const sent: StageUserAction[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const d = desk(t, "season", { dispatch: async action => {
+    sent.push(action);
+    await pending;
+    throw new Error("伴随服务未连接，未保存");
+  } });
+  for (const title of ["东桥", "西桥"]) d.plan.placeDayItem({ date: "2026-12-14", title, slotId: "morning" }, NOW);
+  d.view.update(d.data());
+  await d.click("[data-cadence=shutdown]");
+  const form = d.get("[data-shutdown-form]");
+  const input = d.input("[data-shutdown-form] textarea", "确认灯位");
+  d.get("[data-closure-id]").click();
+  assert.equal(d.get("[data-shutdown-form]") === form, true);
+  const toggle = d.get("[data-day-toggle]");
+  toggle.click();
+  toggle.click();
+  assert.equal(sent.length, 1);
+  release();
+  await d.settle();
+  toggle.click();
+  await d.settle();
+  assert.equal(sent.length, 2);
+  assert.equal(input.value, "确认灯位");
+});
+
+test("a pending poll can retract a weekend candidate without interrupting a separate typed plan", async t => {
+  const d = desk(t, "season");
+  await d.click("[data-cadence=weekend]");
+  const field = "[data-weekend-form] input";
+  const custom = d.input(field, "周三交接图纸");
+  custom.focus();
+  const button = d.get("[data-week-pick]");
+  const changed = d.data();
+  changed.areas[0]!.projects[0]!.lifecycleState = "done";
+  d.view.update(changed);
+  assert.equal(document.activeElement === custom, true);
+  assert.equal(button.isConnected, true);
+  button.click();
+  await d.settle();
+  assert.equal(d.sent.length, 0);
+  assert.equal(d.get<HTMLInputElement>(field).value, "周三交接图纸");
+  assert.equal(document.querySelectorAll("[data-week-pick]").length, 0);
+  assert.match(d.get("[data-tcs-toast]").textContent ?? "", /已不在候选中/u);
+});
