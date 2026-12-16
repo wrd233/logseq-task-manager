@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "areas": [
+    {
+      "id": "area-demo-stability",
+      "name": "核心系统稳定性",
+      "workKeys": [
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a001-1111-4000-8000-000000000001\",\"sourceKind\":\"block\"}",
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a002-1111-4000-8000-000000000002\",\"sourceKind\":\"block\"}",
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a003-1111-4000-8000-000000000003\",\"sourceKind\":\"block\"}"
+      ],
+      "pos": {
+        "x": 220,
+        "y": 170
+      },
+      "focusRole": "main",
+      "domain": "work",
+      "quarterGoal": "完成 Q4 网关灰度与退款链路压测，让线上变更不再靠熬夜兜底",
+      "antiGoal": "本季不重写旧监控面板，也不顺手升级底层框架",
+      "parked": false,
+      "createdAt": 1795654800000,
+      "updatedAt": 1797430800000
+    },
+    {
+      "id": "area-demo-tools",
+      "name": "效率与工具打磨",
+      "workKeys": [
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a004-1111-4000-8000-000000000004\",\"sourceKind\":\"block\"}",
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a005-1111-4000-8000-000000000005\",\"sourceKind\":\"block\"}"
+      ],
+      "pos": {
+        "x": 620,
+        "y": 170
+      },
+      "focusRole": "side",
+      "domain": "work",
+      "parked": false,
+      "createdAt": 1795655100000,
+      "updatedAt": 1797430800000
+    },
+    {
+      "id": "area-demo-ops",
+      "name": "日常运维与支持",
+      "workKeys": [
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a006-1111-4000-8000-000000000006\",\"sourceKind\":\"block\"}",
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a007-1111-4000-8000-000000000007\",\"sourceKind\":\"block\"}"
+      ],
+      "pos": {
+        "x": 220,
+        "y": 420
+      },
+      "focusRole": "maintenance",
+      "domain": "work",
+      "weeklyMinimum": "每周二/四下午巡检值班与工单清扫，不占用上午深度时间",
+      "parked": false,
+      "createdAt": 1795655400000,
+      "updatedAt": 1797430800000
+    },
+    {
+      "id": "area-demo-life",
+      "name": "健康与家庭生活",
+      "workKeys": [
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a008-1111-4000-8000-000000000008\",\"sourceKind\":\"block\"}",
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a009-1111-4000-8000-000000000009\",\"sourceKind\":\"block\"}"
+      ],
+      "pos": {
+        "x": 620,
+        "y": 420
+      },
+      "focusRole": "maintenance",
+      "domain": "life",
+      "weeklyMinimum": "每周 3 次 30 分钟快走 + 周二晚陪家人不排会",
+      "parked": false,
+      "createdAt": 1795655700000,
+      "updatedAt": 1797430800000
+    },
+    {
+      "id": "area-demo-writing",
+      "name": "写作与长期思考",
+      "workKeys": [
+        "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a010-1111-4000-8000-000000000010\",\"sourceKind\":\"block\"}"
+      ],
+      "roleBeforeParking": "side",
+      "pos": {
+        "x": 960,
+        "y": 290
+      },
+      "focusRole": "parked",
+      "domain": "life",
+      "parked": true,
+      "parkedReason": "等 Q4 灰度收口后再重启长文写作",
+      "createdAt": 1795656000000,
+      "updatedAt": 1795957200000
+    }
+  ],
+  "advancements": [
+    {
+      "id": "adv-demo-1",
+      "areaId": "area-demo-stability",
+      "projectWorkKey": "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a001-1111-4000-8000-000000000001\",\"sourceKind\":\"block\"}",
+      "title": "补齐第 4 条长连接超时反例并约小林周五复核",
+      "reason": "周五上午 10:00 前需发出终稿",
+      "state": "active",
+      "createdAt": 1797328800000,
+      "updatedAt": 1797386700000
+    },
+    {
+      "id": "adv-demo-2",
+      "areaId": "area-demo-life",
+      "projectWorkKey": "{\"kind\":\"logseq\",\"graphId\":\"TaskCopilot_Demo_LivedIn:logseq_local___GRAPH_PATH__\",\"rootUuid\":\"6750a009-1111-4000-8000-000000000009\",\"sourceKind\":\"block\"}",
+      "title": "周末打电话确认长辈元旦体检预约时间",
+      "reason": "高铁票已订，只差体检时间确认",
+      "state": "active",
+      "createdAt": 1797160200000,
+      "updatedAt": 1797160200000
+    }
+  ],
+  "unassignedWorkKeys": [],
+  "updatedAt": 1797430800000
+}

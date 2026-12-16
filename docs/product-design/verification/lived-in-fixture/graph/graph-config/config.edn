@@ -1,0 +1,6 @@
+{:meta/version 1
+ :preferred-workflow :todo
+ :journal/page-title-format "yyyy-MM-dd"
+ :journal/file-name-format "yyyy_MM_dd"
+ :default-home {:page nil, :sidebar nil}
+ :shortcuts {}}

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "archivedIds": [],
+  "trackOverrides": {},
+  "tomorrowCarryover": {},
+  "captureToBlockMap": {},
+  "aiHints": {},
+  "flowLedger": [
+    {
+      "id": "fl-demo-1",
+      "inboxId": "demo-sweep-done-today",
+      "text": "把 12 月第 2 周无效磁盘告警静音规则同步给值班同事",
+      "sourceType": "logseq-journal",
+      "sourceLabel": "今日日记",
+      "fromPocket": "sweep",
+      "destination": "sweep-done",
+      "destinationLabel": "已清扫（日记原文保留）",
+      "at": 1797410700000
+    },
+    {
+      "id": "fl-demo-2",
+      "inboxId": "demo-week-placed",
+      "text": "补齐网关灰度第 4 条反例并定稿",
+      "sourceType": "ios-shortcut",
+      "sourceLabel": "iPhone 随口记",
+      "fromPocket": "commit",
+      "destination": "week-move",
+      "destinationLabel": "装入本周（2026-12-14）",
+      "targetId": "wm-demo-gateway",
+      "targetTitle": "补齐网关灰度第 4 条反例并定稿",
+      "at": 1797210600000
+    }
+  ],
+  "calibrationLog": [],
+  "sweepWindowTime": "17:15",
+  "updatedAt": 1797430800000
+}
