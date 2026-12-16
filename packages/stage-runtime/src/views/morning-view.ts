@@ -1,5 +1,5 @@
 import { commitments, nextConstraint, type Choice } from "../attention-facts.ts";
-import { escapeText as esc, sculpt } from "../keyword-sculpt.ts";
+import { captureText, escapeText as esc, sculpt } from "../keyword-sculpt.ts";
 import { captureLine, promiseLine } from "../promise-line.ts";
 import { dateKeyFromMs } from "../time-model.ts";
 import type { StageSnapshot } from "../types.ts";
@@ -59,7 +59,7 @@ export function morningView(snap: StageSnapshot, choice: Choice | undefined, opt
       <p class="tcs-eyebrow">${choice.role === "main" ? '<span class="tcs-ink">本季主线</span>' : ""}${esc(choice.provenance)}
         ${!linked ? `<span>· ${label}</span>` : choice.target?.title && choice.target.title !== choice.title
           ? `<span>· ${esc(choice.target.title)}</span>` : ""}</p>
-      <h2>${sculpt(choice.title)}</h2>${choiceNote(choice)}
+      <h2>${sculpt(captureText(choice.title))}</h2>${choiceNote(choice)}
       <div class="tcs-next">
         ${lead}
         ${options.alternatives ? '<button type="button" class="tcs-plain" data-choice-next>换一件</button>' : ""}

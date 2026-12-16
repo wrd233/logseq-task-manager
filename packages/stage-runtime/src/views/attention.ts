@@ -99,6 +99,10 @@ export function createAttentionPapers(host: PaperHost) {
     try {
       const saved = await host.action({
         type: "update-area-meta", areaId: area.id, ...patch,
+        expectedArea: {
+          name: area.name, role: area.focusRole, count: area.scopeSize ?? area.projects.length,
+          mainId: [...snap.areas, ...snap.dormantAreas].find(a => a.focusRole === "main")?.id ?? null,
+        },
         quarterGoal: quarterGoal ?? null, antiGoal: antiGoal ?? null, weeklyMinimum: weeklyMinimum ?? null,
         ...(patch.focusRole === "main" ? { demoteCurrentMainTo: "side" as const } : {}),
       }, `已记下「${area.name}」这一季的安排`);

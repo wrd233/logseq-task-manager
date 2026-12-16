@@ -149,3 +149,14 @@ test("two tasks in one project remain two real choices, but a linked week move i
   assert.deepEqual(rows.map(c => c.dayItemId), [am.item.id, pm.item.id]);
   assert.equal(rows[0]?.weekMoveId, week.id);
 });
+
+test("controlled capture prefixes are readable while literal markup in the user's sentence stays intact", () => {
+  const text = "**[承诺]** 给厂方回电话，核对 **例外** & <附图>";
+  const snap = make([inbox(text, "raw")]);
+  for (const html of [morningView(snap, undefined, config), shutdownView(snap)]) {
+    assert.ok(html.includes("[承诺] 给厂方回电话"));
+    assert.ok(!html.includes("**[承诺]**"));
+    assert.ok(html.includes("**例外** &amp; &lt;附图&gt;"));
+  }
+  assert.equal(snap.inbox[0]?.text, text);
+});

@@ -1,5 +1,5 @@
 import { commitments, datedDestination, recordedDate } from "../attention-facts.ts";
-import { escapeText as esc, sculpt } from "../keyword-sculpt.ts";
+import { captureText, escapeText as esc, sculpt } from "../keyword-sculpt.ts";
 import { captureLine, promiseLine } from "../promise-line.ts";
 import { offsetDate } from "../time-model.ts";
 import type { DaySlotItem, MorningPreview, TimeSnapshot } from "../time-types.ts";
@@ -49,7 +49,7 @@ export function shutdownView(snap: StageSnapshot) {
   const next = first && displacedTo(time, first);
   const prompt = first && !next ? "另写一件，留在本周" : first ? "改成先做什么？" : "明早先做什么？";
   const week = time.tomorrowDate === offsetDate(time.weekKey, 7) ? "留在本周（今天结束）" : "留在本周，不定哪天";
-  const form = `${first ? `<p class="tcs-effect" id="tcs-displacement">${next ? `若替换，「${esc(first.title)}」${next}。`
+  const form = `${first ? `<p class="tcs-effect" id="tcs-displacement">${next ? `若替换，「${esc(captureText(first.title))}」${next}。`
         : first.calendarShield ? "原定已写入日历，这里不替换。" : "未能核对原来的周安排，这里不替换。"}</p>` : ""}
       <textarea class="tcs-ruled" id="tcs-first-step" rows="${first ? 1 : 2}" name="title"
         data-plan-draft="shutdown:${esc(time.tomorrowDate)}" aria-label="${prompt}"${first ? ' aria-describedby="tcs-displacement"' : ""}
@@ -61,13 +61,13 @@ export function shutdownView(snap: StageSnapshot) {
     <div class="tcs-thread">${calendarThread(snap, "tomorrow")}${promiseLine(snap, promises)}</div>
     <form data-shutdown-form="${esc(time.tomorrowDate)}" data-morning-preview="${esc(JSON.stringify(morningPreview(placed)))}" class="tcs-sheet">
       ${first ? `<p class="tcs-eyebrow"><span class="tcs-ink">明早先做</span>${placed.length > 1 ? `已排 ${placed.length} 件` : ""}</p>
-        <h2 data-first-step>${sculpt(first.title)}</h2>
+        <h2 data-first-step>${sculpt(captureText(first.title))}</h2>
         ${placed.length > 1 ? `<details class="tcs-fold" data-morning-rest><summary>另有 ${placed.length - 1} 件</summary>
-          <ul>${placed.slice(1).map(item => `<li>${sculpt(item.title)}</li>`).join("")}</ul></details>` : ""}
+          <ul>${placed.slice(1).map(item => `<li>${sculpt(captureText(item.title))}</li>`).join("")}</ul></details>` : ""}
         <details class="tcs-fold" data-change-first><summary>${next ? "调整第一件" : "另写一件留在本周"}</summary>${form}</details>` : form}
       <button type="button" class="tcs-plain" data-close-paper>${first ? "仍照原定" : "收工"}</button>
     </form>
     ${voices.length ? `<div class="tcs-footnotes">${voices.length === 1 ? captureLine(voices[0]!, "随口记", time.today)
       : `<details class="tcs-fold"><summary>今天的 ${voices.length} 条随口记</summary>
-        ${voices.map(v => `<p data-capture-id="${esc(v.id)}">${sculpt(v.text)}</p>`).join("")}</details>`}</div>` : ""}`;
+        ${voices.map(v => `<p data-capture-id="${esc(v.id)}">${sculpt(captureText(v.text))}</p>`).join("")}</details>`}</div>` : ""}`;
 }

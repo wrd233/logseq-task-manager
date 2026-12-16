@@ -41,7 +41,7 @@ export function quarterView(snap: StageSnapshot, selected?: string, edits?: Quar
   const impact = draft.focusRole === "main" && otherMain
     ? `「${esc(otherMain.name)}」将改为支线，已排的事不动。`
     : draft.focusRole === "parked"
-      ? `暂放「${name}」及其 ${area.projects.length} 个项目${area.focusRole === "main" ? "，本季将没有主线" : ""}。已排的事不动。`
+      ? `暂放「${name}」及其 ${area.scopeSize ?? area.projects.length} 个项目${area.focusRole === "main" ? "，本季将没有主线" : ""}。已排的事不动。`
       : draft.focusRole !== "main" && area.focusRole === "main" ? "本季将没有主线，已排的事不动。" : "";
   const chooseRole = roleNames.map(role => `<button type="button" class="tcs-plain" data-quarter-role="${role}"
     aria-pressed="${role === draft.focusRole}">${labels[role]}</button>`).join("");

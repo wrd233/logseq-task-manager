@@ -1,6 +1,6 @@
 import type { DraftRevision } from "../field-drafts.ts";
 import { DEFAULT_SWEEP_WINDOW_TIME } from "../inbox-classifier.ts";
-import { escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
+import { captureText, escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
 import { promiseLine } from "../promise-line.ts";
 import { resolveWork, workDestination, workDestinationLabel } from "../work-target.ts";
 import { calendarIssue, compactHours, compactMinutes, dateLabel, destinationLabel, offsetDate, slotDisplayLabel, slotShortLabel } from "../time-model.ts";
@@ -85,7 +85,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
           (c) => `
         <div class="tcs-paper-carry-row">
           <div style="min-width:0;">
-            <span style="font-size:13.5px;color:var(--tcs-fg);">${esc(c.title)}</span>
+            <span style="font-size:13.5px;color:var(--tcs-fg);">${esc(captureText(c.title))}</span>
             <span style="font-size:11.5px;color:${c.carryoverCount >= 3 ? "var(--tcs-warning)" : "var(--tcs-faint)"};margin-left:8px;">
               ${shortDate(c.date, time.today)}${slotShortLabel(c.slotId)}
             </span>
@@ -107,8 +107,8 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
   const frictionHtml = pendingFriction
     ? `
     <div class="tcs-paper-friction">
-      <span>${datedDestination(pendingFriction.date ?? activeDate, time.today, pendingFriction.slotId)} · 「${esc(pendingFriction.title)}」
-        ${effect && displaced ? `若替换，「${esc(displaced.title)}」${effect}。` : "原有安排不替换。"}</span>
+      <span>${datedDestination(pendingFriction.date ?? activeDate, time.today, pendingFriction.slotId)} · 「${esc(captureText(pendingFriction.title))}」
+        ${effect && displaced ? `若替换，「${esc(captureText(displaced.title))}」${effect}。` : "原有安排不替换。"}</span>
       <div style="display:flex;gap:4px;flex-wrap:wrap;">
         ${effect ? '<button type="button" class="tcs-btn tcs-btn-sm tcs-btn-accent" data-friction-resolve="replace">换成这件</button>' : ""}
         <button type="button" class="tcs-btn tcs-btn-sm tcs-btn-ghost" data-friction-resolve="defer-tomorrow">顺延到 ${destinationLabel(offsetDate(pendingFriction.date ?? activeDate, 1), pendingFriction.slotId)}</button>
@@ -192,7 +192,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
               return `
                 <div class="tcs-paper-row ${isMainRow ? "is-main" : ""} ${item.state === "done" ? "is-done" : ""} ${flashCls}">
                   <div style="min-width:0;">
-                    <div class="tcs-paper-row-title">${esc(item.title)}</div>
+                    <div class="tcs-paper-row-title">${esc(captureText(item.title))}</div>
                     ${
                       areaName || metaParts.length > 0
                         ? `<div class="tcs-paper-row-meta">${areaName ? `<span class="tcs-paper-row-area">${esc(areaName)}</span>` : ""}${esc(metaParts.join(" · "))}</div>`
@@ -254,7 +254,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
                   (item) => `
                 <div class="tcs-paper-row">
                   <div style="min-width:0;flex:1;">
-                    <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(item.text)}</div>
+                    <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(captureText(item.text))}</div>
                     <div class="tcs-paper-row-meta">
                       ${esc(item.sourceLabel)}${(item.carryoverDays ?? 0) >= 2 ? ` · 已顺延 ${item.carryoverDays} 天` : ""}
                     </div>
@@ -288,7 +288,7 @@ export function renderDayPlan(stageEl: HTMLElement, snap: StageSnapshot, animCls
                   return `
                     <div class="tcs-paper-row">
                       <div style="min-width:0;">
-                        <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(m.title)}</div>
+                        <div class="tcs-paper-row-title" style="font-size:13.5px;">${esc(captureText(m.title))}</div>
                         ${areaName ? `<div class="tcs-paper-row-meta"><span class="tcs-paper-row-area">${esc(areaName)}</span></div>` : ""}
                       </div>
                       ${scheduled ? `<span class="tcs-scheduled" data-scheduled-week="${esc(m.id)}">已排 ${esc(scheduled)}</span>` :

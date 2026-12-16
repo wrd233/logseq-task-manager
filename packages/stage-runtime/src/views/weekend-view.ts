@@ -1,6 +1,6 @@
 import { workKey } from "@task-copilot/contracts";
 import { buildMorningChoices, datedDestination, shortDate } from "../attention-facts.ts";
-import { escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
+import { captureText, escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
 import { calendarIssue, offsetDate, slotShortLabel, weekdayShortLabel } from "../time-model.ts";
 import type { TimeSnapshot, WeekMoveItem } from "../time-types.ts";
 import type { StageSnapshot } from "../types.ts";
@@ -82,14 +82,14 @@ export function weekendView(snap: StageSnapshot) {
       ${booked.length ? `<div class="tcs-booked" data-picked-week><span>下周已选 ${booked.length} 件</span>
         ${booked.map(move => {
           const slot = time.tomorrowSlots.find(s => s.items.some(i => i.weekMoveId === move.id));
-          return `<p>${esc(move.title)}${slot ? `<span> · 已排${weekdayShortLabel(time.tomorrowDate)}${slotShortLabel(slot.spec.id)}</span>` : ""}
+          return `<p>${esc(captureText(move.title))}${slot ? `<span> · 已排${weekdayShortLabel(time.tomorrowDate)}${slotShortLabel(slot.spec.id)}</span>` : ""}
             ${canTakeBack(time, move) ? `<button type="button" class="tcs-plain" data-week-remove-next="${esc(move.id)}"
-             aria-label="移出下周：${esc(move.title)}">移出</button>` : ""}</p>`;
+             aria-label="移出下周：${esc(captureText(move.title))}">移出</button>` : ""}</p>`;
         }).join("")}</div>` : ""}
       ${priorWeek(time, candidates)}
       ${candidates.map(choice => `<div class="tcs-week-choice">
         <div><p class="tcs-eyebrow">${choice.role === "main" ? '<span class="tcs-ink">本季主线</span>' : ""}${esc(choice.provenance)}</p>
-          <h2>${sculpt(choice.title)}</h2>${choiceNote(choice)}</div>
+          <h2>${sculpt(captureText(choice.title))}</h2>${choiceNote(choice)}</div>
         <button type="button" class="tcs-link" data-week-pick="${esc(choice.id)}" title="${interval}，不指定哪天">放入下周</button>
       </div>`).join("")}
       ${candidates.length || booked.length ? `<details class="tcs-custom-week"><summary>另写一件</summary>${custom}</details>` : custom}

@@ -152,3 +152,19 @@ test("weekend can take back an unscheduled choice and does not duplicate an iden
   await d.click("[data-week-remove-next]");
   assert.equal(d.data().time?.nextWeekMoves?.length, 0);
 });
+
+test("a quarter change retains focus and refuses to park a renamed area behind a stale preview", async t => {
+  const d = mount(t);
+  const area = d.data().areas[0]!;
+  await d.click('[data-cadence="quarter"]');
+  const role = '[data-quarter-role="parked"]';
+  d.get(role).focus();
+  await d.click(role);
+  assert.equal(document.activeElement, d.get(role));
+  d.type('[data-quarter-form] [name="antiGoal"]', "不换灯号");
+  assert.ok(d.stage.renameArea(area.id, "新名称", dusk + 10));
+  await d.click("[data-quarter-form] button[type=submit]");
+  assert.equal(d.data().areas[0]?.focusRole, "main");
+  assert.equal(d.get<HTMLInputElement>('[name="antiGoal"]').value, "不换灯号");
+  assert.match(d.get("[data-tcs-toast]").textContent ?? "", /领域范围或主线已变/u);
+});

@@ -1,5 +1,5 @@
 import { commitments, datedDestination, recordedDate, shortDate } from "./attention-facts.ts";
-import { escapeText as esc, sculpt } from "./keyword-sculpt.ts";
+import { captureText, escapeText as esc, sculpt } from "./keyword-sculpt.ts";
 import { dateKeyFromMs } from "./time-model.ts";
 import type { StageInboxViewItem, StageSnapshot } from "./types.ts";
 
@@ -14,7 +14,7 @@ function source(item: StageInboxViewItem, today: string, label?: string) {
 export function captureLine(item: StageInboxViewItem, label: string, today: string) {
   return `<details class="tcs-capture" data-capture-id="${esc(item.id)}">
     <summary class="tcs-slip"><span class="tcs-slip-label is-easy">${esc(label)}</span>
-      <span class="tcs-thread-text">${sculpt(item.text.replace(/^随口记\s*[：:]\s*/u, ""))}</span>
+      <span class="tcs-thread-text">${sculpt(captureText(item.text.replace(/^随口记\s*[：:]\s*/u, "")))}</span>
       <span class="tcs-peek"><span>看这一条</span><span>收起</span></span></summary>
       <div class="tcs-source-line">${source(item, today, label)}</div></details>`;
 }
@@ -27,7 +27,7 @@ export function promiseLine(snap: StageSnapshot, promises = commitments(snap)): 
     const stamp = date ? datedDestination(date, today) + (date < today ? " · 待核对" : "") : "日期待确认";
     return `<details class="tcs-capture" data-promise-id="${esc(item.id)}">
       <summary><span class="tcs-stamp">${stamp}</span>
-        <span class="tcs-thread-text">${sculpt(item.text)}</span>
+        <span class="tcs-thread-text">${sculpt(captureText(item.text))}</span>
         <span class="tcs-peek"><span>${item.text.length > 40 ? "展开" : "来源"}</span><span>收起</span></span></summary>
       <div class="tcs-source-line">${source(item, today)}</div>
     </details>`;

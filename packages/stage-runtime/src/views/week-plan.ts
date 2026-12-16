@@ -2,7 +2,7 @@ import { workKey } from "@task-copilot/contracts";
 import { calendarIssue, compactHours, compactMinutes, dateLabel, destinationLabel } from "../time-model.ts";
 import { focusRoleLabel } from "../pulse.ts";
 import type { StageFocusRole, StageSnapshot } from "../types.ts";
-import { escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
+import { captureText, escapeText as esc, sculpt, stopText } from "../keyword-sculpt.ts";
 import { renderCapDots, scheduledAt } from "./plan-marks.ts";
 import { workDestination, resolveWork } from "../work-target.ts";
 
@@ -138,7 +138,7 @@ export function renderWeekPlan(stageEl: HTMLElement, snap: StageSnapshot, animCl
                     return `
                       <div class="tcs-paper-row ${isMain ? "is-main" : ""} ${m.state === "done" ? "is-done" : ""}" data-week-move-id="${esc(m.id)}">
                         <div style="min-width:0;">
-                          <div class="tcs-paper-row-title">${esc(m.title)}</div>
+                          <div class="tcs-paper-row-title">${esc(captureText(m.title))}</div>
                           <div class="tcs-paper-row-meta">
                             ${areaName ? `<span class="tcs-paper-row-area">${esc(areaName)}</span>` : ""}
                             ${destination === "missing" ? "没留位置" : destination === "block" ? "原段" : "项目页"}
