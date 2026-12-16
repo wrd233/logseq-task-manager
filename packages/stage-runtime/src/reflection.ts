@@ -9,6 +9,11 @@ export interface JournalTraceSource {
   at?: number;
 }
 
+export interface ProjectNoteSource extends JournalTraceSource {
+  title?: string;
+  at: number;
+}
+
 export interface ReflectionTrace {
   id: string;
   at?: number;
@@ -37,6 +42,8 @@ export interface ReflectionSnapshot {
   traces: ReflectionTrace[];
   ideas: GrowingIdea[];
   pendingNoteIds: string[];
+  /** Confirmed native writes, scoped by the publisher to this graph. Absence is not proof. */
+  acknowledgedNoteIds?: string[];
 }
 
 export type ReflectionAction =
@@ -46,6 +53,29 @@ export type ReflectionAction =
 function summarizeTrace(text: string): string {
   const line = text.replace(/\s+/gu, " ").trim();
   return line.length > 92 ? `${line.slice(0, 91)}…` : line;
+}
+
+/** A project reference is not copied into the note or put on the Companion wire. */
+export function projectNoteTraces(
+  scope: { graphId: string; date: string },
+  records: readonly ProjectNoteSource[],
+): ReflectionTrace[] {
+  const seen = new Set<string>();
+  const rows: ReflectionTrace[] = [];
+  for (const record of records) {
+    if (!record.blockUuid || !record.text.trim() || seen.has(record.blockUuid)
+      || !Number.isFinite(record.at) || dateKeyFromMs(record.at) !== scope.date) continue;
+    seen.add(record.blockUuid);
+    rows.push({
+      id: `project:${record.blockUuid}`,
+      at: record.at,
+      label: record.title ? `项目随记 · ${record.title}` : "项目随记",
+      summary: summarizeTrace(record.text),
+      original: record.text,
+      workRef: { kind: "logseq", graphId: scope.graphId, sourceKind: "block", rootUuid: record.blockUuid },
+    });
+  }
+  return rows;
 }
 
 /**
@@ -62,6 +92,7 @@ export function reflectToday(input: {
   journal?: { graphId: string; blocks: JournalTraceSource[] };
   ideas?: GrowingIdea[];
   pendingNoteIds?: string[];
+  acknowledgedNoteIds?: string[];
 }): ReflectionSnapshot {
   const traces: ReflectionTrace[] = [];
 
@@ -100,7 +131,8 @@ export function reflectToday(input: {
     });
   }
 
-  if (input.journal) {
+  const sameGraphJournal = Boolean(input.journal && (!input.graphId || input.journal.graphId === input.graphId));
+  if (input.journal && sameGraphJournal) {
     for (const item of input.journal.blocks) {
       traces.push({
         id: `journal:${item.blockUuid}`,
@@ -122,10 +154,11 @@ export function reflectToday(input: {
   return {
     date: input.date,
     ...(input.graphId ? { graphId: input.graphId } : {}),
-    journalAvailable: Boolean(input.journal),
+    journalAvailable: sameGraphJournal,
     traces,
     ideas: input.ideas ? structuredClone(input.ideas) : [],
     pendingNoteIds: input.pendingNoteIds ? [...input.pendingNoteIds] : [],
+    ...(input.acknowledgedNoteIds ? { acknowledgedNoteIds: [...input.acknowledgedNoteIds] } : {}),
   };
 }
 

@@ -93,3 +93,12 @@ test("growIdea appends dated entries idempotently and rejects unknown ideaId", (
     /找不到这个想法/,
   );
 });
+
+test("a mismatched journal never appears as a trace of the live graph", () => {
+  const snapshot = reflectToday({
+    date: "2026-12-16", graphId: "current",
+    journal: { graphId: "stale", blocks: [{ blockUuid: "x", text: "另一图谱的文字" }] },
+  });
+  assert.equal(snapshot.journalAvailable, false);
+  assert.deepEqual(snapshot.traces, []);
+});
