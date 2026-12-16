@@ -195,7 +195,7 @@ function capsuleFixture(start: ActiveFocusSession) {
   const actions: string[] = [];
   const state = {
     active: start as ActiveFocusSession | null, restored: false, offline: false, stored: true, called: 0,
-    composition: false, navAttempts: 0,
+    composition: false, navAttempts: 0, anchor: "last",
   };
   let inbox = [{ id: "a", text: "请核对次日到货单", pocket: "sweep" }, { id: "b", text: "第二件", pocket: "sweep" }];
   function snap() {
@@ -225,7 +225,7 @@ function capsuleFixture(start: ActiveFocusSession) {
       return { status: "page-only", message: "原段没找到，已打开原页" };
     },
     onExitFocusMode: async () => { await delay(1); return state.restored; },
-    onCaptureAnchor: () => ({ uuid: "last" }),
+    onCaptureAnchor: () => ({ uuid: state.anchor }),
     onSaveStop: async () => state.stored,
     notify: message => notes.push(message),
     isComposing: () => state.composition,
@@ -481,4 +481,101 @@ test("a stale outline listing a deleted source is insufficient authority to writ
   editor.insertBlock = async () => { writes++; return null; };
   assert.equal(await f.focus.saveControlledStopBlock(session, "保留输入", { uuid: "last" }), false);
   assert.equal(writes, 0);
+});
+
+test("the ribbon names the work without a ticking clock; secondary controls wait behind a disclosure", async t => {
+  const f = capsuleFixture({ ...session, status: "running" }); t.after(f.close);
+  const bar = f.doc.querySelector<HTMLElement>(".tcs-lsq-focus-bar")!;
+  assert.equal(bar.querySelector("[data-fc-title]")?.textContent, page.name);
+  assert.doesNotMatch(bar.textContent!, /已进行|分钟/);
+  assert.ok(bar.querySelector(":scope > [data-fc-pause]"));
+  assert.ok(bar.querySelector(":scope > [data-fc-breathe]"));
+  assert.ok(bar.querySelector("details:not([open]) [data-fc-zoom]"));
+  assert.ok(bar.querySelector("details:not([open]) [data-fc-paragraph]"));
+});
+
+test("a pause draft belongs to the original page and paragraph; reuse is explicit, not a silent paste", async t => {
+  const f = capsuleFixture({ ...session, status: "running" }); t.after(f.close);
+  const location = f.doc.defaultView!.location;
+  const point = () => f.doc.querySelector<HTMLTextAreaElement>("[data-fc-stop-input]")!;
+  const reuse = () => f.doc.querySelector<HTMLButtonElement>("[data-fc-reuse]");
+  const note = "等夜班确认潮位灯编号";
+  const enter = (draft: string) => {
+    point().value = draft;
+    point().dispatchEvent(new f.doc.defaultView!.Event("input", { bubbles: true }));
+  };
+  location.hash = "#/page/" + encodeURIComponent("栈桥切换方案");
+  await f.click("pause");
+  enter(note);
+  await f.click("return");
+  location.hash = "#/page/" + encodeURIComponent("潮位灯巡检");
+  f.state.anchor = "working";
+  await f.click("pause");
+  assert.equal(point().value, "");
+  assert.match(reuse()?.textContent ?? "", /沿用.*栈桥切换方案/);
+  assert.match(reuse()?.textContent ?? "", /等夜班确认潮位灯编号/);
+  f.state.composition = true;
+  await f.click("reuse");
+  assert.equal(point().value, "");
+  f.state.composition = false;
+  await f.click("reuse");
+  assert.equal(point().value, note);
+  enter("这里另记");
+  await f.click("return");
+  f.state.anchor = "different";
+  await f.click("pause");
+  assert.equal(point().value, "");
+  assert.match(reuse()?.textContent ?? "", /这里另记/);
+  await f.click("return");
+  location.hash = "#/page/" + encodeURIComponent("栈桥切换方案");
+  f.state.anchor = "last";
+  await f.click("pause");
+  assert.equal(point().value, note);
+  assert.equal(reuse(), null);
+  assert.deepEqual(f.actions, []);
+});
+
+test("a 503px comparison pane leaves both papers inside the writing column, including after resize", async t => {
+  const f = capsuleFixture({ ...session, status: "running" }); t.after(f.close);
+  const doc = f.doc;
+  const host = doc.defaultView!;
+  Object.defineProperty(host, "innerWidth", { value: 1400, configurable: true });
+  const main = doc.createElement("main");
+  main.id = "main-content-container";
+  doc.body.prepend(main);
+  doc.body.classList.add("tc-sidebar-docked");
+  let sidebar = 503;
+  doc.documentElement.style.setProperty("--tc-sidebar-width", sidebar + "px");
+  main.getBoundingClientRect = () => new host.DOMRect(188, 48, 1400 - sidebar - 188, 852);
+  for (const kind of ["breathe", "pause"]) {
+    await f.click(kind);
+    const slip = doc.querySelector<HTMLElement>(".tcs-lsq-focus-slip")!;
+    for (const width of [503, 384]) {
+      sidebar = width;
+      doc.documentElement.style.setProperty("--tc-sidebar-width", width + "px");
+      host.dispatchEvent(new host.Event("resize"));
+      const rightInset = Number.parseFloat(slip.style.right);
+      assert.ok(rightInset >= width, "must not sit behind " + width + "px of iframe");
+      assert.ok(1400 - rightInset - 410 >= 188, "must stay to the right of the left sidebar");
+    }
+    await f.click("return");
+  }
+});
+
+test("journal handoff verifies the day's native editor, skips metadata and never creates placeholder text", async t => {
+  const f = fixture(); t.after(f.close);
+  const now = new Date();
+  const day = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+  const journal = { ...page, "journal?": true, journalDay: day };
+  Object.assign(f.editor, {
+    getPage: async () => journal,
+    getCurrentPage: async () => f.state.page.uuid === journal.uuid ? journal : initial,
+  });
+  f.state.rows.push({ uuid: "blank", content: "" }, { uuid: "free", content: "自由随记" });
+  const result = await f.focus.navigateJournal(workRef.graphId, day, journal.uuid);
+  assert.equal(result.status, "edited");
+  assert.deepEqual(f.events, ["route:" + page.name, "edit:blank"]);
+  assert.equal(f.doc.activeElement?.closest(".ls-block")?.getAttribute("blockid"), "blank");
+  assert.equal((await f.focus.navigateJournal(workRef.graphId, day - 1, journal.uuid)).status, "missing");
+  assert.equal(f.events.length, 2);
 });

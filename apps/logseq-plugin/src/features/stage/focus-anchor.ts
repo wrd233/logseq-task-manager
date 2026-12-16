@@ -300,11 +300,20 @@ export class FocusAnchorController {
     }
   }
 
+  /** Today's Journal is an explicit place, not a project suggested by a similar title. */
+  async navigateJournal(graphId: string, day: number, pageUuid: string): Promise<FocusNavigationResult> {
+    if (!pageUuid || !graphId || day !== journalDayFromMs(Date.now())) return NO_SOURCE;
+    return this.navigateTarget({
+      title: "今日日记",
+      workRef: { kind: "logseq", graphId, rootUuid: pageUuid, sourceKind: "page" },
+    }, null, day);
+  }
+
   /**
    * An explicit paragraph is a promise; never substitute an unrelated paragraph.
    * A writing request with no such promise may choose the best native body.
    */
-  async navigateTarget(target: NavigationTarget, anchor?: FocusAnchor | null): Promise<FocusNavigationResult> {
+  async navigateTarget(target: NavigationTarget, anchor?: FocusAnchor | null, journalDay?: number): Promise<FocusNavigationResult> {
     if (this.composing || this.disposed) return ABORTED;
     if (!this.doc) return NO_SOURCE;
     if (this.lookup) this.lookup.started = true;
@@ -315,16 +324,28 @@ export class FocusAnchorController {
       const container = await this.resolveTargetContainer(target);
       if (!valid() || origin !== this.route()) return ABORTED;
       if (!container) return NO_SOURCE;
+      if (journalDay !== undefined) {
+        const page = await logseq.Editor.getPage(container.uuid);
+        if (!page || target.workRef.kind !== "logseq" || page.uuid !== target.workRef.rootUuid
+          || !page["journal?"] || page.journalDay !== journalDay) return NO_SOURCE;
+      }
       const rows = await this.containerChildren(container);
       const bodies = writingBlocks(container.root ? [...rows, { ...container.root, children: [] }] : rows);
+      // Prefer a native blank line. Otherwise continue at the end of the
+      // latest ordinary top-level paragraph; never create a placeholder.
+      const journalLine = journalDay === undefined ? undefined : [...rows].reverse().find(row =>
+        !!row.uuid && typeof row.content === "string" && !row.content.trim())
+        ?? [...rows].reverse().find(row => bodies.has(row.uuid)
+          && !/^(?:自由随记\s*$|(?:TODO|LATER|DOING|NOW|DONE|CANCELED)\s)/u.test(row.content?.split("\n")[0] ?? ""));
       const requested = anchor?.uuid ?? target.lastBlockUuid;
       const stop = controlledStops(rows)[0]?.anchor;
-      const uuid = requested
+      const uuid = journalDay !== undefined ? journalLine?.uuid : requested
         ? (bodies.has(requested) ? requested : null)
         : [stop, this.readRememberedAnchor(container)].find(id => id && bodies.has(id))
           ?? bodies.keys().next().value;
       const exact = uuid && anchor?.uuid === uuid ? anchor : null;
-      const graphMatches = async () => valid() && await graphIdNow() === container.graphId && valid();
+      const graphMatches = async () => valid() && await graphIdNow() === container.graphId && valid()
+        && (journalDay === undefined || journalDayFromMs(Date.now()) === journalDay);
 
       if (!await graphMatches() || origin !== this.route()) return ABORTED;
       const routed = !await this.onTarget(container);
@@ -342,8 +363,14 @@ export class FocusAnchorController {
         await new Promise<void>(resolve => setTimeout(resolve, 30));
       }
       if (!await graphMatches() || !this.routeMatches(container)) return ABORTED;
-      const verify = async () => valid() && await this.onTarget(container) && await graphMatches();
+      const verify = async () => {
+        if (!valid() || !await this.onTarget(container) || !await graphMatches()) return false;
+        if (journalDay === undefined) return true;
+        const current = await logseq.Editor.getCurrentPage();
+        return current?.uuid === container.uuid && current["journal?"] === true && current.journalDay === journalDay;
+      };
       if (!uuid) {
+        if (journalDay !== undefined) return { status: "page-only", message: "今日日记已打开，请另起一行" };
         return {
           status: "page-only",
           message: requested || stop ? "原段没找到，已打开原页" : "已打开原页，还没有正文，可在属性下方另起一段",
@@ -351,7 +378,7 @@ export class FocusAnchorController {
       }
       const result = await navigateBlockInView(
         this.doc, exact ?? { uuid }, this.editBlock,
-        { routeStillMatches: () => valid() && this.routeMatches(container), verify, routed },
+        { routeStillMatches: () => valid() && this.routeMatches(container), verify, routed, beacon: journalDay === undefined },
       );
       if (result.status === "missing") {
         return { status: "page-only", message: "已打开原页，原段还没有显示" };

@@ -17,6 +17,7 @@ export interface QuietFocusCapsulePort {
   onZenModeChange?(enabled: boolean, session: ActiveFocusSession | null): void | Promise<void>;
   onExitFocusMode?(previousSession: ActiveFocusSession | null): boolean | void | Promise<boolean | void>;
   onCaptureAnchor?(): FocusAnchor | null | Promise<FocusAnchor | null>;
+  readGraphId?(): Promise<string | null>;
   onReturnToAnchor?(anchor: FocusAnchor | null, session: ActiveFocusSession | null): void | Promise<FocusNavigationResult | void>;
   onSaveStop?(session: ActiveFocusSession, stopNote: string, anchor: FocusAnchor | null): boolean | void | Promise<boolean | void>;
   onReadAnchorDraft?(uuid: string, session: ActiveFocusSession | null): Promise<string | undefined>;
@@ -117,19 +118,46 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   app-region: no-drag !important;
   pointer-events: auto;
 }
-.tcs-lsq-focus-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin-inline-end: 4px;
-  background: var(--fc-amber);
-  opacity: 0.85;
+.tcs-lsq-focus-bar.is-showing {
+  z-index: 10002;
 }
-.tcs-lsq-focus-dot.is-paused {
-  background: var(--ls-secondary-text-color, #8a919c);
-  opacity: 0.65;
+.tcs-lsq-focus-bar [data-fc-title] {
+  max-width: min(31vw, 280px);
+  margin-inline-end: 8px;
+  color: var(--fc-ink);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.tcs-lsq-focus-bar .tcs-lsq-focus-state.is-running { color: var(--fc-amber); }
+.tcs-lsq-focus-bar details { position: relative; }
+.tcs-lsq-focus-bar summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+.tcs-lsq-focus-bar summary::-webkit-details-marker { display: none; }
+.tcs-lsq-focus-bar summary:focus-visible, .tcs-lsq-focus-bar summary:hover {
+  background: color-mix(in srgb, var(--fc-ink) 6%, transparent);
+  color: var(--fc-ink);
+}
+.tcs-lsq-focus-bar details[open] > div {
+  display: grid;
+  gap: 2px;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  background: var(--fc-paper);
+  border-radius: 8px;
+  border: 1px solid var(--fc-rule);
+  box-shadow: 0 10px 24px -12px rgb(14 11 9 / 40%);
+  padding: 5px;
+  z-index: 1;
+}
+.tcs-lsq-focus-bar details button { text-align: start; min-height: 32px; }
+.tcs-lsq-focus-bar details button[aria-pressed="true"]::before { content: "已开 · "; }
+.tcs-lsq-focus-bar [data-fc-reuse][hidden] { display: none; }
 .tcs-lsq-focus-state {
   font-size: 12px;
   color: var(--fc-subtle);
@@ -291,6 +319,7 @@ body.tc-focus-zen .cp__sidebar-help-btn:hover {
   gap: 6px;
   margin-top: 2px;
 }
+.tcs-lsq-focus-bar .tcs-lsq-slip-foot { flex-wrap: wrap; }
 .tcs-lsq-focus-bar .tcs-lsq-slip-accent {
   color: var(--fc-link);
   font-weight: 500;
@@ -330,7 +359,8 @@ body.dark-theme .tcs-lsq-focus-bar .tcs-lsq-slip-solid:hover {
 }
 @media (max-width: 600px) {
   .tcs-lsq-focus-bar { max-width: calc(100vw - 16px); padding-inline: 0; gap: 1px; }
-  .tcs-lsq-focus-bar button { padding-inline: 4px; }
+  .tcs-lsq-focus-bar button, .tcs-lsq-focus-bar summary { padding-inline: 4px; }
+  .tcs-lsq-focus-bar [data-fc-title] { margin-inline-end: 2px; }
   .tcs-lsq-focus-slip { right: 16px; }
   .tcs-lsq-focus-slip li { flex-wrap: wrap; gap: 4px; }
   .tcs-lsq-focus-slip li > span { flex-basis: 100%; text-wrap: pretty; }
@@ -367,6 +397,31 @@ function targetDocument(): Document | null {
 const IDLE_POLL_INTERVAL_MS = 20_000;
 const ACTIVE_POLL_INTERVAL_MS = 4_000;
 
+interface PauseSource {
+  key: string;
+  route: string;
+  label: string;
+  graph: string | null;
+}
+
+interface StopDraft extends PauseSource {
+  text: string;
+}
+
+function pageOf(doc: Document): string {
+  const route = doc.defaultView?.location.hash.split("?")[0] ?? "";
+  return !route || route === "#/" || route === "#/journals" ? "journal:" + new Date().toDateString() : route;
+}
+
+function pageLabel(route: string): string {
+  if (route.startsWith("journal:")) return "日记";
+  if (!route.startsWith("#/page/")) return "上一页";
+  try {
+    const title = decodeURIComponent(route.slice(7));
+    return /^[a-f\d-]{36}$/iu.test(title) ? "原段" : title || "上一页";
+  } catch { return "上一页"; }
+}
+
 /**
  * Quiet Logseq focus ribbon + two distinct paper slips:
  * - Mounted ONLY while an activeFocus session exists (zero floating bar on ordinary pages).
@@ -379,7 +434,10 @@ export class QuietFocusCapsule {
   private session: ActiveFocusSession | null = null;
   private slip: "breathe" | "pause" | null = null;
   private anchor: FocusAnchor | null = null;
-  private draft = "";
+  private readonly drafts = new Map<string, StopDraft>();
+  private stopSource: PauseSource | null = null;
+  private suggestion: StopDraft | null = null;
+  private unwatchPaper?: () => void;
   private renderKey = "";
   private zenEnabled = true;
   private localParagraphFocus = false;
@@ -528,7 +586,9 @@ export class QuietFocusCapsule {
       this.slip = null;
       this.peekId = null;
       this.anchor = null;
-      this.draft = "";
+      this.stopSource = null;
+      this.drafts.clear();
+      this.suggestion = null;
       this.stopInput = "";
       this.retryWork = false;
       this.lastAttempt = null;
@@ -625,10 +685,27 @@ export class QuietFocusCapsule {
     return btn;
   }
 
+  private changeStop(text: string): void {
+    this.stopInput = text;
+    const source = this.stopSource;
+    if (!source) return;
+    this.drafts.delete(source.key);
+    if (text) this.drafts.set(source.key, { ...source, text });
+  }
+
+  private alternateDraft(): StopDraft | null {
+    const source = this.stopSource;
+    if (!source) return null;
+    const prior = [...this.drafts.values()].reverse().find(draft =>
+      draft.graph === source.graph && draft.key !== source.key && draft.text.trim());
+    return prior ?? (this.suggestion?.graph === source.graph ? this.suggestion : null);
+  }
+
   private closeSlip(restoreAnchor: boolean): void {
     const anchor = this.anchor;
     this.slip = null;
     this.anchor = null;
+    this.stopSource = null;
     this.peekId = null;
     this.render();
     // Returning from a brief rest is local, including in an unrelated journal.
@@ -649,6 +726,7 @@ export class QuietFocusCapsule {
     if (!doc || this.disposed) return;
     if (!this.session) {
       this.syncZenClass(doc);
+      this.unwatchPaper?.();
       this.el?.remove();
       this.el = null;
       this.renderKey = "";
@@ -673,7 +751,7 @@ export class QuietFocusCapsule {
       this.slip,
       this.peekId,
       this.retryWork,
-      this.draft,
+      this.stopSource?.key, this.suggestion?.text,
       elapsedBucket,
       pendingSweepIds,
       paragraphOn,
@@ -700,14 +778,38 @@ export class QuietFocusCapsule {
       this.el = div;
     }
 
+    this.unwatchPaper?.();
     this.el.classList.toggle("is-zen", this.isZenActive);
+    this.el.classList.toggle("is-showing", !!this.slip);
     const controls: HTMLElement[] = [];
+    const state = doc.createElement("span");
+    const running = this.session.status === "running";
+    state.className = "tcs-lsq-focus-state" + (running ? " is-running" : "");
+    state.textContent = running ? "计时中" : "已暂停";
+    const title = doc.createElement("span");
+    title.dataset.fcTitle = "";
+    title.textContent = this.session.title;
+    title.title = formatFocusStatusLine(this.session);
+    controls.push(state, title);
 
-    const dot = doc.createElement("span");
-    dot.className = `tcs-lsq-focus-dot${this.session.status === "paused" ? " is-paused" : ""}`;
-    dot.title = formatFocusStatusLine(this.session);
-    dot.setAttribute("aria-hidden", "true");
-    controls.push(dot);
+    const more = doc.createElement("details");
+    const trigger = doc.createElement("summary");
+    trigger.textContent = "更多";
+    const secondary = doc.createElement("div");
+    more.append(trigger, secondary);
+    more.addEventListener("toggle", () => {
+      if (more.isConnected) this.el?.classList.toggle("is-showing", !!this.slip || more.open);
+    });
+    more.addEventListener("focusout", event => {
+      if (!more.contains(event.relatedTarget as Node | null)) more.open = false;
+    });
+    more.addEventListener("keydown", event => {
+      if (event.key === "Escape" && more.open && !event.isComposing && !this.port.isComposing?.()) {
+        event.stopPropagation();
+        more.open = false;
+        trigger.focus();
+      }
+    });
 
     if (this.session.status === "running") {
       const paragraphBtn = this.makeButton(
@@ -717,11 +819,12 @@ export class QuietFocusCapsule {
         paragraphOn ? "关闭逐段聚焦" : "开启逐段聚焦",
       );
       paragraphBtn.setAttribute("aria-pressed", String(paragraphOn));
-      controls.push(paragraphBtn);
-      if (this.retryWork) controls.push(this.makeButton(doc, "回原段", "data-fc-retry-work", "再次尝试打开原文"));
+      secondary.append(paragraphBtn);
+      if (this.retryWork && (this.session.lastBlockUuid || this.session.workRef || this.session.projectWorkKey)) {
+        controls.push(this.makeButton(doc, this.session.lastBlockUuid ? "回原段" : "打开原页", "data-fc-retry-work"));
+      }
       controls.push(this.makeButton(doc, "抬头换气", "data-fc-breathe", "歇一会儿"));
       controls.push(this.makeButton(doc, "暂停", "data-fc-pause", "暂停并留一句停点"));
-      controls.push(this.makeButton(doc, "日程", "data-fc-zoom", "打开全局星图与日程"));
     } else {
       if (this.session.stopNote) {
         controls.push(
@@ -732,26 +835,59 @@ export class QuietFocusCapsule {
             `停点：${this.session.stopNote}`,
           ),
         );
-      } else {
-        const stateLabel = doc.createElement("span");
-        stateLabel.className = "tcs-lsq-focus-state";
-        stateLabel.textContent = "已暂停";
-        controls.push(stateLabel);
       }
-      controls.push(this.makeButton(doc, "继续", "data-fc-resume", "继续当前专注并回到停笔行"));
+      controls.push(this.makeButton(doc, "继续", "data-fc-resume", this.session.lastBlockUuid ? "继续计时并回原段" : "继续计时"));
       if (!this.session.stopNote || this.stopInput) {
         controls.push(this.makeButton(doc, "补记停点", "data-fc-pause", "补写一句停点"));
       }
-      controls.push(this.makeButton(doc, "结束专注", "data-fc-finish", "只结束这次专注"));
-      controls.push(this.makeButton(doc, "日程", "data-fc-zoom", "打开全局星图与日程"));
+      secondary.append(this.makeButton(doc, "结束专注", "data-fc-finish", "只结束这次专注"));
     }
+    secondary.append(this.makeButton(doc, "日程", "data-fc-zoom", "打开日程"));
+    controls.push(more);
 
     if (this.slip) {
       controls.push(this.renderSlip(doc, this.session));
     }
 
     this.el.replaceChildren(...controls);
+    if (this.slip) this.placePaper(doc);
     if (this.slip === "pause") this.wrapStopLine();
+  }
+
+  // The plugin iframe is a separate stacking context. Use the host's actual
+  // writing column (including Logseq sidebars), not a nominal desktop width.
+  private placePaper(doc: Document): void {
+    const win = doc.defaultView;
+    const main = doc.getElementById("main-content-container");
+    const slip = this.el?.querySelector<HTMLElement>(".tcs-lsq-focus-slip");
+    const trigger = this.el?.querySelector<HTMLElement>(this.slip === "pause" ? "[data-fc-pause]" : "[data-fc-breathe]");
+    if (!win || !slip || !trigger) return;
+    const position = () => {
+      const viewport = win.innerWidth;
+      const reserved = doc.body.classList.contains("tc-sidebar-docked")
+        ? parseFloat(doc.documentElement.style.getPropertyValue("--tc-sidebar-width")) || 0 : 0;
+      const box = main?.getBoundingClientRect();
+      const right = Math.min(viewport - reserved, box?.right || viewport);
+      const left = Math.max(0, box?.left ?? 0);
+      const width = Math.min(410, right - left - 24);
+      if (width <= 0) return;
+      const button = trigger.getBoundingClientRect();
+      const center = button.width ? button.left + button.width / 2 : (left + right) / 2;
+      const x = Math.max(left + 12, Math.min(right - 12 - width, center - width / 2));
+      Object.assign(slip.style, {
+        width: width + "px", right: Math.round(viewport - x - width) + "px",
+        left: "auto", bottom: "auto", top: Math.max(52, Math.round(button.bottom) + 8) + "px",
+      });
+    };
+    position();
+    const observer = main && win.ResizeObserver ? new win.ResizeObserver(position) : null;
+    if (main) observer?.observe(main);
+    win.addEventListener("resize", position);
+    this.unwatchPaper = () => {
+      observer?.disconnect();
+      win.removeEventListener("resize", position);
+      delete this.unwatchPaper;
+    };
   }
 
   private wrapStopLine(): void {
@@ -818,10 +954,12 @@ export class QuietFocusCapsule {
     input.name = "stopNote";
     input.setAttribute("data-fc-stop-input", "");
     input.setAttribute("aria-label", "留一句停点");
-    input.placeholder = "留给回来时的自己";
+    input.placeholder = "下一步";
     input.value = this.stopInput;
     input.addEventListener("input", () => {
-      this.stopInput = input.value;
+      this.changeStop(input.value);
+      const reuse = slip.querySelector<HTMLButtonElement>("[data-fc-reuse]");
+      if (reuse) reuse.hidden = !!input.value;
       this.wrapStopLine();
     });
     input.maxLength = 240;
@@ -837,8 +975,12 @@ export class QuietFocusCapsule {
     form.append(input, foot);
     slip.append(form);
 
-    if (this.draft) {
-      const draftBtn = this.makeButton(doc, this.draft, "data-fc-use-draft", "用上一行作起点");
+    const draft = this.alternateDraft();
+    if (draft && !this.stopInput) {
+      const same = draft.key === this.stopSource?.key;
+      const label = same ? "从这行接着写：" : "沿用「" + draft.label + "」的草稿：";
+      const draftBtn = this.makeButton(doc, label + draft.text, "data-fc-use-draft");
+      if (!same) draftBtn.dataset.fcReuse = "";
       draftBtn.className = "tcs-lsq-focus-draft";
       slip.append(draftBtn);
     }
@@ -869,6 +1011,8 @@ export class QuietFocusCapsule {
       return;
     }
     if (btn.hasAttribute("data-fc-zoom")) {
+      const more = btn.closest("details");
+      if (more) more.open = false;
       this.port.onOpenStage();
       return;
     }
@@ -923,9 +1067,19 @@ export class QuietFocusCapsule {
       }
       this.port.onShowChrome?.();
       const owner = this.session.id;
-      void this.captureCurrentAnchor().then((anchor) => {
-        if (this.disposed || this.session?.id !== owner || this.port.isComposing?.()) return;
+      const doc = btn.ownerDocument;
+      const route = pageOf(doc);
+      const readGraph = this.port.readGraphId;
+      void Promise.all([this.captureCurrentAnchor(), readGraph?.().catch(() => null)]).then(([anchor, graph]) => {
+        if (this.disposed || this.session?.id !== owner || this.port.isComposing?.() || pageOf(doc) !== route) return;
+        if (readGraph && !graph) {
+          this.port.notify("暂时无法确认当前图谱", "warning");
+          return;
+        }
         this.anchor = anchor;
+        const key = JSON.stringify([owner, graph, this.session.projectWorkKey, this.session.workRef, route, anchor?.uuid]);
+        this.stopSource = { key, graph: graph ?? null, route, label: pageLabel(route) };
+        this.stopInput = this.drafts.get(key)?.text ?? "";
         this.slip = "pause";
         this.render();
         this.el?.querySelector<HTMLTextAreaElement>('textarea[name="stopNote"]')?.focus();
@@ -934,8 +1088,11 @@ export class QuietFocusCapsule {
     }
     if (btn.hasAttribute("data-fc-use-draft")) {
       const input = this.el?.querySelector<HTMLTextAreaElement>('textarea[name="stopNote"]');
-      if (input) {
-        input.value = this.stopInput = this.draft;
+      const draft = this.alternateDraft();
+      if (input && !input.value && draft) {
+        input.value = draft.text;
+        this.changeStop(draft.text);
+        (btn as HTMLElement).hidden = true;
         this.wrapStopLine();
         input.focus();
       }
@@ -986,7 +1143,7 @@ export class QuietFocusCapsule {
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
-    if (event.isComposing || this.port.isComposing?.() || this.saving || !this.slip) return;
+    if (event.isComposing || event.keyCode === 229 || this.port.isComposing?.() || this.saving || !this.slip) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -1013,7 +1170,7 @@ export class QuietFocusCapsule {
       this.port.notify("写一句停点，或点「先走」直接暂停", "warning");
       return;
     }
-    this.stopInput = raw;
+    this.changeStop(raw);
     if (/[\r\n]/u.test(value)) {
       this.port.notify("停点只记一句，请去掉换行再保存", "warning");
       return;
@@ -1024,8 +1181,19 @@ export class QuietFocusCapsule {
   private async pauseWithStop(stopNote: string, anchor: FocusAnchor | null): Promise<void> {
     if (!this.session) return;
     const sessionId = this.session.id;
+    const source = this.stopSource;
     this.saving = true;
     try {
+      const valid = async () => {
+        if (!source || (this.port.readGraphId && await this.port.readGraphId().catch(() => null) !== source.graph)) return false;
+        const doc = targetDocument();
+        return !!doc && !this.disposed && this.session?.id === sessionId && !this.port.isComposing?.()
+          && source === this.stopSource && pageOf(doc) === source.route;
+      };
+      if (!await valid()) {
+        this.port.notify("页面已切换，草稿留在原页", "warning");
+        return;
+      }
       if (!await this.dispatchTime({
         type: "pause-focus",
         sessionId,
@@ -1038,7 +1206,7 @@ export class QuietFocusCapsule {
         return;
       }
       if (stopNote && this.port.onSaveStop) {
-        const saved = await Promise.resolve().then(() => this.port.onSaveStop!(this.session!, stopNote, anchor)).catch(() => false);
+        const saved = await valid() && await Promise.resolve().then(() => this.port.onSaveStop!(this.session!, stopNote, anchor)).catch(() => false);
         if (this.disposed || this.session?.id !== sessionId) return;
         if (saved !== true) {
           this.port.notify("已暂停，原页停点未确认。文字还在，可重试", "warning");
@@ -1047,12 +1215,15 @@ export class QuietFocusCapsule {
         this.port.notify("已暂停，停点已写入原页", "success");
       }
       if (stopNote && this.stopInput.trim() !== stopNote) return;
-      if (stopNote) this.stopInput = "";
+      if (stopNote) {
+        this.changeStop("");
+        this.suggestion = null;
+      }
       this.closeSlip(false);
       if (!stopNote && anchor?.uuid && this.port.onReadAnchorDraft) {
         const line = await this.port.onReadAnchorDraft(anchor.uuid, this.session).catch(() => undefined);
-        if (!this.disposed && this.session?.id === sessionId && line) {
-          this.draft = line;
+        if (!this.disposed && this.session?.id === sessionId && line && source) {
+          this.suggestion = { ...source, text: line };
           if (!this.port.isComposing?.() && !this.slip) this.render();
         }
       }
@@ -1063,6 +1234,8 @@ export class QuietFocusCapsule {
 
   dispose(): void {
     this.disposed = true;
+    this.unwatchPaper?.();
+    this.drafts.clear();
     this.pollStarted = false;
     this.clearPollTimer();
     this.pollDoc?.removeEventListener("visibilitychange", this.onVisibilityChange);

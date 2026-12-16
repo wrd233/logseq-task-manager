@@ -437,6 +437,7 @@ async function main(): Promise<void> {
     },
     onExitFocusMode: restorePreFocusScene,
     onCaptureAnchor: () => focusAnchor!.captureAnchorWithFallback(),
+    readGraphId: readStageGraphId,
     onReturnToAnchor: returnToStageAnchor,
     onSaveStop: async (session, stopNote, anchor) => {
       const resolved = session.workRef || session.projectWorkKey ? await resolveFocusSession(session) : session;
@@ -495,17 +496,19 @@ async function main(): Promise<void> {
     ));
   };
   const openJournalFromStage = async (): Promise<boolean> => {
+    const isFresh = focusAnchor!.beginNavigationIntent();
     const graphId = await readStageGraphId();
-    if (!graphId || !await isStageGraph(graphId)) return false;
+    if (!graphId || !await isStageGraph(graphId) || !isFresh()) return false;
     const day = journalDayFromMs(Date.now());
     const page = await findJournalPageByDay(day);
-    const name = page?.originalName ?? page?.name;
-    if (!name || !await isStageGraph(graphId)) return false;
-    logseq.App.pushState("page", { name });
-    return await waitForStageHost(graphId, async () => {
-      const current = await logseq.Editor.getCurrentPage();
-      return current?.["journal?"] === true && current.journalDay === day;
-    });
+    if (!page?.uuid || !await isStageGraph(graphId) || !isFresh()) return false;
+    const result = await focusAnchor!.navigateJournal(graphId, day, page.uuid);
+    if (result.status === "edited") return true;
+    if (result.status === "page-only" || result.status === "located") {
+      void logseq.UI.showMsg("今日日记已打开，请点一下要写的位置", "warning");
+      return true;
+    }
+    return false;
   };
   globalStage = new GlobalStageOverlay({
     remote: {
@@ -655,9 +658,9 @@ async function main(): Promise<void> {
       {group:"外部协作",label:"在 Antigravity 继续",run:()=>collaborateFromMenu(scope,"antigravity")},
       {group:"外部协作",label:"在 Claude Code 继续",run:()=>collaborateFromMenu(scope,"claude-code")},
       {group:"外部协作",label:"新建 DSH 对话",run:()=>agentWorkspace!.local.openWork(scope,"new",false,undefined,"dsh")},
-      {group:"外部协作",label:"共同指导与项目差异",run:()=>agentWorkspace!.local.guidance(scope)},
+      {group:"外部协作",label:"编辑通用与本项目说明",run:()=>agentWorkspace!.local.guidance(scope)},
       {group:"工作目录",label:"关联已有目录",run:()=>workspace.local.bind(scope)},
-      {group:"工作目录",label:"打开目录读取入口",run:()=>workspace.local.open(scope)},
+      {group:"工作目录",label:"查看已关联的文件夹",run:()=>workspace.local.open(scope)},
       {group:"工作目录",label:"重新关联移动后的目录",run:()=>workspace.local.rebind(scope)},
       ...(!connected?[{group:"授权与恢复",label:"建立只读连接",run:()=>agentWorkspace!.local.connectRead(scope)}]:[]),
       ...(!page&&(!connected||!connection.permissions.bodyWrite)?[{group:"授权与恢复",label:"允许维护当前工作正文",run:()=>agentWorkspace!.local.connect(root)}]:[]),
